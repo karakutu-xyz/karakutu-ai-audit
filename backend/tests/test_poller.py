@@ -1239,3 +1239,41 @@ async def test_startup_state_load_failure_recovers_on_later_cycle(tmp_path, monk
             (int((stamp - timedelta(days=4)).timestamp()), int(stamp.timestamp()))]
         assert poller.last_success == stamp
         assert "PRIVATE" not in str(poller.status()) + caplog.text
+
+
+async def test_unsaved_cycle_survives_a_later_state_load(tmp_path, monkeypatch):
+    stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    async with service(tmp_path) as (app, _, _):
+        app.state.poller.clock = lambda: stamp
+        await app.state.poller.run_cycle()
+    original_status, original_save = Store.poll_status, Store.save_poll_cycle
+    reads = saves = 0
+
+    def flaky_status(store):
+        nonlocal reads
+        reads += 1
+        if reads <= 2:
+            raise RuntimeError("PRIVATE state read failure")
+        return original_status(store)
+
+    def flaky_save(store, cycle):
+        nonlocal saves
+        saves += 1
+        if saves == 1:
+            raise RuntimeError("PRIVATE history write failure")
+        return original_save(store, cycle)
+
+    monkeypatch.setattr(Store, "poll_status", flaky_status)
+    monkeypatch.setattr(Store, "save_poll_cycle", flaky_save)
+    async with service(tmp_path) as (app, _, _):
+        poller = app.state.poller
+        stamp += timedelta(days=1)
+        poller.clock = lambda: stamp
+        unsaved = await poller.run_cycle()
+        assert unsaved["reason"] == "poll_error" and poller.history[0]["history_error"]
+        stamp += timedelta(minutes=5)
+        assert (await poller.run_cycle())["outcome"] == "ok" and poller.loaded
+        # The unsaved cycle is still shown, newest first, beside the saved ones.
+        assert [cycle["history_error"] for cycle in poller.history[:2]] == [False, True]
+        assert poller.history[1]["started_at"] == unsaved["started_at"]
+        assert len(poller.history) == 3

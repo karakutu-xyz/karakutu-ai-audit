@@ -132,7 +132,10 @@ class ArchivePoller:
     async def load_state(self):
         try:
             saved = await store_in_thread(self.state.store.poll_status)
-            self.history = saved["history"]
+            # Cycles whose history write failed exist only in memory; keep them visible.
+            unsaved = [cycle for cycle in self.history if cycle.get("history_error")]
+            self.history = sorted([*unsaved, *saved["history"]],
+                                  key=lambda cycle: cycle["started_at"], reverse=True)[:20]
             self.last_success = (datetime.fromisoformat(saved["last_success_at"])
                                  if saved["last_success_at"] else None)
             self.loaded = True
