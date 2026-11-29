@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Preserve specific archive outage reasons and real sync outcomes when history cannot be saved. Retry waits never shorten the configured interval, successful listings reset outage backoff, and older sync history remains readable.
+
+- Keep polling settings usable during a slow Poll now request, including pause and auto-audit off. Explain the disabled schedule toggle when polling is unavailable, and disable Reset all when there are no saved UI overrides.
+
+- Control archive polling and auto-audits in Settings without restarting: pause or resume, change intervals, lookback and batch size, reset database-persisted overrides to environment defaults, or poll once while paused. Test mode keeps polling off.
+
+- Bound archive sync with `POLL_LOOKBACK_DAYS` (default 7 days), persist its position across restarts and show the last 20 cycles with update counts in Settings and the last sync on Articles. Incomplete listings now explain page failures, malformed pages or the page cap, retry failed pages once and back off up to one hour; Articles lists newest archive detections first, falling back to local registration time.
+
 - Preserve poller shutdown cancellation even when its persistence worker fails. Import metadata in 100-row transactions so foreground database calls can proceed between batches. Bound automatic text reads per cycle, stop on archive outages, and reject malformed listing pages as incomplete while preserving readable manual Import results.
 
 - Archive polling now requires complete listings, preserves its retry window on partial reads, and imports metadata off the API event loop. Automatic audits use numeric archive-id order and refresh cached text before submission; failed text reads become retryable after ten minutes and appear as unreadable counts in Settings.

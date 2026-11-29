@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import json
 import threading
 
 import httpx
@@ -17,6 +18,7 @@ from audit.config import Settings
 import audit.db as db
 from audit.db import IMPORT_BATCH_SIZE, ArticleRow, Run, Store
 from test_api import FakeEngine
+from test_workflow_archive_auth import wallet_jwk as wallet_jwk
 
 
 class Archive:
@@ -80,9 +82,9 @@ async def test_register_only_and_status_and_windows(tmp_path):
         cycle = await poller.run_cycle()
         assert cycle == {"started_at": stamp.isoformat(), "finished_at": stamp.isoformat(),
                          "outcome": "ok", "reason": None, "found": 8, "new": 8,
-                         "queued": 0, "unreadable": 0}
+                         "queued": 0, "unreadable": 0, "history_error": False}
         assert archive.windows == [
-            (int((stamp - timedelta(days=30)).timestamp()), int(stamp.timestamp()))]
+            (int((stamp - timedelta(days=7)).timestamp()), int(stamp.timestamp()))]
         assert runs(app) == [] and archive.reads == []
         assert app.state.store.article("ka-1")["content"] == ""
         async with httpx.AsyncClient(
@@ -90,7 +92,13 @@ async def test_register_only_and_status_and_windows(tmp_path):
         ) as client:
             status = (await client.get("/api/status")).json()["polling"]
         assert status == {"enabled": True, "interval_minutes": 5, "auto_audit_enabled": False,
-                          "auto_audit_max_per_poll": 5, "last": cycle}
+                          "auto_audit_max_per_poll": 5, "last": cycle,
+                          "lookback_days": 7, "last_success_at": stamp.isoformat(),
+                          "history": [{**cycle, "updated": 0}],
+                          "polling_enabled": True, "paused": False, "running": False,
+                          "reason": None,
+                          "next_poll_at": (stamp + timedelta(minutes=5)).isoformat(),
+                          "source": {name: "env" for name in poller.controls.defaults}}
         stamp += timedelta(minutes=5)
         assert (await poller.run_cycle())["new"] == 0
         assert archive.windows[-1][0] == int((stamp - timedelta(days=2)).timestamp())
@@ -99,7 +107,7 @@ async def test_register_only_and_status_and_windows(tmp_path):
         assert archive.windows[-1][0] == int((stamp - timedelta(days=6)).timestamp())
         stamp += timedelta(days=50)
         await poller.run_cycle()
-        assert archive.windows[-1][0] == int((stamp - timedelta(days=30)).timestamp())
+        assert archive.windows[-1][0] == int((stamp - timedelta(days=7)).timestamp())
 
 
 async def test_auto_audit_oldest_no_previous_attempt_and_budget(tmp_path):
@@ -171,7 +179,7 @@ async def test_overlapping_cycles_and_manual_audit_race(tmp_path):
 
 @pytest.mark.parametrize("failure,state,reason", [
     ("none", "unreachable", "unreachable"), ("exception", "rejected", "rejected"),
-    ("exception", "unchecked", "archive_error"), ("none", "ok", "archive_incomplete"),
+    ("exception", "unchecked", "archive_error"), ("none", "ok", "archive_page_failed"),
 ])
 async def test_archive_failure_is_safe(tmp_path, caplog, failure, state, reason):
     async with service(tmp_path, auto_audit_enabled=True) as (app, archive, _):
@@ -224,6 +232,7 @@ async def test_cycle_crash_recovers_on_next_interval(tmp_path, monkeypatch, capl
             if len(delays) == 3:
                 raise asyncio.CancelledError
 
+        poller.clock = lambda: datetime(2026, 11, 20, tzinfo=timezone.utc)
         poller.sleep = advance
         with pytest.raises(asyncio.CancelledError):
             await poller.run()
@@ -233,7 +242,7 @@ async def test_cycle_crash_recovers_on_next_interval(tmp_path, monkeypatch, capl
 
 
 @pytest.mark.parametrize("case", ["off", "missing", "disabled", "test"])
-async def test_no_task_when_off_or_archive_unavailable_or_test_mode(tmp_path, case):
+async def test_dormant_task_when_off_and_no_task_when_unavailable(tmp_path, case):
     engine = FakeEngine()
     engine.archive = Archive() if case != "missing" else None
     if case == "disabled":
@@ -243,10 +252,17 @@ async def test_no_task_when_off_or_archive_unavailable_or_test_mode(tmp_path, ca
                       auto_audit_enabled=True)
     app = create_app(config, engine)
     async with app.router.lifespan_context(app):
-        assert app.state.tasks == set()
-        assert app.state.poller.status() == {
+        assert len(app.state.tasks) == (1 if case == "off" else 0)
+        poller = app.state.poller
+        assert poller.status() == {
             "enabled": False, "interval_minutes": 0, "auto_audit_enabled": False,
-            "auto_audit_max_per_poll": 5, "last": None}
+            "auto_audit_max_per_poll": 5, "last": None,
+            "lookback_days": 7, "history": [], "last_success_at": None,
+            "polling_enabled": case != "off", "paused": case == "off", "running": False,
+            "next_poll_at": None,
+            "reason": ("test_mode" if case == "test" else
+                       None if case == "off" else "archive_disabled"),
+            "source": {name: "env" for name in poller.controls.defaults}}
 
 
 async def test_lifespan_cancels_polling_task_without_startup_wait(tmp_path):
@@ -326,7 +342,7 @@ async def test_incomplete_listing_retries_full_window(tmp_path, failed_page):
             assert await archive.audits_created_between(0, 1)
             cycle = await poller.run_cycle()
             assert archive.state == "ok"  # Later successful statuses mask the first failure.
-            assert cycle["reason"] == "archive_incomplete"
+            assert cycle["reason"] == "unreachable"
             assert cycle["found"] == cycle["new"] == cycle["queued"] == 0
             assert poller.last_success is None and runs(app) == []
             assert app.state.store.articles()["total"] == 0
@@ -335,13 +351,13 @@ async def test_incomplete_listing_retries_full_window(tmp_path, failed_page):
             cycle = await poller.run_cycle()
             assert cycle["new"] == 105 and cycle["queued"] == 1
             assert poller.last_success == stamp
-            assert requests[-1][2] == int((stamp - timedelta(days=30)).timestamp())
+            assert requests[-1][2] == int((stamp - timedelta(days=7)).timestamp())
             # A later incomplete listing must also preserve the previous successful window.
             app.state.store.cancel_run(runs(app)[0].id)
             previous_success = poller.last_success
             incomplete = True
             stamp += timedelta(days=5)
-            assert (await poller.run_cycle())["reason"] == "archive_incomplete"
+            assert (await poller.run_cycle())["reason"] == "unreachable"
             assert poller.last_success == previous_success
             assert len(runs(app)) == 1
             incomplete = False
@@ -526,6 +542,7 @@ async def test_listing_page_cap_is_incomplete():
         assert len(await archive.audits_created_between(0, 1, statuses=(0,))) == 3000
         assert await archive.audits_created_between(
             0, 1, statuses=(0,), require_complete=True) is None
+        assert archive.listing_reason == "archive_page_cap"
     finally:
         await archive.close()
 
@@ -800,9 +817,463 @@ async def test_malformed_listing_page_is_incomplete_but_import_keeps_readable_ro
     try:
         assert await archive.audits_created_between(
             0, 1, statuses=(0, 1), require_complete=True) is None
+        assert archive.listing_reason == "archive_page_malformed"
         rows = await archive.audits_created_between(0, 1, statuses=(0, 1))
         assert len(rows) == 1 + readable and rows[-1]["article_id"] == 1
         partial = await archive.audits_created_between(0, 1, statuses=(0,))
         assert len(partial) == readable
     finally:
         await archive.close()
+
+
+@pytest.mark.parametrize("lookback", [1, 7, 30])
+async def test_lookback_bounds_first_and_later_windows(tmp_path, lookback):
+    async with service(tmp_path, poll_lookback_days=lookback) as (app, archive, _):
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller = app.state.poller
+        poller.clock = lambda: stamp
+        await poller.run_cycle()
+        assert archive.windows[-1][0] == int((stamp - timedelta(days=lookback)).timestamp())
+        for elapsed in (timedelta(minutes=5), timedelta(days=3), timedelta(days=60)):
+            previous = poller.last_success
+            stamp += elapsed
+            await poller.run_cycle()
+            expected = max(stamp - timedelta(days=lookback),
+                           min(previous - timedelta(days=1), stamp - timedelta(days=2)))
+            assert archive.windows[-1] == (int(expected.timestamp()), int(stamp.timestamp()))
+
+
+async def test_restart_resumes_position_and_keeps_history_ring(tmp_path, caplog):
+    stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    caplog.set_level("INFO", logger="audit.poller")
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        poller.clock = lambda: stamp
+        for i in range(23):
+            archive.items[0]["title"] = f"Invented revision {i}"
+            await poller.run_cycle()
+            stamp += timedelta(minutes=5)
+        saved = poller.status()
+        assert len(saved["history"]) == 20
+        with Session(app.state.store.engine) as session:
+            assert len(session.scalars(select(db.PollCycleRow.id)).all()) == 20
+        assert saved["history"][0]["updated"] == 1
+        assert saved["history"][-1]["started_at"] == (
+            stamp - timedelta(minutes=100)).isoformat()
+        assert len(caplog.records) == 23
+        assert all("updated=" in record.message and "window_days=" in record.message
+                   for record in caplog.records)
+        assert "Invented" not in caplog.text and "https://" not in caplog.text
+    # Lifespan creates a new Store and poller and loads state before serving status.
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        poller.clock = lambda: stamp
+        assert poller.status()["history"] == saved["history"]
+        assert poller.status()["last_success_at"] == saved["last_success_at"]
+        assert poller.status()["last"] is None
+        await poller.run_cycle()
+        assert archive.windows == [
+            (int((stamp - timedelta(days=2)).timestamp()), int(stamp.timestamp()))]
+        assert len(poller.history) == 20
+        assert poller.history[0]["started_at"] == stamp.isoformat()
+
+
+async def test_single_page_failure_retried_once_then_success(tmp_path):
+    requests = []
+
+    def handle(request):
+        params = dict(request.url.params)
+        requests.append(params)
+        if len(requests) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"items": []})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    async with service(tmp_path, archive=archive) as (app, _, _):
+        cycle = await app.state.poller.run_cycle()
+        assert cycle["outcome"] == "ok" and cycle["reason"] is None
+        assert requests[0] == requests[1]
+        assert len(requests) == 6
+        assert archive.listing_reason is None
+
+
+@pytest.mark.parametrize("reason", [
+    "archive_page_failed", "archive_page_malformed", "archive_page_cap",
+])
+async def test_incomplete_reason_reaches_poller(tmp_path, reason):
+    def handle(request):
+        if request.url.params["status"] != "0":
+            body = {"items": []}
+        elif reason == "archive_page_failed":
+            return httpx.Response(503)
+        elif reason == "archive_page_malformed":
+            body = {"items": [None]}
+        else:
+            body = {"items": [{"article": {"id": 1}}] * 100}
+        return httpx.Response(200, json=body)
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    async with service(tmp_path, archive=archive) as (app, _, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        position = stamp - timedelta(days=4)
+        app.state.store.save_poll_position(position.isoformat())
+        poller.last_success = position
+        expected_reason = "unreachable" if reason == "archive_page_failed" else reason
+        for wait in (600, 1200, 2400, 3600):
+            cycle = await poller.run_cycle()
+            assert cycle["reason"] == expected_reason
+            assert cycle["found"] == cycle["new"] == cycle["queued"] == 0
+            assert poller.history[0]["reason"] == expected_reason
+            assert poller.last_success == position
+            assert app.state.store.poll_status()["last_success_at"] == position.isoformat()
+            assert poller.next_wait == wait
+            assert poller.next_poll_at == stamp + timedelta(seconds=wait)
+            stamp += timedelta(seconds=wait)
+        assert app.state.store.articles()["total"] == 0
+
+
+async def test_archive_backoff_doubles_caps_and_resets(tmp_path):
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        archive.failure = "none"
+        delays = []
+
+        async def advance(seconds):
+            delays.append(seconds)
+            if len(delays) == 7:
+                archive.failure = None
+            if len(delays) == 8:
+                assert poller.last["outcome"] == "ok"
+                archive.failure = "none"
+            if len(delays) == 9:
+                raise asyncio.CancelledError
+
+        poller.clock = lambda: datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.sleep = advance
+        with pytest.raises(asyncio.CancelledError):
+            await poller.run()
+        assert delays == [1, 600, 1200, 2400, 3600, 3600, 3600, 300, 600]
+        assert all(end - start <= 7 * 86400 for start, end in archive.windows)
+
+
+@pytest.mark.parametrize("method", ["poll_status", "save_poll_position"])
+async def test_poll_persistence_failures_are_safe(tmp_path, monkeypatch, caplog, method):
+    async with service(tmp_path) as (app, _, _):
+        poller = app.state.poller
+
+        def fail(*_args):
+            raise RuntimeError("PRIVATE persistence failure")
+
+        monkeypatch.setattr(app.state.store, method, fail)
+        if method == "poll_status":
+            poller.loaded = False
+        cycle = await poller.run_cycle()
+        assert cycle["reason"] == "poll_error"
+        assert "PRIVATE" not in str(poller.status()) + caplog.text
+
+
+async def test_concurrent_partial_read_cannot_clear_poll_incomplete_reason(monkeypatch):
+    archive = KarakutuClient("https://archive.example")
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def get(_path, params):
+        if params["date_from"] == 0:
+            if params["status"] == 0:
+                return {"items": [None]}
+            waiting.set()
+            await release.wait()
+        return {"items": []}
+
+    monkeypatch.setattr(archive, "_get", get)
+    try:
+        poll = asyncio.create_task(archive.audits_created_between(
+            0, 1, statuses=(0, 1), require_complete=True))
+        await waiting.wait()
+        assert await archive.audits_created_between(2, 3, statuses=(0,)) == []
+        release.set()
+        assert await poll is None
+        assert archive.listing_reason == "archive_page_malformed"
+    finally:
+        release.set()
+        await archive.close()
+
+
+async def test_partial_read_does_not_retry_failed_page(monkeypatch):
+    archive = KarakutuClient("https://archive.example")
+    calls = []
+
+    async def get(_path, params):
+        calls.append((params["status"], params["page"]))
+        return None if params["status"] == 0 else {"items": [{"article": {"id": 2}}]}
+
+    monkeypatch.setattr(archive, "_get", get)
+    try:
+        rows = await archive.audits_created_between(0, 1, statuses=(0, 1))
+        assert [row["article_id"] for row in rows] == [2]
+        assert calls == [(0, 1), (1, 1)]
+        assert archive.listing_reason == "archive_page_failed"
+    finally:
+        await archive.close()
+
+
+@pytest.mark.parametrize("failure,reason", [
+    ("listing", "unreachable"), ("sign_in", "rejected"), ("wallet", "wallet_missing"),
+])
+async def test_real_client_failure_reasons_reach_poller(
+    tmp_path, monkeypatch, caplog, wallet_jwk, failure, reason,
+):
+    requests = []
+
+    def handle(request):
+        requests.append(request.url.path)
+        if request.url.path == "/login":
+            return httpx.Response(200, json={"challenge": "invented challenge"})
+        if request.url.path == "/authenticate":
+            return httpx.Response(403, json={"detail": "PRIVATE sign-in response"})
+        return httpx.Response(503, text="PRIVATE listing response")
+
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):
+        kwargs.setdefault("transport", httpx.MockTransport(handle))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_client)
+    options = {}
+    if failure == "sign_in":
+        options["wallet_json"] = json.dumps(wallet_jwk)
+    elif failure == "wallet":
+        options["wallet_path"] = str(tmp_path / "absent-wallet.json")
+    archive = KarakutuClient("https://archive.example", **options)
+    async with service(tmp_path, archive=archive) as (app, _, _):
+        cycle = await app.state.poller.run_cycle()
+        assert archive.state == reason
+        assert cycle["outcome"] == "skipped" and cycle["reason"] == reason
+        assert cycle["found"] == cycle["new"] == cycle["queued"] == 0
+        assert app.state.store.articles()["total"] == 0 and runs(app) == []
+        async with fake_client(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            response = await client.get("/api/status")
+        assert response.status_code == 200
+        assert response.json()["polling"]["last"] == cycle
+        assert "PRIVATE" not in response.text + caplog.text
+        if failure == "listing":
+            assert requests == ["/audits"] * 10
+        elif failure == "sign_in":
+            assert requests == ["/login", "/authenticate"]
+        else:
+            assert requests == []
+
+
+@pytest.mark.parametrize("interval", [60, 120, 1440])
+async def test_archive_backoff_never_shortens_long_interval(tmp_path, interval):
+    async with service(tmp_path, poll_interval_minutes=interval) as (app, archive, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        archive.failure = "none"
+        for _ in range(4):
+            assert (await poller.run_cycle())["reason"] == "archive_page_failed"
+            assert poller.next_wait == interval * 60
+            assert poller.next_poll_at == stamp + timedelta(minutes=interval)
+            stamp += timedelta(minutes=interval)
+
+
+async def test_successful_listing_resets_skips_when_queue_paused(tmp_path):
+    async with service(tmp_path, auto_audit_enabled=True) as (app, archive, _):
+        poller = app.state.poller
+        archive.failure = "none"
+        for _ in range(2):
+            await poller.run_cycle()
+        assert poller.archive_skips == 2
+        archive.failure = None
+        app.state.queue_paused = True
+        cycle = await poller.run_cycle()
+        assert cycle["reason"] == "queue_paused" and cycle["new"] == 8
+        assert poller.archive_skips == 0 and poller.next_wait == 300
+        archive.failure = "none"
+        await poller.run_cycle()
+        assert poller.archive_skips == 1 and poller.next_wait == 600
+
+
+async def test_pause_during_state_retry_is_not_archive_skip(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, _, _):
+        poller = app.state.poller
+        original = app.state.store.poll_status
+        entered, release = asyncio.Event(), threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def held():
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(2)
+            return original()
+
+        monkeypatch.setattr(app.state.store, "poll_status", held)
+        poller.loaded = False
+        poller.archive_skips = 2
+        task = asyncio.create_task(poller.run_cycle())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            await poller.update_controls({"polling_enabled": False})
+        finally:
+            release.set()
+        assert (await task)["reason"] == "disabled"
+        assert poller.archive_skips == 2 and poller.next_wait == 300
+        assert poller.next_poll_at is None
+
+
+@pytest.mark.parametrize("archive_failure", [False, True])
+async def test_history_failure_preserves_outcome_and_memory(
+    tmp_path, monkeypatch, caplog, archive_failure,
+):
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        if archive_failure:
+            archive.failure, archive.state = "none", "wallet_missing"
+
+        def fail(_cycle):
+            raise RuntimeError("PRIVATE history write failure")
+
+        monkeypatch.setattr(app.state.store, "save_poll_cycle", fail)
+        cycle = await poller.run_cycle()
+        assert cycle["history_error"] is True
+        assert cycle["outcome"] == ("skipped" if archive_failure else "ok")
+        assert cycle["reason"] == ("wallet_missing" if archive_failure else None)
+        assert cycle["new"] == (0 if archive_failure else 8)
+        assert poller.history == [{**cycle, "updated": 0}]
+        assert app.state.store.poll_status()["history"] == []
+        assert bool(poller.last_success) is not archive_failure
+        assert poller.next_wait == (600 if archive_failure else 300)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            response = await client.get("/api/status")
+        assert response.status_code == 200
+        status = response.json()["polling"]
+        assert status["last"] == cycle and status["history"] == poller.history
+        assert "PRIVATE" not in response.text + caplog.text
+
+
+async def test_failed_position_save_keeps_next_window_at_saved_position(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        await poller.run_cycle()
+        position = stamp
+        original = app.state.store.save_poll_position
+
+        def fail(_stamp):
+            raise RuntimeError("PRIVATE position write failure")
+
+        monkeypatch.setattr(app.state.store, "save_poll_position", fail)
+        stamp += timedelta(days=3)
+        cycle = await poller.run_cycle()
+        assert cycle["reason"] == "poll_error"
+        assert poller.last_success == position
+        assert app.state.store.poll_status()["last_success_at"] == position.isoformat()
+        monkeypatch.setattr(app.state.store, "save_poll_position", original)
+        stamp += timedelta(minutes=5)
+        cycle = await poller.run_cycle()
+        assert cycle["outcome"] == "ok"
+        expected_start = int((position - timedelta(days=1)).timestamp())
+        assert archive.windows[-2][0] == archive.windows[-1][0] == expected_start
+        assert poller.last_success == stamp
+        assert app.state.store.poll_status()["last_success_at"] == stamp.isoformat()
+
+
+@pytest.mark.parametrize("reason,expected", [
+    ("archive_incomplete", "archive_incomplete"), ("future_saved_label", "unknown_reason"),
+])
+async def test_saved_history_reason_is_safe_on_status(tmp_path, reason, expected):
+    async with service(tmp_path) as (app, _, _):
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc).isoformat()
+        old_cycle = {"started_at": stamp, "finished_at": stamp, "outcome": "skipped",
+                     "reason": reason, "found": 0, "new": 0, "updated": 0,
+                     "queued": 0, "unreadable": 0}
+        app.state.store.save_poll_cycle(old_cycle)
+    async with service(tmp_path) as (app, _, _):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            response = await client.get("/api/status")
+        assert response.status_code == 200
+        assert response.json()["polling"]["history"] == [
+            {**old_cycle, "reason": expected, "history_error": False}]
+        assert app.state.store.poll_status()["history"] == [old_cycle]
+
+
+async def test_startup_state_load_failure_recovers_on_later_cycle(tmp_path, monkeypatch, caplog):
+    stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    async with service(tmp_path) as (app, _, _):
+        app.state.poller.clock = lambda: stamp
+        await app.state.poller.run_cycle()
+    original = Store.poll_status
+    calls = 0
+
+    def flaky(store):
+        nonlocal calls
+        calls += 1
+        if calls <= 2:
+            raise RuntimeError("PRIVATE state read failure")
+        return original(store)
+
+    monkeypatch.setattr(Store, "poll_status", flaky)
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        assert calls == 1 and not poller.loaded  # Startup could not load state.
+        stamp += timedelta(days=3)
+        poller.clock = lambda: stamp
+        assert (await poller.run_cycle())["reason"] == "poll_error"
+        assert not poller.loaded and archive.windows == []
+        assert (await poller.run_cycle())["outcome"] == "ok"
+        assert poller.loaded and calls == 3
+        assert archive.windows == [
+            (int((stamp - timedelta(days=4)).timestamp()), int(stamp.timestamp()))]
+        assert poller.last_success == stamp
+        assert "PRIVATE" not in str(poller.status()) + caplog.text
+
+
+async def test_unsaved_cycle_survives_a_later_state_load(tmp_path, monkeypatch):
+    stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+    async with service(tmp_path) as (app, _, _):
+        app.state.poller.clock = lambda: stamp
+        await app.state.poller.run_cycle()
+    original_status, original_save = Store.poll_status, Store.save_poll_cycle
+    reads = saves = 0
+
+    def flaky_status(store):
+        nonlocal reads
+        reads += 1
+        if reads <= 2:
+            raise RuntimeError("PRIVATE state read failure")
+        return original_status(store)
+
+    def flaky_save(store, cycle):
+        nonlocal saves
+        saves += 1
+        if saves == 1:
+            raise RuntimeError("PRIVATE history write failure")
+        return original_save(store, cycle)
+
+    monkeypatch.setattr(Store, "poll_status", flaky_status)
+    monkeypatch.setattr(Store, "save_poll_cycle", flaky_save)
+    async with service(tmp_path) as (app, _, _):
+        poller = app.state.poller
+        stamp += timedelta(days=1)
+        poller.clock = lambda: stamp
+        unsaved = await poller.run_cycle()
+        assert unsaved["reason"] == "poll_error" and poller.history[0]["history_error"]
+        stamp += timedelta(minutes=5)
+        assert (await poller.run_cycle())["outcome"] == "ok" and poller.loaded
+        # The unsaved cycle is still shown, newest first, beside the saved ones.
+        assert [cycle["history_error"] for cycle in poller.history[:2]] == [False, True]
+        assert poller.history[1]["started_at"] == unsaved["started_at"]
+        assert len(poller.history) == 3

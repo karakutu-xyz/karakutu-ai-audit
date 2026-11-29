@@ -2,7 +2,9 @@
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, field_validator,
+)
 
 from audit.record import ARTICLE_URL_MAX_BYTES, AuditResult as AuditResult
 from audit.record import RecordErrorCode
@@ -95,7 +97,11 @@ class SafeErrorResponse(BaseModel):
 
 
 PollReason = ArchiveState | Literal[
-    "archive_error", "archive_incomplete", "poll_error", "import_in_progress", "queue_paused"]
+    "archive_page_failed", "archive_page_malformed", "archive_page_cap",
+    "archive_error", "poll_error", "import_in_progress", "queue_paused"]
+
+# Only saved history accepts the retired label and the fallback for unknown labels.
+PollHistoryReason = PollReason | Literal["archive_incomplete", "unknown_reason"]
 
 
 class PollCycle(BaseModel):
@@ -107,14 +113,86 @@ class PollCycle(BaseModel):
     new: int = Field(ge=0)
     queued: int = Field(ge=0)
     unreadable: int = Field(ge=0)
+    history_error: bool = False
+
+
+class PollHistoryCycle(PollCycle):
+    updated: int = Field(ge=0)
+    reason: PollHistoryReason | None = Field(description=(
+        "Saved reason; archive_incomplete is legacy, unknown labels read as unknown_reason."))
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def saved_reason(cls, value):
+        if value is None:
+            return None
+        try:
+            return TypeAdapter(PollHistoryReason).validate_python(value)
+        except ValidationError:
+            return "unknown_reason"
+
+
+PollSettingName = Literal[
+    "polling_enabled", "interval_minutes", "lookback_days",
+    "auto_audit_enabled", "auto_audit_max_per_poll"]
+
+
+class PollSettingsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    polling_enabled: bool | None = None
+    interval_minutes: int | None = Field(default=None, ge=1, le=1440)
+    lookback_days: int | None = Field(default=None, ge=1, le=30)
+    auto_audit_enabled: bool | None = None
+    auto_audit_max_per_poll: int | None = Field(default=None, ge=1, le=50)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def non_null(cls, value):
+        if value is None:
+            raise ValueError("invalid_value")
+        return value
+
+
+class PollSettingsReset(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    names: list[PollSettingName] = Field(default_factory=list, max_length=5)
+
+
+class PollBoolSetting(BaseModel):
+    value: bool
+    default: bool
+    source: Literal["env", "ui"]
+
+
+class PollNumberSetting(BaseModel):
+    value: int
+    default: int
+    source: Literal["env", "ui"]
+
+
+class PollSettings(BaseModel):
+    polling_enabled: PollBoolSetting
+    interval_minutes: PollNumberSetting
+    lookback_days: PollNumberSetting
+    auto_audit_enabled: PollBoolSetting
+    auto_audit_max_per_poll: PollNumberSetting
 
 
 class PollingStatus(BaseModel):
     enabled: bool
+    polling_enabled: bool
+    paused: bool
+    running: bool
+    reason: Literal["test_mode", "archive_disabled"] | None
+    next_poll_at: str | None = Field(json_schema_extra={"format": "date-time"})
+    source: dict[PollSettingName, Literal["env", "ui"]]
     interval_minutes: int = Field(ge=0, le=1440)
     auto_audit_enabled: bool
     auto_audit_max_per_poll: int = Field(ge=1, le=50)
     last: PollCycle | None
+    lookback_days: int = Field(ge=1, le=30)
+    history: list[PollHistoryCycle] = Field(max_length=20)
+    last_success_at: str | None = Field(json_schema_extra={"format": "date-time"})
 
 
 class ServiceStatus(BaseModel):
