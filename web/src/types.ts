@@ -135,7 +135,10 @@ export type SearchState =
 
 export type PollReason = ArchiveState | "archive_error" | "poll_error"
   | "archive_page_failed" | "archive_page_malformed" | "archive_page_cap"
-  | "archive_incomplete" | "import_in_progress" | "queue_paused";
+  | "import_in_progress" | "queue_paused";
+
+// Retired and unknown labels are accepted only when reading saved history.
+export type PollHistoryReason = PollReason | "archive_incomplete" | "unknown_reason";
 
 export interface PollCycle {
   started_at: string;
@@ -146,10 +149,12 @@ export interface PollCycle {
   new: number;
   queued: number;
   unreadable: number;
+  history_error: boolean;
 }
 
-export interface PollHistoryCycle extends PollCycle {
+export interface PollHistoryCycle extends Omit<PollCycle, "reason"> {
   updated: number;
+  reason: PollHistoryReason | null;
 }
 
 export interface PollValues {

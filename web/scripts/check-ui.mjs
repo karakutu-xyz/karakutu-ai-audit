@@ -1602,8 +1602,10 @@ test("Settings waits for service and workflow content, or ends on either error",
     [{ ...pollingFixture, auto_audit_enabled: true, last: {
       started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
       outcome: "ok", reason: null, found: 7, new: 4, queued: 2, unreadable: 3,
-    } }, ["On (up to 5 per poll)", "found 7, new 4, queued 2", "unreadable 3"]],
-    ...["import_in_progress", "queue_paused", "archive_error", "archive_incomplete",
+      history_error: true,
+    } }, ["On (up to 5 per poll)", "found 7, new 4, queued 2", "unreadable 3",
+      "History could not be saved"]],
+    ...["import_in_progress", "queue_paused", "archive_error",
       "archive_page_failed", "archive_page_malformed", "archive_page_cap",
       "poll_error"].map(
       (reason) => [{ ...pollingFixture, last: {
@@ -1613,7 +1615,6 @@ test("Settings waits for service and workflow content, or ends on either error",
       } }, ["skipped:", {
         import_in_progress: "Import in progress", queue_paused: "Queue paused",
         archive_error: "Archive read failed", poll_error: "Polling failed",
-        archive_incomplete: "Archive listing incomplete",
         archive_page_failed: "Archive page read failed",
         archive_page_malformed: "Archive page malformed",
         archive_page_cap: "Archive page limit reached",
@@ -1627,11 +1628,17 @@ test("Settings waits for service and workflow content, or ends on either error",
   status = { mode: "live", polling: { ...pollingFixture, history: [{
     started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
     outcome: "skipped", reason: "archive_page_cap", found: 11, new: 5,
-    updated: 3, queued: 2, unreadable: 1,
-  }] } };
+    updated: 3, queued: 2, unreadable: 1, history_error: true,
+  }, ...["archive_incomplete", "unknown_reason"].map((reason) => ({
+    started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
+    outcome: "skipped", reason, found: 0, new: 0, updated: 0, queued: 0,
+    unreadable: 0, history_error: false,
+  }))] } };
   const historyHtml = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
   for (const text of ["7 days", "Sync history", "Updated", "Archive page limit reached",
-    "<td>11</td>", "<td>5</td>", "<td>3</td>", "<td>2</td>"]) {
+    "<td>11</td>", "<td>5</td>", "<td>3</td>", "<td>2</td>",
+    "History could not be saved", "Archive listing incomplete (legacy)",
+    "Unknown saved reason"]) {
     assert.ok(historyHtml.includes(text), text);
   }
   runtime.unmount();

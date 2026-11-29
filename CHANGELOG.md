@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve specific archive outage reasons and real sync outcomes when history cannot be saved. Retry waits never shorten the configured interval, successful listings reset outage backoff, and older sync history remains readable.
+
 - Keep polling settings usable during a slow Poll now request, including pause and auto-audit off. Explain the disabled schedule toggle when polling is unavailable, and disable Reset all when there are no saved UI overrides.
 
 - Control archive polling and auto-audits in Settings without restarting: pause or resume, change intervals, lookback and batch size, reset database-persisted overrides to environment defaults, or poll once while paused. Test mode keeps polling off.

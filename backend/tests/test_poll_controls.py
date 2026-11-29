@@ -426,3 +426,54 @@ async def test_cancelled_manual_cycle_does_not_strand_scheduler(tmp_path):
                 manual.cancel()
             task.cancel()
             await asyncio.gather(task, *([manual] if manual else []), return_exceptions=True)
+
+
+@pytest.mark.parametrize("change", [{"polling_enabled": False}, {"interval_minutes": 11}])
+async def test_controls_during_scheduled_cycle_keep_new_schedule(tmp_path, change):
+    async with service(tmp_path) as (app, archive, _), connection(app) as client:
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        timer = ControlledTimer()
+        poller.sleep = timer
+        entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        original_listing = archive.audits_created_between
+        original_cycle = poller.run_cycle
+
+        async def held(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await original_listing(*args, **kwargs)
+
+        async def observed_cycle():
+            result = await original_cycle()
+            finished.set()
+            return result
+
+        archive.audits_created_between = held
+        poller.run_cycle = observed_cycle
+        task = asyncio.create_task(poller.run())
+        try:
+            startup = await timer.next(1)
+            startup.set_result(None)
+            await asyncio.wait_for(entered.wait(), 2)
+            stamp += timedelta(seconds=25)
+            response = await client.put("/api/polling/settings", json=change)
+            assert response.status_code == 200
+            expected = (stamp + timedelta(minutes=11)
+                        if "interval_minutes" in change else None)
+            assert poller.next_poll_at == expected
+            stamp += timedelta(seconds=30)
+            release.set()
+            await asyncio.wait_for(finished.wait(), 2)
+            assert poller.last["outcome"] == "ok"
+            assert poller.next_poll_at == expected
+            if expected:
+                await timer.next(630)
+            else:
+                assert timer.calls.empty()
+            assert len(archive.windows) == 1 and not task.done()
+        finally:
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

@@ -21,7 +21,7 @@ def enable_cycle_log():
 
 # A failed text read, or an article that cannot be submitted, waits this long before retry.
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
-ARCHIVE_FAILURES = frozenset(get_args(ArchiveState)) - {"ok", "unchecked"}
+ARCHIVE_FAILURES = frozenset(get_args(ArchiveState)) - {"ok", "unchecked", "disabled"}
 
 
 def utc_now():
@@ -193,7 +193,8 @@ class ArchivePoller:
                 self.next_poll_at = None
                 cycle = {"started_at": self.clock().isoformat(), "finished_at": None,
                          "outcome": "ok", "reason": None, "found": 0, "new": 0,
-                         "updated": 0, "queued": 0, "unreadable": 0}
+                         "updated": 0, "queued": 0, "unreadable": 0,
+                         "history_error": False}
                 self.window_days = 0
                 try:
                     if not self.loaded and not await self.load_state():
@@ -209,20 +210,21 @@ class ArchivePoller:
                 cycle["finished_at"] = self.clock().isoformat()
                 try:
                     await store_in_thread(self.state.store.save_poll_cycle, cycle)
-                    self.history = [cycle, *self.history][:20]
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    cycle.update(outcome="skipped", reason="poll_error")
+                    cycle["history_error"] = True
+                self.history = [cycle, *self.history][:20]
                 reason = cycle["reason"]
                 base = self.controls.effective.interval_minutes * 60
                 if cycle["outcome"] == "ok":
                     self.archive_skips = 0
                     self.next_wait = base
                 elif reason in ARCHIVE_FAILURES or (reason or "").startswith("archive_"):
-                    # Every archive skip doubles the wait, from the first one, up to an hour.
+                    # Double up to an hour, but never shorten the configured interval.
                     self.archive_skips += 1
-                    self.next_wait = min(base * 2 ** min(self.archive_skips, 12), 3600)
+                    self.next_wait = max(
+                        base, min(base * 2 ** min(self.archive_skips, 12), 3600))
                 else:
                     self.next_wait = base
                 logger.info(
@@ -261,8 +263,11 @@ class ArchivePoller:
             except Exception:
                 return self.archive_failure()
             if items is None:
-                return (getattr(self.client, "listing_reason", None)
-                        or self.archive_failure("archive_page_failed"))
+                reason = getattr(self.client, "listing_reason", None)
+                if reason and reason != "archive_page_failed":
+                    return reason
+                return self.archive_failure("archive_page_failed")
+            self.archive_skips = 0
             cycle["found"] = len(items)
             counts = await store_in_thread(self.state.store.import_articles, items)
             cycle["new"] = counts["imported"]

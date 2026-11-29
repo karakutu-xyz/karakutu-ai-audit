@@ -143,7 +143,9 @@ class KarakutuClient:
                     # Polling retries once; partial reads retain their existing behavior.
                     body = await self._get('/audits', params)
                 if body is None:
-                    reason = reason or 'archive_page_failed'
+                    # Keep this page's failure even if a later status succeeds.
+                    reason = reason or (self.state if self.state not in ('ok', 'unchecked')
+                                        else 'archive_page_failed')
                     break
                 any_ok = True
                 if not isinstance(body, dict) or not isinstance(body.get('items'), list):

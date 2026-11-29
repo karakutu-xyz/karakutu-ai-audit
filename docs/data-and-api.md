@@ -71,21 +71,32 @@ the cycle with `import_in_progress`. Polling requires every status and page to
 succeed and reach the end before the 30-page cap. Each page must be an object
 with an `items` list of objects. A failed page read retries that exact page once.
 Incomplete listings register nothing, queue nothing and retain the sync position:
-`archive_page_failed` means both page reads failed; `archive_page_malformed` means
+Failed page reads report the client's fixed failure state (such as `unreachable`,
+`rejected` or `wallet_missing`); `archive_page_failed` is the fallback when the
+client state is `ok` or `unchecked`. `archive_page_malformed` means
 a malformed body or item; `archive_page_cap` means the cap was reached. Manual
 Import still keeps readable partial rows with its existing read behavior. After
 each archive skip the next wait doubles: twice the interval after the first skip, four
-times after the second, capped at one hour; a successful cycle resets it. Each cycle
-writes one log line with its outcome, reason label, counts and window length. Listing exceptions use a fixed
-archive failure state or `archive_error`; other cycle failures use `poll_error` and
+times after the second, up to one hour but never below the configured interval.
+A successful listing resets the archive skip count, even if automatic audits are
+then skipped because the queue is paused. Paused polling does not add archive skips.
+Each cycle writes one log line with its outcome, reason label, counts and window
+length. Listing failures preserve the client's specific failure state; unexpected
+listing exceptions fall back to `archive_error`. Other cycle failures use `poll_error` and
 the next cycle still runs. No upstream bodies or exception messages enter status
 or logs. Listing counts include invalid/duplicate entries; `new` counts only
 newly registered articles; `updated` counts changed metadata rows.
 `GET /api/status` preserves `polling.last` and adds `polling.lookback_days`,
 `polling.last_success_at` (ISO timestamp or null) and `polling.history`. History
-holds at most 20 persisted cycles, newest first: `started_at`, `finished_at`,
+holds at most 20 recent cycles, newest first: `started_at`, `finished_at`,
 `outcome` (`ok` or `skipped`), fixed `reason` or null, `found`, `new`, `updated`,
-`queued` and `unreadable`. Settings shows the lookback and history; Articles shows
+`queued`, `unreadable` and `history_error`. A failed history write sets
+`history_error: true` on the cycle in `polling.last` and in-memory history without
+changing its outcome or reason; that cycle is lost on restart. Older saved rows
+default this flag to false. History still accepts the legacy `archive_incomplete`
+reason, which new cycles never emit, and maps unknown saved labels to
+`unknown_reason` without changing the stored rows.
+Settings shows the lookback and history; Articles shows
 the last successful sync when polling is enabled. One log line per cycle contains
 only outcome, fixed reason, safe counts and window days.
 Both polling and manual Import persist metadata in a worker

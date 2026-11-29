@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ArchiveState, PollingStatus, PollReason, SearchState } from "../types";
+import type { ArchiveState, PollingStatus, PollHistoryReason, SearchState } from "../types";
 import { date } from "../format";
 import { useApi, useServiceStatus, useWorkflow } from "../api/hooks";
 import { useRoute, Link, useScrollRestoration } from "../router";
@@ -30,10 +30,11 @@ const searchLabels: Record<SearchState, string> = {
   degraded: "SearXNG · reachable, but its search engines are not answering (blocked or rate-limited)",
 };
 
-const pollReasons: Record<PollReason, string> = {
+const pollReasons: Record<PollHistoryReason, string> = {
   ...archiveLabels,
   archive_error: "Archive read failed",
-  archive_incomplete: "Archive listing incomplete",
+  archive_incomplete: "Archive listing incomplete (legacy)",
+  unknown_reason: "Unknown saved reason",
   archive_page_failed: "Archive page read failed",
   archive_page_malformed: "Archive page malformed",
   archive_page_cap: "Archive page limit reached",
@@ -49,7 +50,8 @@ function lastPoll(polling: PollingStatus) {
   const result = last.outcome === "skipped"
     ? `${time} · skipped: ${last.reason ? pollReasons[last.reason] : "Unknown"}`
     : `${time} · found ${last.found}, new ${last.new}, queued ${last.queued}`;
-  return `${result} · unreadable ${last.unreadable}`;
+  return `${result} · unreadable ${last.unreadable}`
+    + (last.history_error ? " · History could not be saved" : "");
 }
 
 export function SettingsPage() {
@@ -140,7 +142,8 @@ export function SettingsPage() {
                 <tr key={`${cycle.started_at}-${index}`}>
                   <td>{date(cycle.finished_at)}</td>
                   <td>{cycle.outcome === "ok" ? "OK" : "Skipped"}
-                    {cycle.reason && ` · ${pollReasons[cycle.reason]}`}</td>
+                    {cycle.reason && ` · ${pollReasons[cycle.reason]}`}
+                    {cycle.history_error && " · History could not be saved"}</td>
                   <td>{cycle.found}</td><td>{cycle.new}</td>
                   <td>{cycle.updated}</td><td>{cycle.queued}</td>
                 </tr>
