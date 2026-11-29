@@ -2,7 +2,9 @@
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, field_validator,
+)
 
 from audit.record import ARTICLE_URL_MAX_BYTES, AuditResult as AuditResult
 from audit.record import RecordErrorCode
@@ -96,7 +98,10 @@ class SafeErrorResponse(BaseModel):
 
 PollReason = ArchiveState | Literal[
     "archive_page_failed", "archive_page_malformed", "archive_page_cap",
-    "archive_error", "archive_incomplete", "poll_error", "import_in_progress", "queue_paused"]
+    "archive_error", "poll_error", "import_in_progress", "queue_paused"]
+
+# Only saved history accepts the retired label and the fallback for unknown labels.
+PollHistoryReason = PollReason | Literal["archive_incomplete", "unknown_reason"]
 
 
 class PollCycle(BaseModel):
@@ -108,10 +113,23 @@ class PollCycle(BaseModel):
     new: int = Field(ge=0)
     queued: int = Field(ge=0)
     unreadable: int = Field(ge=0)
+    history_error: bool = False
 
 
 class PollHistoryCycle(PollCycle):
     updated: int = Field(ge=0)
+    reason: PollHistoryReason | None = Field(description=(
+        "Saved reason; archive_incomplete is legacy, unknown labels read as unknown_reason."))
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def saved_reason(cls, value):
+        if value is None:
+            return None
+        try:
+            return TypeAdapter(PollHistoryReason).validate_python(value)
+        except ValidationError:
+            return "unknown_reason"
 
 
 PollSettingName = Literal[

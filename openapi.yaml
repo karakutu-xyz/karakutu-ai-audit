@@ -871,6 +871,10 @@ components:
           minimum: 0.0
           title: Found
           type: integer
+        history_error:
+          default: false
+          title: History Error
+          type: boolean
         new:
           minimum: 0.0
           title: New
@@ -902,7 +906,6 @@ components:
             - archive_page_malformed
             - archive_page_cap
             - archive_error
-            - archive_incomplete
             - poll_error
             - import_in_progress
             - queue_paused
@@ -938,6 +941,10 @@ components:
           minimum: 0.0
           title: Found
           type: integer
+        history_error:
+          default: false
+          title: History Error
+          type: boolean
         new:
           minimum: 0.0
           title: New
@@ -969,12 +976,16 @@ components:
             - archive_page_malformed
             - archive_page_cap
             - archive_error
-            - archive_incomplete
             - poll_error
             - import_in_progress
             - queue_paused
             type: string
+          - enum:
+            - archive_incomplete
+            - unknown_reason
+            type: string
           - type: "null"
+          description: Saved reason; archive_incomplete is legacy, unknown labels read as unknown_reason.
           title: Reason
         started_at:
           format: date-time
