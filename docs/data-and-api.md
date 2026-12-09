@@ -10,11 +10,13 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | Table | Contents |
 | --- | --- |
 | `workflows` | Immutable fingerprint and source/configuration/dependency snapshot. |
-| `articles` | Stable URL identity, title/source/host, publication/removal dates, content and bounded archive version metadata; category and origin (`run`, `archive`, `demo`). |
+| `articles` | Stable URL identity, title/source/host, publication/removal/detection dates, content and bounded archive version metadata; category and origin (`run`, `archive`, `demo`). |
 | `runs` | Nullable indexed `article_ref` links an article; immutable submitted input and workflow ID; category/origin; execution lifecycle; prediction; step/model/evidence traces; optional expected verdict. |
 | `reactions` | Append-only reviewer reaction, note, optional expected verdict, run ID and the same workflow ID. |
 | `prompt_versions` | Append-only prompt name/version, exact text, UTF-8 SHA-256, origin (`default` or `api`), author, note and timestamp; unique name/version. |
 | `model_assignments` | Append-only step, nullable model override, author, note and timestamp. Newest insertion per step wins. |
+| `poll_state`, `poll_cycles` | Successful sync position and the last 20 metadata polling cycles. |
+| `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
 
 `benchmark` and `live` are separate categories in the same local database. Routes assign the category; a caller-supplied category is rejected. A benchmark may exercise real LM Studio and search without becoming live data. Manual audits use `POST /api/articles/{ref}/audit` (origin `article`), which keeps the article's category. Opt-in archive auto-audits use origin `poll` and category `live`. Historical runs with origin `api` or `webhook` remain readable and filterable. Export does not reclassify data. Karakutu intake uses background polling; manual archive import remains available.
@@ -32,25 +34,72 @@ concurrent audits of the same article. An external durable worker is not impleme
 
 ### Archive polling
 
-In live mode with an enabled archive client and `POLL_INTERVAL_MINUTES > 0`,
-the lifespan starts one background task after a one-second startup delay. It runs
-one cycle at a time and waits the configured interval after each cycle. Shutdown
-cancels it with the other tasks. Test mode never creates a poller task.
+In live mode with an enabled archive client, the lifespan starts one background
+task even when polling is paused. An enabled schedule starts after a one-second
+startup delay. It runs one cycle at a time and waits the effective interval after
+each cycle. Shutdown cancels it with the other tasks. Test mode never creates a
+poller task, regardless of saved controls.
+
+Settings can override five environment defaults without a restart:
+`polling_enabled` (boolean), `interval_minutes` (1–1440), `lookback_days` (1–30),
+`auto_audit_enabled` (boolean), and `auto_audit_max_per_poll` (1–50).
+Overrides persist in the database on SQLite and PostgreSQL. Each setting reports
+`value`, `default` and `source` (`env` or `ui`). An environment interval of 0
+means paused by default; its usable interval defaults to 5 minutes until overridden.
+Resetting one override, or all overrides, restores the current environment defaults.
+The environment Settings object stays unchanged; `poll_controls.py` owns effective
+values, and the poller owns their application and scheduling.
+
+Pausing interrupts normal and backoff waits immediately. A running cycle finishes
+its metadata listing and registration but stops automatic submissions at the next
+decision point. Queued and running audits continue. Resuming or changing the interval
+interrupts the wait and schedules from now. Lookback and batch changes apply to the
+next cycle; turning auto-audit off stops submissions at the next decision point.
+`POST /api/polling/run` runs one cycle immediately, including while paused, and
+returns the full cycle record with `updated`. It leaves pause unchanged and resets
+archive backoff on success. Concurrent requests receive 409 `poll_running`; unavailable
+polling receives 409 `test_mode` or `archive_disabled`. Manual cycles still honor the
+pause on automatic audit submissions.
 
 Each cycle uses the same Unix-second archive audit listing and metadata-only
-`import_articles` as manual Import. The first window is 30 days. Later windows
-start one day before this process's last successful listing/import, clamped to
-2–30 days ending now. Restart resets the window to 30 days. An overlapping manual
-import skips the cycle with `import_in_progress`. Polling requires every status and
-page to succeed and reach the end before the page cap. Each page must be an object
-with an `items` list of objects; malformed pages are incomplete. Manual Import
-keeps readable entries from partial or malformed listings. Incomplete polling listings register
-nothing, queue nothing and leave the successful window unchanged. They use a fixed
-archive failure state or `archive_incomplete`. Listing exceptions use a fixed
-archive failure state or `archive_error`; other cycle failures use `poll_error` and
+`import_articles` as manual Import. The first window is `POLL_LOOKBACK_DAYS`
+(default 7, range 1–30). Later windows start one day before the persisted successful
+listing/import end, at least two days back but never beyond the lookback. A one-day
+lookback caps that overlap at one day. Restarts resume from the database position.
+Manual Import keeps its own `days` parameter. An overlapping manual import skips
+the cycle with `import_in_progress`. Polling requires every status and page to
+succeed and reach the end before the 30-page cap. Each page must be an object
+with an `items` list of objects. A failed page read retries that exact page once.
+Incomplete listings register nothing, queue nothing and retain the sync position:
+Failed page reads report the client's fixed failure state (such as `unreachable`,
+`rejected` or `wallet_missing`); `archive_page_failed` is the fallback when the
+client state is `ok` or `unchecked`. `archive_page_malformed` means
+a malformed body or item; `archive_page_cap` means the cap was reached. Manual
+Import still keeps readable partial rows with its existing read behavior. After
+each archive skip the next wait doubles: twice the interval after the first skip, four
+times after the second, up to one hour but never below the configured interval.
+A successful listing resets the archive skip count, even if automatic audits are
+then skipped because the queue is paused. Paused polling does not add archive skips.
+Each cycle writes one log line with its outcome, reason label, counts and window
+length. Listing failures preserve the client's specific failure state; unexpected
+listing exceptions fall back to `archive_error`. Other cycle failures use `poll_error` and
 the next cycle still runs. No upstream bodies or exception messages enter status
 or logs. Listing counts include invalid/duplicate entries; `new` counts only
-newly registered articles. Both polling and manual Import persist metadata in a worker
+newly registered articles; `updated` counts changed metadata rows.
+`GET /api/status` preserves `polling.last` and adds `polling.lookback_days`,
+`polling.last_success_at` (ISO timestamp or null) and `polling.history`. History
+holds at most 20 recent cycles, newest first: `started_at`, `finished_at`,
+`outcome` (`ok` or `skipped`), fixed `reason` or null, `found`, `new`, `updated`,
+`queued`, `unreadable` and `history_error`. A failed history write sets
+`history_error: true` on the cycle in `polling.last` and in-memory history without
+changing its outcome or reason; that cycle is lost on restart. Older saved rows
+default this flag to false. History still accepts the legacy `archive_incomplete`
+reason, which new cycles never emit, and maps unknown saved labels to
+`unknown_reason` without changing the stored rows.
+Settings shows the lookback and history; Articles shows
+the last successful sync when polling is enabled. One log line per cycle contains
+only outcome, fixed reason, safe counts and window days.
+Both polling and manual Import persist metadata in a worker
 thread under the shared import lock; candidate queries also run off the event loop.
 Imports commit at most 100 listing rows per transaction, releasing the writer lock
 and connection between batches so foreground reads and writes can proceed. URL
@@ -102,8 +151,13 @@ summaries and hashes, with full bodies only for `RECORD_FULL_EVIDENCE=true`.
 `last` (null until a cycle finishes). `last` holds RFC 3339 `started_at` and
 `finished_at`, `outcome` (`ok` or `skipped`), `reason` (a fixed label or null),
 `found`, `new`, `queued` and `unreadable`. Counts remain visible on a partial failed cycle.
-This state stays in memory and resets on restart. Settings displays it; Articles
-continues to offer manual selection and Run audit.
+Only `last` resets on restart; the sync position and 20-cycle history persist.
+Status also includes `polling_enabled` (the requested schedule state), `paused`,
+`running` (a cycle currently holds the lock), `next_poll_at` (ISO timestamp or null),
+`reason` (`test_mode`, `archive_disabled` or null), and `source` (one `env`/`ui` entry
+per setting). Existing `enabled`, interval and auto-audit fields retain their off-state
+meaning. Settings displays the controls and history; Articles continues to offer
+manual selection and Run audit.
 
 ### Schema changes
 
@@ -122,6 +176,10 @@ and assignment selection, so timestamps and random IDs never select the newest r
 
 For every schema change, add a numbered migration; never edit an applied one. Test upgrades with retained rows, repeat startup, and failure rollback. JSON fields allow evidence formats to evolve without routine column migrations. Back up data before upgrading. Use a consistent SQLite backup (the SQLite backup API, or stop the service first); copying only a live `.sqlite3` file can omit WAL data.
 
+Migration 7 adds `poll_setting_overrides` with a setting-name primary key and a
+JSON scalar value. Updates and resets use the existing transaction writer lock;
+prior article data, poll history and sync positions are preserved.
+
 ### Article identity and history
 
 `articles.ref` is `ka-<archive id>` for a newly imported archive article, otherwise
@@ -137,6 +195,14 @@ SQLite already accepts arbitrary lengths and needs no physical width change.
 URL, title and content are Text; nullable `snapshot` is JSON (`json` on PostgreSQL)
 containing version titles, check dates and hashes, never duplicated full text.
 Source, publication/removal dates, archive ID and language are nullable.
+
+Migration 6 adds singleton `poll_state` (the last successful metadata sync end),
+`poll_cycles` (20 retained cycle records in insertion order), and nullable
+`articles.detected_at`. Import stores the archive audit's `created_at` as the
+normalized UTC detection date. Existing rows without it fall back to their local
+registration time until imported again. Articles sort by detection date newest
+first, falling back to registration time; running another audit does not reorder
+the ledger. Removal dates retain their separate archive-check meaning.
 
 Migration 4 processes runs in batches of 500 in creation order (SQLite insertion
 order breaks ties), creates one article per normalized URL, and links runs with batch
@@ -237,6 +303,10 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 | --- | --- |
 | `GET /health` | Minimal local liveness and the run `mode` (`test` or `live`). |
 | `GET /api/status` | Run `mode` and model/search/read/live posture; `search_provider` identifies configuration; `search` is the safe current search state; `archive` is the safe current archive state and `archive_reads_enabled` remains the configuration boolean; `writes_enabled` is always false for archive writes; `prompts_editable` reports whether a token is configured; `model_provider` and `response_format` identify the inference profile. |
+| `GET /api/polling/settings` | Effective polling values, environment defaults and sources. |
+| `PUT /api/polling/settings` | Partial override update; strict booleans/integers, ranges above; unknown fields and null values return 422. |
+| `POST /api/polling/settings/reset` | Body `{ "names": ["interval_minutes"] }`; missing body, empty object or empty names resets all. Unknown names return 422. |
+| `POST /api/polling/run` | One immediate cycle; 409 `poll_running`, `test_mode` or `archive_disabled`. |
 | `GET /api/models` | Provider chat-model names (`available`), safe `error` code or null, resolved `default`, and per-step `override` (nullable), `effective` name and `source` (`config` or `api`). |
 | `POST /api/models/steps` | Assign `{step, model: <name or null>, author, note?}` for new runs; return step/override/effective/source and `workflow_id`. |
 | `GET /api/prompts` | List the six prompt names, stages, active summaries and version counts. |
@@ -249,7 +319,7 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 | `GET /api/workflow` | Current immutable workflow snapshot. |
 | `GET /api/workflows/{id}` | Snapshot used by a historical run. |
 | `POST /api/benchmarks/runs` | Submit a benchmark, return 202 and its lean queued `AuditResult`. |
-| `GET /api/articles` | Paginated articles with latest audit status/verdict, run count and activity. |
+| `GET /api/articles` | Paginated articles, newest detection first, with latest audit status/verdict and run count. |
 | `GET /api/articles/{ref}` | Stored content, archive metadata/links and newest-first run history with computed summaries; unknown refs return 404. |
 | `POST /api/articles/{ref}/audit` | First audit or re-run; 202 `AuditResult`, origin `article`; preserves every previous run. |
 | `POST /api/articles/import?days=30` | Read archive audit listings and upsert local article metadata; 200 `{imported, updated, skipped}`. |
@@ -304,9 +374,9 @@ omit for both), `q` (at most 200 characters), `limit` (1–200, default 50) and 
 (nonnegative). Search normalizes `q` with NFKC and Unicode casefolding, then matches
 a literal substring of the stored `search_text` over title, source, host and URL.
 Non-ASCII case variants match consistently; percent, underscore and backslash are
-escaped as literal characters. Results sort by newest
-run creation time, otherwise article creation time; refs break ties. `total` counts
-all filtered matches before pagination. A SQL window query selects the latest run
+escaped as literal characters. Results sort by newest archive detection date
+(the audit listing's `created_at`), falling back to local registration time; refs
+break ties. `total` counts all filtered matches before pagination. A SQL window query selects the latest run
 and counts runs without reading their input/output/step JSON. Run ID breaks ties
 between equal creation timestamps.
 
@@ -509,6 +579,11 @@ Hosts are normalized to lowercase and must be plain hostnames or IP literals (un
 
 Docker reads `.env` at runtime, stores default SQLite under `/data` in a named volume
 (or connects to PostgreSQL through `DATABASE_URL`), and overrides local search/model paths for the container network. `KARAKUTU_BIND_ADDRESS` controls published API/UI interfaces (default `127.0.0.1`), independently of the allowed Host list. `CONTAINER_MODEL_BASE_URL` selects the container's model endpoint; `MODEL_BASE_URL` remains the local/Tilt setting. Preserve Host through reverse proxies so the backend can validate the browser's actual host. Remote use should terminate TLS before the API/UI. SearXNG remains loopback-only on port 2202.
+
+Polling routes use the same request guards as audit runs. Loopback without
+`API_AUTH_TOKEN` needs no token. With a token configured, every call requires it;
+writes also require a trusted host and origin. Polling controls do not use the
+additional token-only rule for prompt writes.
 
 Prompt POST routes always require a configured `API_AUTH_TOKEN` and matching bearer token, including on a loopback service with other reads open. With no configured token they return 403 `prompt_writes_require_token` before parsing the body; a missing/wrong bearer token when configured returns 401. Model assignment POSTs use the same guard; without a configured token they return 403 `model_writes_require_token`, and missing/wrong bearer tokens return 401. The same browser-origin check applies. Prompt edits change verdict semantics: benchmark before relying on a new version. `writes_enabled: false` continues to describe archive writes only.
 

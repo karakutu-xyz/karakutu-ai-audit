@@ -134,7 +134,11 @@ export type SearchState =
   | "disabled" | "unchecked" | "ok" | "unreachable" | "rejected" | "degraded";
 
 export type PollReason = ArchiveState | "archive_error" | "poll_error"
-  | "archive_incomplete" | "import_in_progress" | "queue_paused";
+  | "archive_page_failed" | "archive_page_malformed" | "archive_page_cap"
+  | "import_in_progress" | "queue_paused";
+
+// Retired and unknown labels are accepted only when reading saved history.
+export type PollHistoryReason = PollReason | "archive_incomplete" | "unknown_reason";
 
 export interface PollCycle {
   started_at: string;
@@ -145,14 +149,46 @@ export interface PollCycle {
   new: number;
   queued: number;
   unreadable: number;
+  history_error: boolean;
 }
+
+export interface PollHistoryCycle extends Omit<PollCycle, "reason"> {
+  updated: number;
+  reason: PollHistoryReason | null;
+}
+
+export interface PollValues {
+  polling_enabled: boolean;
+  interval_minutes: number;
+  lookback_days: number;
+  auto_audit_enabled: boolean;
+  auto_audit_max_per_poll: number;
+}
+
+export type PollSettingName = keyof PollValues;
+export type PollSettings = {
+  [Name in PollSettingName]: {
+    value: PollValues[Name];
+    default: PollValues[Name];
+    source: "env" | "ui";
+  };
+};
 
 export interface PollingStatus {
   enabled: boolean;
+  polling_enabled: boolean;
+  paused: boolean;
+  running: boolean;
+  reason: "test_mode" | "archive_disabled" | null;
+  next_poll_at: string | null;
+  source: Record<PollSettingName, "env" | "ui">;
   interval_minutes: number;
   auto_audit_enabled: boolean;
   auto_audit_max_per_poll: number;
   last: PollCycle | null;
+  lookback_days: number;
+  history: PollHistoryCycle[];
+  last_success_at: string | null;
 }
 
 export interface ServiceStatus {
