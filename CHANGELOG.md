@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Enforce provider result-storage limits in fetch inputs, including full-evidence
+  runs, and remember all API query failures for the rest of an audit. Treat Mojeek
+  application errors as refusals. Share a three-query budget across cited-source
+  and web searches, dropping the address pass first when needed. API startup no
+  longer waits for optional SearXNG in Docker or Tilt.
+
 - Add selectable Brave, Mojeek and trial Staan own-index search APIs with exact-phrase
   passes, sequential pacing, a refusal breaker, per-run failure memory and durable
   monthly quotas. API result storage follows provider limits; search stays disabled

@@ -21,6 +21,10 @@ fr gl de gu he hi hu is it jp kn ko lv lt ms ml mr nb pl pt-br pt-pt pa ro ru sr
 es sv ta te th tr uk vi'''.split())
 
 
+class ProviderError(Exception):
+    """An application-level refusal; upstream status text is never retained."""
+
+
 class APISearchProvider(BaseSearchProvider):
     retains_results = False
     provider: str
@@ -66,14 +70,14 @@ class APISearchProvider(BaseSearchProvider):
             event['error_type'] = reason
             self.state = state
             if remember and memory is not None:
-                memory[self.provider] = reason
+                memory[self.provider] = (reason, state)
             return [], True
 
         try:
             async with self._pacing.lock:
                 if memory is not None and self.provider in memory:
-                    reason = memory[self.provider]
-                    return fail(reason, 'capped' if reason == 'MonthlyCapReached' else 'rejected')
+                    reason, state = memory[self.provider]
+                    return fail(reason, state)
                 if self._pacing.clock() < self._pacing.open_until:
                     return fail('CircuitOpen', 'rejected', remember=True)
                 if max_results <= 0:
@@ -91,9 +95,6 @@ class APISearchProvider(BaseSearchProvider):
                     self._pacing.refused(response.headers.get('Retry-After')
                                          if response.status_code == 429 else None)
                     return fail('HTTPStatusError', 'rejected', remember=True)
-                # A non-refusal breaks the consecutive-refusal streak, but only a
-                # successful answer clears all breaker state.
-                self._pacing.refusals = 0
                 response.raise_for_status()
                 hits = self._hits(response.json())
                 if not isinstance(hits, list):
@@ -107,10 +108,16 @@ class APISearchProvider(BaseSearchProvider):
                 record_results(event, results, retains_results=False)
                 return results, False
         except Exception as exc:
-            self._pacing.refusals = 0
+            if isinstance(exc, ProviderError):
+                self._pacing.refused(None)
+            else:
+                # Non-refusal failures break the consecutive-refusal streak;
+                # only successful answers clear all breaker state.
+                self._pacing.refusals = 0
             # Exception messages/HTTP request URLs can contain Mojeek's API key.
             return fail(type(exc).__name__,
-                        'unreachable' if isinstance(exc, httpx.TransportError) else 'rejected')
+                        'unreachable' if isinstance(exc, httpx.TransportError) else 'rejected',
+                        remember=True)
 
 
 class BraveSearchProvider(APISearchProvider):
@@ -154,6 +161,10 @@ class MojeekSearchProvider(APISearchProvider):
 
     def _hits(self, payload):
         response = payload.get('response') if isinstance(payload, dict) else None
+        if isinstance(response, dict) and 'status' in response:
+            status = response['status']
+            if not isinstance(status, str) or status.strip().casefold() != 'ok':
+                raise ProviderError
         return response.get('results') if isinstance(response, dict) else None
 
     @staticmethod

@@ -119,6 +119,11 @@ make down
 `make live` builds and starts the stack with Compose `--wait`, which waits until every service
 is healthy. The API, the UI and SearXNG each have a Docker healthcheck (`docker compose ps` shows
 the state); `/health` on the API also reports its mode.
+SearXNG still starts by default for the optional mwmbl provider. The API no longer
+waits for it, so a failed search container or busy search port does not block API
+startup in a Brave/Mojeek/Staan deployment. The stack-wide `--wait` can still report
+the search service's failure even when the API is healthy. Tilt also starts the API
+independently of SearXNG. No search profile is needed.
 Stopping the stack preserves the named volume. Stopping during a run marks it interrupted on
 next startup; submit a new run to retry.
 

@@ -20,7 +20,7 @@ from audit.clients.concepts import ConceptCatalog
 from audit.search.base import SearchResult
 from audit.search.searxng import Search  # noqa: F401 — compatibility export
 from audit.search.factory import create_search
-from audit.search.pacing import run_failures
+from audit.search.pacing import run_failures, run_search_budget
 from audit import network_logging  # noqa: F401 — install safe client diagnostics
 from audit.workflow import classification, similarity, relevance, related_removals, source, web_search, pipeline
 from audit.workflow.agents import build_stage_agents
@@ -341,9 +341,14 @@ class AuditEngine:
 
     async def run(self, request: AuditRequest, on_step=None, prompts: dict[str, str] | None = None, models: dict | None = None) -> dict:
         memory_token = run_failures.set({})
+        budget_token = run_search_budget.set([3])
+        retention_token = evidence.search_retains_results.set(
+            getattr(self.search, 'retains_results', True))
         try:
             return await self._run(request, on_step, prompts, models)
         finally:
+            evidence.search_retains_results.reset(retention_token)
+            run_search_budget.reset(budget_token)
             run_failures.reset(memory_token)
 
     async def _run(self, request: AuditRequest, on_step=None, prompts: dict[str, str] | None = None, models: dict | None = None) -> dict:

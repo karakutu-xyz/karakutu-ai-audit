@@ -10,7 +10,6 @@ def karakutu_ai_audit_stack(project_dir):
         serve_dir=project_dir,
         serve_env={'PYTHONPATH': 'backend', 'LANGSMITH_TRACING': 'false', 'LANGCHAIN_TRACING_V2': 'false'},
         deps=[project_dir + '/backend/audit', project_dir + '/pyproject.toml', project_dir + '/uv.lock', project_dir + '/.env', project_dir + '/searxng/settings.yml', project_dir + '/compose.yaml', project_dir + '/compose.search.yaml'],
-        resource_deps=['karakutu-audit-search'],
         readiness_probe=probe(http_get=http_get_action(port=2200, path='/health'), period_secs=2),
         links=['http://localhost:2200/docs'],
         labels=['karakutu-ai-audit'],

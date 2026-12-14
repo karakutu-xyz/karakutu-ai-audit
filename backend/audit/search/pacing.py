@@ -7,11 +7,32 @@ import asyncio
 from contextvars import ContextVar
 from typing import Protocol
 
+from audit.search.base import SearchState
+
 
 # Created once around AuditEngine.run, inherited across graph nodes, reset on every exit.
 # Mutable per-run mapping lets child tasks in one run share failures without leaking
 # them to another run. Outside an audit there is deliberately no remembered run.
-run_failures: ContextVar[dict[str, str] | None] = ContextVar('search_run_failures', default=None)
+run_failures: ContextVar[dict[str, tuple[str, SearchState]] | None] = ContextVar(
+    'search_run_failures', default=None)
+# A mutable remaining count is shared by graph child tasks, just like failure memory.
+# No run context means no audit query limit (for standalone provider use).
+run_search_budget: ContextVar[list[int] | None] = ContextVar('search_run_budget', default=None)
+
+
+def remaining_search_queries() -> int | None:
+    budget = run_search_budget.get()
+    return budget[0] if budget is not None else None
+
+
+def consume_search_query() -> bool:
+    budget = run_search_budget.get()
+    if budget is None:
+        return True
+    if budget[0] <= 0:
+        return False
+    budget[0] -= 1
+    return True
 
 
 class SearchUsageStore(Protocol):

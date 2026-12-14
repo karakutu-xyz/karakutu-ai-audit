@@ -28,6 +28,25 @@ def test_api_container_sees_the_published_bind_address():
     assert re.search(r"^\s+KARAKUTU_BIND_ADDRESS: \$\{KARAKUTU_BIND_ADDRESS:-127\.0\.0\.1\}$", compose, re.M)
 
 
+def test_search_startup_is_optional_for_api_in_compose_and_tilt():
+    import yaml
+
+    compose = yaml.safe_load((ROOT / 'compose.yaml').read_text())
+    assert compose['include'] == ['compose.search.yaml']
+    services = compose['services']
+    search_services = yaml.safe_load((ROOT / 'compose.search.yaml').read_text())['services']
+    assert 'karakutu-audit-search' in search_services
+    api = services['karakutu-audit-api']
+    assert api['depends_on']['karakutu-audit-search'] == {
+        'condition': 'service_started', 'required': False,
+    }
+    assert all('profiles' not in service for service in
+               [*services.values(), *search_services.values()])
+    tilt = (ROOT / 'Tiltfile.stack').read_text()
+    api_block = tilt.split("'karakutu-ai-audit-api',", 1)[1].split('local_resource(', 1)[0]
+    assert 'resource_deps=' not in api_block
+
+
 def test_make_targets_take_their_own_project_names():
     makefile = (ROOT / "Makefile").read_text()
     assert "PROJECT ?= karakutu-ai-audit" in makefile

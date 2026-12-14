@@ -18,7 +18,10 @@ from audit.provenance import build_workflow
 from audit.search.api_providers import (
     BraveSearchProvider, MojeekSearchProvider, StaanSearchProvider,
 )
-from audit.search.pacing import MemorySearchUsageStore, run_failures
+from audit.search.pacing import (
+    MemorySearchUsageStore, consume_search_query, remaining_search_queries,
+    run_failures, run_search_budget,
+)
 
 ADAPTERS = [BraveSearchProvider, MojeekSearchProvider, StaanSearchProvider]
 TODAY = datetime(2026, 6, 12, 12, tzinfo=timezone.utc)
@@ -126,6 +129,105 @@ async def test_invalid_payloads_never_raise(adapter, body):
 async def test_brave_missing_web_is_successful_empty_answer():
     search = provider(BraveSearchProvider, lambda req: httpx.Response(200, json={}))
     assert await search.search_checked(QUERY) == ([], False)
+
+
+@pytest.mark.parametrize('status', ['OK', ' ok ', 'Ok', None])
+async def test_mojeek_accepts_ok_or_missing_status(status):
+    response = payload(MojeekSearchProvider, [HIT])
+    if status is not None:
+        response['response']['status'] = status
+    search = provider(MojeekSearchProvider, lambda req: httpx.Response(200, json=response))
+    results, failed = await search.search_checked(QUERY)
+    assert not failed and len(results) == 1 and search.state == 'ok'
+
+
+async def test_mojeek_application_refusal_is_remembered_and_opens_breaker(caplog):
+    calls = []
+    private_status = 'Fabricated daily limit reached for private account'
+
+    def route(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(429)
+        return httpx.Response(200, json={'response': {'status': private_status,
+                                                     'results': []}})
+
+    search = provider(MojeekSearchProvider, route, breaker_threshold=2)
+    assert await search.search_checked(QUERY) == ([], True)
+    events = []
+    token = trace.set(events)
+    memory_token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected'
+        assert search._pacing.refusals == 2 and search._pacing.open_until > 0
+        assert await search.search_checked('Another fabricated query') == ([], True)
+        assert [event['error_type'] for event in events] == ['ProviderError', 'ProviderError']
+        assert len(calls) == 2
+    finally:
+        run_failures.reset(memory_token)
+        trace.reset(token)
+    assert await search.search_checked(QUERY) == ([], True)
+    assert len(calls) == 2  # the application error did not clear the open breaker
+    assert private_status not in json.dumps(events) + caplog.text
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+@pytest.mark.parametrize('failure,state,error_type', [
+    ('server', 'rejected', 'HTTPStatusError'),
+    ('redirect', 'rejected', 'HTTPStatusError'),
+    ('client', 'rejected', 'HTTPStatusError'),
+    ('connect', 'unreachable', 'ConnectError'),
+    ('timeout', 'unreachable', 'ReadTimeout'),
+    ('malformed', 'rejected', 'ValueError'),
+    ('json', 'rejected', 'JSONDecodeError'),
+    ('store', 'rejected', 'RuntimeError'),
+])
+async def test_attempt_failure_skips_later_queries_only_in_same_run(
+        adapter, failure, state, error_type):
+    calls = []
+
+    class UsageStore:
+        attempts = 0
+
+        def reserve_search(self, *args):
+            self.attempts += 1
+            if failure == 'store':
+                raise RuntimeError('Fabricated private store error')
+            return True
+
+    def route(request):
+        calls.append(request)
+        if failure == 'connect':
+            raise httpx.ConnectError('Fabricated private error', request=request)
+        if failure == 'timeout':
+            raise httpx.ReadTimeout('Fabricated private error', request=request)
+        if failure == 'malformed':
+            return httpx.Response(200, json=payload(adapter, {}))
+        if failure == 'json':
+            return httpx.Response(200, text='Fabricated invalid JSON')
+        return httpx.Response({'server': 503, 'redirect': 302, 'client': 400}[failure])
+
+    store = UsageStore()
+    search = provider(adapter, route, store=store)
+    events = []
+    token = trace.set(events)
+    try:
+        for run in range(2):
+            memory_token = run_failures.set({})
+            try:
+                for query in [QUERY, 'Another fabricated query']:
+                    assert await search.search_checked(query) == ([], True)
+                    assert search.state == state
+                    assert events[-1]['error_type'] == error_type
+                assert len(calls) == (run + 1 if failure != 'store' else 0)
+                assert store.attempts == run + 1
+                assert search._pacing.refusals == 0
+            finally:
+                run_failures.reset(memory_token)
+    finally:
+        trace.reset(token)
+    assert 'private' not in json.dumps(events)
 
 
 async def test_staan_description_fallback_and_local_result_limit():
@@ -428,13 +530,18 @@ async def test_adapter_cap_uses_reopened_database_store(database_url):
 
 async def test_audit_context_is_isolated_and_reset_on_cancellation():
     engine = AuditEngine({'search_provider': 'disabled'})
+    engine.search.retains_results = False
     entered, release = asyncio.Event(), asyncio.Event()
     memories = []
 
     async def run(*args):
         memories.append(run_failures.get())
+        assert evidence.search_retains_results.get() is False
+        assert remaining_search_queries() == 3
+        assert consume_search_query()
+        assert remaining_search_queries() == 2
         if len(memories) == 1:
-            run_failures.get()['brave'] = 'HTTPStatusError'
+            run_failures.get()['brave'] = ('HTTPStatusError', 'rejected')
             entered.set()
             await release.wait()
         else:
@@ -450,6 +557,8 @@ async def test_audit_context_is_isolated_and_reset_on_cancellation():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert run_failures.get() is None
+    assert run_search_budget.get() is None
+    assert evidence.search_retains_results.get() is True
 
 
 @pytest.mark.parametrize('key,new_value', [('search_min_interval_seconds', 2),

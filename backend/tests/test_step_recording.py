@@ -14,6 +14,7 @@ from audit import step_inputs
 from audit.engine import AuditEngine, NAMES
 from audit.evidence import archive_output, summary, text_summary
 from audit.search import fetch as fetch_module
+from audit.search.api_providers import BraveSearchProvider
 from audit.workflow.agents import build_stage_agents
 
 
@@ -39,7 +40,7 @@ def offline_recording(monkeypatch):
     # The only replaced boundaries are HTTP transports and the clock.
     monkeypatch.setattr('audit.workflow.related_removals.time.time', lambda: ANCHOR)
 
-    async def run(*, full=False, case='in_scope'):
+    async def run(*, full=False, case='in_scope', paid_search=False):
         article = large_article()
         page_body = ('A fictional pottery workshop displayed glazed bowls and carved tiles. ' * 800)
         pages = {CANDIDATE: page_body}
@@ -113,6 +114,13 @@ def offline_recording(monkeypatch):
         engine = AuditEngine({'model_enabled': True, 'model_name': 'fake-model',
                               'archive_base_url': 'https://archive.example',
                               'record_full_evidence': full}, client=client)
+        if paid_search:
+            engine.search = BraveSearchProvider('fabricated-credential', min_interval=0,
+                transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+                    'web': {'results': [{'url': ORIGINAL,
+                                         'title': 'Transient paid hit title',
+                                         'description': 'Transient paid hit snippet'}]},
+                })))
         await engine.archive.http.aclose()
         engine.archive.http = httpx.AsyncClient(transport=httpx.MockTransport(archive))
         engine.catalog = ConceptCatalog([
@@ -130,6 +138,23 @@ def offline_recording(monkeypatch):
         return result, request.model_dump(mode='json')
 
     return run
+
+
+@pytest.mark.parametrize('full', [False, True])
+async def test_paid_hit_text_is_not_saved_in_fetch_inputs(offline_recording, full):
+    from audit.evidence import search_retains_results
+
+    result, _ = await offline_recording(full=full, paid_search=True)
+    fetches = [event for step in result['steps'] for event in step['evidence']
+               if event['type'] == 'fetch_candidates']
+    web_fetch = next(event for event in result['steps'][-1]['evidence']
+                     if event['type'] == 'fetch_candidates')
+    assert web_fetch['output']['excluded_self'] == [ORIGINAL]
+    for event in fetches:
+        recorded_hits = event['input']['args'][0] if full else event['input']['hits']
+        assert all(set(hit) == {'url', 'source'} for hit in recorded_hits)
+        assert 'Transient paid hit' not in json.dumps(event['input'])
+    assert search_retains_results.get() is True
 
 
 async def test_large_step_records_are_bounded(offline_recording, record_property):

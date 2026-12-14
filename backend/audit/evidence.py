@@ -7,6 +7,7 @@ from audit.jsonsafe import json_safe
 
 
 record_full_evidence = ContextVar('record_full_evidence', default=False)
+search_retains_results = ContextVar('search_retains_results', default=True)
 
 
 def text_summary(text):
@@ -71,6 +72,16 @@ def page_summary(page):
 
 
 def fetch_input(args, kwargs, kind):
+    if kind != 'probe_removed_url' and not search_retains_results.get():
+        hits = args[0] if args else kwargs.get('hits', [])
+        projected = [{'url': hit.url, 'source': hit.source} for hit in hits]
+        if record_full_evidence.get():
+            if args:
+                return {'args': [projected, *args[1:]], 'kwargs': kwargs}
+            return {'args': [], 'kwargs': {**kwargs, 'hits': projected}}
+        return bounded({'hits': projected,
+                        'exclude_url': kwargs.get(
+                            'exclude_url', args[1] if len(args) > 1 else None)})
     if record_full_evidence.get():
         return {'args': list(args), 'kwargs': kwargs}
     if kind == 'probe_removed_url':

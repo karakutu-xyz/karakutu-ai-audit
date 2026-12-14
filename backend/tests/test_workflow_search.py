@@ -4,11 +4,17 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from audit.domain import Article, Verdict
-from audit.engine import Search
+from audit.domain import Article, AuditRequest, Verdict
+from audit.engine import AuditEngine, Search
+from audit.search.api_providers import (
+    BraveSearchProvider, MojeekSearchProvider, StaanSearchProvider,
+)
 from audit.search.base import BaseSearchProvider, SearchResult
 from audit.search.fetch import FetchOutcome, LivePage
-from audit.workflow import pipeline, web_search
+from audit.search.pacing import (
+    consume_search_query, remaining_search_queries, run_search_budget,
+)
+from audit.workflow import pipeline, source, web_search
 
 
 def article():
@@ -218,3 +224,113 @@ async def test_duplicate_and_empty_phrase_passes_are_skipped(monkeypatch):
     monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: '')
     assert await web_search._gather_hits(removed, Provider(), []) == ([], 0, 0)
     assert not calls
+
+
+@pytest.mark.parametrize('adapter', [BraveSearchProvider, MojeekSearchProvider,
+                                    StaanSearchProvider, Search])
+@pytest.mark.parametrize('cited', [False, True])
+async def test_source_and_web_share_three_queries_per_audit(monkeypatch, adapter, cited):
+    calls = []
+
+    def route(request):
+        calls.append(request.url.params['q'])
+        item = {'url': f'https://copy.example/story/{len(calls)}',
+                'title': 'Fictional result'}
+        body = ({'web': {'results': [item]}} if adapter is BraveSearchProvider else
+                {'response': {'results': [item]}} if adapter is MojeekSearchProvider else
+                {'results': [item]})
+        return httpx.Response(200, json=body)
+
+    transport = httpx.MockTransport(route)
+    search = (Search('https://search.example', transport=transport) if adapter is Search else
+              adapter('fabricated-credential', endpoint='https://search.example/query',
+                      transport=transport, min_interval=0))
+    removed = article().model_copy(update={
+        'content': 'Credit: Fictional Wire. ' + article().content,
+    })
+    key_sentence = 'Fabricated sentence about the library budget'
+
+    async def no_self(*args):
+        return None
+
+    async def claim(*args, **kwargs):
+        return SimpleNamespace(data=source.SourceResult(
+            source_kind='agency' if cited else 'unknown', source_name='Fictional Wire'))
+
+    monkeypatch.setattr(source, 'probe_removed_url', no_self)
+    monkeypatch.setattr(source, 'host_for', lambda name: 'wire.example')
+    monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: key_sentence)
+    engine = AuditEngine({})
+    engine.search = search
+
+    async def run(*args):
+        assert remaining_search_queries() == 3
+        src = await source.run(removed, SimpleNamespace(run=claim), search)
+        assert remaining_search_queries() == (2 if cited else 3)
+        hits, queries, failed = await web_search._gather_hits(removed, search, src.extra_hits)
+        assert (queries, failed) == (2 if cited else 3, 0)
+        assert remaining_search_queries() == 0
+        assert await web_search._gather_hits(removed, search, []) == ([], 0, 0)
+        # Source leads stay first; retained web passes keep their result order.
+        assert [h.url for h in hits] == [
+            f'https://copy.example/story/{i}' for i in range(len(calls) - 2, len(calls) + 1)]
+        return {}
+
+    monkeypatch.setattr(engine, '_run', run)
+    try:
+        for _ in range(2):
+            await engine.run(AuditRequest(removed_article=removed))
+    finally:
+        await engine.close()
+    first = ('site:wire.example Imagined report' if cited else
+             'site:paper.example "Imagined report"')
+    assert calls == [first, '"Imagined report"', f'"{key_sentence}"'] * 2
+    assert remaining_search_queries() is None
+
+
+@pytest.mark.parametrize('enabled,budget', [(False, 3), (True, 0)])
+async def test_source_does_not_spend_budget_without_a_query(monkeypatch, enabled, budget):
+    class Provider(BaseSearchProvider):
+        async def search(self, *args, **kwargs):
+            pytest.fail('disabled or exhausted searches must not be issued')
+
+    search = Provider()
+    search.enabled = enabled
+
+    async def no_self(*args):
+        return None
+
+    async def claim(*args, **kwargs):
+        return SimpleNamespace(data=source.SourceResult(source_kind='agency',
+                                                       source_name='Fictional Wire'))
+
+    monkeypatch.setattr(source, 'probe_removed_url', no_self)
+    monkeypatch.setattr(source, 'host_for', lambda name: 'wire.example')
+    token = run_search_budget.set([budget])
+    try:
+        removed = article().model_copy(update={'content': 'Credit: Fictional Wire.'})
+        result = await source.run(removed, SimpleNamespace(run=claim), search)
+        assert result.source_status == 'not_located'
+        assert remaining_search_queries() == budget
+    finally:
+        run_search_budget.reset(token)
+
+
+async def test_budget_trims_after_deduplication_and_preserves_merge_order(monkeypatch):
+    calls = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, query, *args, **kwargs):
+            calls.append(query)
+            return [hit('web', f'pass{len(calls)}')]
+
+    monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: 'Imagined report')
+    token = run_search_budget.set([2])
+    try:
+        hits, queries, failed = await web_search._gather_hits(article(), Provider(), [])
+        assert calls == ['site:paper.example "Imagined report"', '"Imagined report"']
+        assert [h.url for h in hits] == [hit('web', 'pass1').url, hit('web', 'pass2').url]
+        assert (queries, failed) == (2, 0)
+    finally:
+        run_search_budget.reset(token)
+    assert all(consume_search_query() for _ in range(10))  # no audit, no limit

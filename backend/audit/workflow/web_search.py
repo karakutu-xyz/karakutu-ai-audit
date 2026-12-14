@@ -1,6 +1,7 @@
 """Step 5 — the web-evidence stage.
 
-Search up to three exact phrases (removed-address, headline, key sentence), fetch
+Search exact phrases (removed-address, headline, key sentence) within the audit's
+shared three-query budget, fetch
 the leads, and report what each fetched page is. Earlier steps hand over what they already found and fetched (archive similarity
 candidates from step 2, cited-source leads from step 4): those leads head the candidate
 list and nothing already fetched is fetched again. This module NEVER decides a verdict —
@@ -35,6 +36,7 @@ from audit.search.fetch import (
     same_publisher,
 )
 from audit.search.rewrite import RewriteSignal
+from audit.search.pacing import consume_search_query, remaining_search_queries
 from audit.search.textmatch import SIBLING_MAX, distinctive_phrase
 from audit.workflow import prompts
 from audit.workflow.similarity import SimilarCandidate
@@ -302,7 +304,8 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
 
     Earlier archive/cited leads stay first, then publisher-scoped slug words
     (or headline when fewer than three words), quoted headline, quoted prose.
-    Empty/duplicate strings are skipped. Publication date minus two days is a
+    Empty/duplicate strings are skipped before dropping front passes to fit the
+    audit's remaining query budget. Publication date minus two days is a
     provider hint; candidate merging and evidence selection are unchanged.
     Return merged candidates, queries attempted, and queries failed.
     """
@@ -323,14 +326,12 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
 
     web_passes: List[List[SearchResult]] = []
     queries = failed = 0
-    seen_queries: set[str] = set()
     since = removed.published_at.date() - timedelta(days=2) if removed.published_at else None
 
     async def query(text):
         nonlocal queries, failed
-        if not text or text in seen_queries or not search_provider.enabled:
+        if not search_provider.enabled or not consume_search_query():
             return
-        seen_queries.add(text)
         queries += 1
         results, query_failed = await search_provider.search_checked(
             text, max_results=_HITS_PER_PASS, language=language, since=since,
@@ -343,6 +344,7 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
         return f'"{clean}"' if clean else ''
 
     host = host_of(removed.url)
+    plan = []
     if host:
         segment = unquote(urlsplit(removed.url).path.rstrip('/').rsplit('/', 1)[-1])
         segment = segment.replace('"', '')
@@ -350,9 +352,14 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
         words = [word for word in re.split(r'[-_\s]+', segment) if word and not word.isdecimal()]
         phrase = quoted(' '.join(words) if len(words) >= 3 else removed.title)
         if phrase:
-            await query(f'site:{host} {phrase}')
-    await query(quoted(removed.title))
-    await query(quoted(distinctive_phrase(prose_of(removed.content))))
+            plan.append(f'site:{host} {phrase}')
+    plan.extend([quoted(removed.title), quoted(distinctive_phrase(prose_of(removed.content)))])
+    plan = list(dict.fromkeys(text for text in plan if text))
+    remaining = remaining_search_queries()
+    if remaining is not None:
+        plan = plan[max(0, len(plan) - remaining):]
+    for text in plan:
+        await query(text)
 
     passes.extend(web_passes)
 
