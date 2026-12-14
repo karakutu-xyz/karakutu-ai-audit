@@ -131,7 +131,7 @@ export type ArchiveState =
   | "auth_unavailable" | "unreachable" | "rejected";
 
 export type SearchState =
-  | "disabled" | "unchecked" | "ok" | "unreachable" | "rejected" | "degraded";
+  | "disabled" | "unchecked" | "ok" | "unreachable" | "rejected" | "degraded" | "capped";
 
 export type PollReason = ArchiveState | "archive_error" | "poll_error"
   | "archive_page_failed" | "archive_page_malformed" | "archive_page_cap"
@@ -198,7 +198,7 @@ export interface ServiceStatus {
   model_name: string;
   model_provider: "lmstudio" | "openai_compatible";
   response_format: "json_schema" | "json_object" | "auto";
-  search_provider: "disabled" | "searxng";
+  search_provider: "disabled" | "searxng" | "brave" | "mojeek" | "staan";
   search: SearchState;
   archive_reads_enabled: boolean;
   archive: ArchiveState;

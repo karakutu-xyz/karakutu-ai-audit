@@ -196,7 +196,8 @@ def _result_secrets(settings: Settings):
     modification time or size changes, and material once seen (or held by sign-in) stays
     covered after the file is replaced or removed.
     """
-    static = [settings.api_auth_token, settings.model_api_key, settings.archive_wallet_path]
+    static = [settings.api_auth_token, settings.model_api_key, settings.archive_wallet_path,
+              settings.brave_search_api_key, settings.mojeek_api_key, settings.staan_api_key]
     if settings.database_url:
         try:
             url = make_url(settings.database_url)
@@ -265,7 +266,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         app.state.queue_open = asyncio.Event()
         app.state.queue_open.set()
         app.state.semaphore = asyncio.Semaphore(settings.max_concurrent_runs)
-        audit_engine = engine or AuditEngine(settings.engine_config())
+        audit_engine = engine or AuditEngine(settings.engine_config(), search_store=store)
         app.state.audit_engine = audit_engine
         try:
             store.sync_prompt_defaults(DEFAULTS)

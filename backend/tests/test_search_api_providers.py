@@ -1,0 +1,510 @@
+"""Own-index search transports and controls, entirely offline with invented evidence."""
+import asyncio
+from datetime import date, datetime, timezone
+import json
+import logging
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from audit import evidence
+from audit.config import Settings
+from audit.db import MIGRATIONS, SCHEMA_VERSION, SearchUsage, Store, begin_write, set_version
+from audit.engine import AuditEngine
+from audit.model import trace
+from audit.provenance import build_workflow
+from audit.search.api_providers import (
+    BraveSearchProvider, MojeekSearchProvider, StaanSearchProvider,
+)
+from audit.search.pacing import MemorySearchUsageStore, run_failures
+
+ADAPTERS = [BraveSearchProvider, MojeekSearchProvider, StaanSearchProvider]
+TODAY = datetime(2026, 6, 12, 12, tzinfo=timezone.utc)
+KEY = 'fabricated-account-credential'
+QUERY = '"Imagined village library opening"'
+HIT = {'url': 'https://paper.example/copy', 'title': 'Invented search title',
+       'description': 'Invented search snippet', 'desc': 'Invented search snippet',
+       'snippet': 'Invented search snippet'}
+
+
+def payload(adapter, hits):
+    if adapter is BraveSearchProvider:
+        return {'web': {'results': hits}}
+    if adapter is MojeekSearchProvider:
+        return {'response': {'results': hits}}
+    return {'results': hits}
+
+
+def provider(adapter, route=None, **options):
+    if adapter is StaanSearchProvider:
+        options.setdefault('endpoint', 'https://search.example/unconfirmed')
+    options.setdefault('min_interval', 0)
+    options.setdefault('utcnow', lambda: TODAY)
+    if route is None:
+        route = lambda request: httpx.Response(200, json=payload(adapter, []))
+    return adapter(KEY, transport=httpx.MockTransport(route), **options)
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+@pytest.mark.parametrize('language', [None, 'tr', 'en', 'az'])
+async def test_request_mapping_and_transient_trace(adapter, language):
+    calls = []
+
+    def route(request):
+        calls.append(request)
+        assert request.method == 'GET'
+        params = request.url.params
+        assert params['q'] == QUERY  # exact quotes survive encoding
+        if adapter is BraveSearchProvider:
+            assert request.headers['X-Subscription-Token'] == KEY
+            assert params['count'] == '20'
+            assert params['country'] == 'TR'
+            assert params.get('search_lang') == (None if language == 'az' else language or 'tr')
+            assert params['freshness'] == '2026-06-01to2026-06-12'
+        elif adapter is MojeekSearchProvider:
+            assert params['api_key'] == KEY
+            assert params['fmt'] == 'json' and params['t'] == '30'
+            assert params['lb'] == params['lr'] == (language or 'tr')
+            assert params['since'] == '20260601'
+        else:
+            assert request.headers['Authorization'] == f'Bearer {KEY}'
+            assert dict(params) == {'q': QUERY, 'lang': language or 'tr'}
+        assert request.headers['Accept'] == 'application/json'
+        return httpx.Response(200, json=payload(adapter, [HIT, {**HIT, 'url': '/relative'},
+                                                        {**HIT, 'url': 'file:///local'}]))
+
+    search = provider(adapter, route)
+    events = []
+    token = trace.set(events)
+    full_token = evidence.record_full_evidence.set(True)
+    try:
+        assert await search.probe() == 'unchecked' and not calls
+        results, failed = await search.search_checked(QUERY, 30, language=language,
+                                                     since=date(2026, 6, 1))
+        assert not failed
+        assert [(hit.url, hit.title, hit.snippet) for hit in results] == [
+            (HIT['url'], HIT['title'], HIT['snippet'])]
+        assert await search.probe() == 'ok' and len(calls) == 1
+    finally:
+        evidence.record_full_evidence.reset(full_token)
+        trace.reset(token)
+    assert search.retains_results is False
+    assert events == [{'type': 'search', 'provider': search.provider, 'query': QUERY,
+                       'max_results': 30, 'language': language,
+                       'results': [{'url': HIT['url']}], 'result_count': 1, 'error_type': None}]
+    assert KEY not in json.dumps(events)
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_no_date_means_no_date_parameter_and_search_wrapper(adapter):
+    def route(request):
+        assert 'freshness' not in request.url.params and 'since' not in request.url.params
+        return httpx.Response(200, json=payload(adapter, [HIT]))
+    assert len(await provider(adapter, route).search(QUERY)) == 1
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+@pytest.mark.parametrize('malformed', [False, True])
+async def test_empty_and_malformed_are_distinct(adapter, malformed):
+    response = payload(adapter, {} if malformed else [])
+    search = provider(adapter, lambda req: httpx.Response(200, json=response))
+    assert await search.search_checked(QUERY) == ([], malformed)
+    assert search.state == ('rejected' if malformed else 'ok')
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+@pytest.mark.parametrize('body', [None, [], 'invalid', {'web': None}, {'response': None}])
+async def test_invalid_payloads_never_raise(adapter, body):
+    # Missing web is expressly an empty Brave answer, including unrelated objects.
+    expected = not (adapter is BraveSearchProvider and isinstance(body, dict) and 'web' not in body)
+    search = provider(adapter, lambda req: httpx.Response(200, json=body))
+    assert await search.search_checked(QUERY) == ([], expected)
+
+
+async def test_brave_missing_web_is_successful_empty_answer():
+    search = provider(BraveSearchProvider, lambda req: httpx.Response(200, json={}))
+    assert await search.search_checked(QUERY) == ([], False)
+
+
+async def test_staan_description_fallback_and_local_result_limit():
+    hit = {key: value for key, value in HIT.items() if key != 'snippet'}
+    search = provider(StaanSearchProvider, lambda req: httpx.Response(200, json={
+        'results': [hit, {**hit, 'url': 'https://other.example/copy'}]}))
+    results, failed = await search.search_checked(QUERY, 1)
+    assert not failed and len(results) == 1 and results[0].snippet == HIT['description']
+
+
+class FakeClock:
+    def __init__(self):
+        self.time = 0.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.time
+
+    async def sleep(self, delay):
+        self.sleeps.append(delay)
+        self.time += delay
+        await asyncio.sleep(0)  # yield without a real delay
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_requests_are_serial_and_starts_are_paced(adapter):
+    clock = FakeClock()
+    started, release = asyncio.Event(), asyncio.Event()
+    starts = []
+    active = 0
+
+    async def route(request):
+        nonlocal active
+        active += 1
+        assert active == 1
+        starts.append(clock.time)
+        if len(starts) == 1:
+            started.set()
+            await release.wait()
+        active -= 1
+        return httpx.Response(200, json=payload(adapter, []))
+
+    search = provider(adapter, route, min_interval=1.1, clock=clock.clock, sleep=clock.sleep)
+    first = asyncio.create_task(search.search(QUERY))
+    await started.wait()
+    second = asyncio.create_task(search.search(QUERY))
+    await asyncio.sleep(0)
+    assert starts == [0]  # second cannot start while first is in flight
+    release.set()
+    await asyncio.gather(first, second, search.search(QUERY))
+    assert starts == pytest.approx([0, 1.1, 2.2])
+    assert clock.sleeps == pytest.approx([1.1, 1.1])
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+@pytest.mark.parametrize('status', [401, 403, 429])
+async def test_breaker_opens_and_does_not_retry(adapter, status):
+    clock = FakeClock()
+    calls = []
+
+    def route(req):
+        calls.append(req)
+        return httpx.Response(status)
+
+    search = provider(adapter, route, clock=clock.clock, sleep=clock.sleep)
+    events = []
+    token = trace.set(events)
+    try:
+        for _ in range(3):
+            assert await search.search_checked(QUERY) == ([], True)
+        assert len(calls) == 3
+        assert await search.search_checked(QUERY) == ([], True)
+        assert events[-1]['error_type'] == 'CircuitOpen'
+        assert search.state == 'rejected' and len(calls) == 3
+        clock.time = 901
+        await search.search_checked(QUERY)
+        assert len(calls) == 4
+    finally:
+        trace.reset(token)
+
+
+@pytest.mark.parametrize('retry,delay', [('1800', 1800), ('999999', 86400),
+                                        ('not-a-number', 900), ('-1', 900), ('nan', 900)])
+async def test_retry_after_extends_breaker_with_a_day_limit(retry, delay):
+    clock = FakeClock()
+    calls = []
+
+    def route(req):
+        calls.append(req)
+        return httpx.Response(429, headers={'Retry-After': retry})
+
+    search = provider(BraveSearchProvider, route, clock=clock.clock)
+    for _ in range(3):
+        await search.search(QUERY)
+    clock.time = delay - 1
+    await search.search(QUERY)
+    assert len(calls) == 3
+    clock.time = delay
+    await search.search(QUERY)
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_success_resets_consecutive_refusals(adapter):
+    statuses = iter([403, 403, 200, 403, 403, 200])
+    calls = []
+
+    def route(req):
+        calls.append(req)
+        return httpx.Response(next(statuses), json=payload(adapter, []))
+
+    search = provider(adapter, route)
+    for failed in [True, True, False, True, True, False]:
+        assert await search.search_checked(QUERY) == ([], failed)
+    assert len(calls) == 6 and search.state == 'ok'
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+@pytest.mark.parametrize('reason', ['refusal', 'open', 'cap'])
+async def test_failure_is_remembered_only_for_its_run(adapter, reason):
+    clock = FakeClock()
+    calls = []
+
+    def route(req):
+        calls.append(req)
+        return httpx.Response(403 if reason == 'refusal' else 200,
+                              json=payload(adapter, []))
+
+    search = provider(adapter, route, monthly_cap=0 if reason == 'cap' else 100,
+                      clock=clock.clock)
+    if reason == 'open':
+        search._pacing.open_until = 100
+    events = []
+    token = trace.set(events)
+    memory_token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        first_reason = events[-1]['error_type']
+        clock.time = 1000  # even if breaker cools, this run must keep skipping
+        assert await search.search_checked('"another invented phrase"') == ([], True)
+        assert events[-1]['error_type'] == first_reason
+        assert len(calls) == (1 if reason == 'refusal' else 0)
+    finally:
+        run_failures.reset(memory_token)
+        trace.reset(token)
+    if reason != 'cap':
+        await search.search(QUERY)
+        assert len(calls) == (2 if reason == 'refusal' else 1)
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_monthly_cap_is_shared_by_provider_and_rolls_over(adapter):
+    store = MemorySearchUsageStore()
+    calls = []
+    current = TODAY
+
+    def route(req):
+        calls.append(req)
+        return httpx.Response(200, json=payload(adapter, []))
+
+    options = dict(store=store, monthly_cap=1, utcnow=lambda: current)
+    first = provider(adapter, route, **options)
+    second = provider(adapter, route, **options)
+    assert await first.search_checked(QUERY) == ([], False)
+    assert await second.search_checked(QUERY) == ([], True)
+    assert second.state == 'capped' and await second.probe() == 'capped'
+    assert len(calls) == 1
+    current = datetime(2026, 7, 1, tzinfo=timezone.utc)
+    assert await second.search_checked(QUERY) == ([], False)
+    assert len(calls) == 2
+    assert store.counts == {(first.provider, '2026-06'): 1, (first.provider, '2026-07'): 1}
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_sent_failures_consume_quota_but_noop_and_open_queries_do_not(adapter):
+    store = MemorySearchUsageStore()
+    search = provider(adapter, lambda req: httpx.Response(403), store=store,
+                      breaker_threshold=1)
+    assert await search.search_checked(QUERY, 0) == ([], False)
+    await search.search(QUERY)
+    await search.search(QUERY)
+    assert store.counts == {(search.provider, '2026-06'): 1}
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_transport_failure_and_diagnostics_do_not_leak_key(adapter, caplog):
+    def route(req):
+        logging.getLogger('httpx').info('private request %s', req.url)
+        raise httpx.ConnectError(f'{KEY} {QUERY} {req.url}', request=req)
+
+    events = []
+    token = trace.set(events)
+    caplog.set_level(logging.DEBUG)
+    try:
+        search = provider(adapter, route)
+        assert await search.search_checked(QUERY) == ([], True)
+    finally:
+        trace.reset(token)
+    assert search.state == 'unreachable'
+    assert events[-1]['error_type'] == 'ConnectError'
+    assert KEY not in json.dumps(events) + caplog.text
+    assert QUERY not in caplog.text
+
+
+@pytest.mark.parametrize('name,key', [('brave', 'brave_search_api_key'),
+                                      ('mojeek', 'mojeek_api_key'), ('staan', 'staan_api_key')])
+def test_configuration_requires_only_selected_key_and_never_exposes_it(tmp_path, name, key):
+    with pytest.raises(ValueError, match=key.upper()):
+        Settings(data_dir=tmp_path, search_provider=name)
+    options = {key: KEY, 'staan_api_url': 'https://search.example/unconfirmed'}
+    settings = Settings(data_dir=tmp_path, search_provider=name, **options)
+    engine = AuditEngine(settings.engine_config())
+    assert engine.search.provider == name
+    assert KEY not in json.dumps(engine.public_config)
+    assert KEY not in json.dumps(build_workflow(engine.public_config))
+    assert KEY not in repr(settings)
+
+
+@pytest.mark.parametrize('url', ['', 'http://search.example/path', 'https://search.example/?key=x',
+                                 'https://user:pass@search.example/path', 'https://[broken'])
+def test_staan_requires_a_safe_explicit_url(tmp_path, url):
+    with pytest.raises(ValueError, match='STAAN_API_URL') as caught:
+        Settings(data_dir=tmp_path, search_provider='staan', staan_api_key=KEY, staan_api_url=url)
+    assert KEY not in str(caught.value)
+
+
+@pytest.mark.parametrize('setting,value', [('search_monthly_cap', -1),
+    ('search_breaker_threshold', 0), ('search_min_interval_seconds', -1),
+    ('search_min_interval_seconds', float('nan')), ('search_breaker_cooldown_seconds', -1),
+    ('search_breaker_cooldown_seconds', float('inf'))])
+def test_invalid_behavior_settings_are_named(tmp_path, setting, value):
+    with pytest.raises(ValueError, match=setting.upper()):
+        Settings(data_dir=tmp_path, **{setting: value})
+
+
+def test_environment_and_test_mode(tmp_path, monkeypatch):
+    monkeypatch.setenv('DATA_DIR', str(tmp_path))
+    monkeypatch.setenv('RUN_MODE', 'live')
+    values = {'SEARCH_PROVIDER': 'brave', 'BRAVE_SEARCH_API_KEY': KEY,
+              'MOJEEK_API_KEY': 'fabricated-other-credential', 'STAAN_API_KEY': KEY,
+              'STAAN_API_URL': 'https://search.example/unconfirmed',
+              'SEARCH_MONTHLY_CAP': '8', 'SEARCH_MIN_INTERVAL_SECONDS': '2.5',
+              'SEARCH_BREAKER_THRESHOLD': '4', 'SEARCH_BREAKER_COOLDOWN_SECONDS': '40'}
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings.from_env()
+    assert settings.search_provider == 'brave' and settings.brave_search_api_key == KEY
+    assert settings.search_monthly_cap == 8 and settings.search_min_interval_seconds == 2.5
+    assert settings.search_breaker_threshold == 4 and settings.search_breaker_cooldown_seconds == 40
+    monkeypatch.setenv('RUN_MODE', 'test')
+    settings = Settings.from_env()
+    assert settings.search_provider == 'disabled'
+    assert not settings.brave_search_api_key and not settings.mojeek_api_key and not settings.staan_api_key
+
+
+def test_persistent_store_upgrade_and_counts_survive_restart(database_url):
+    store = Store(database_url)
+    saved = {'id': 'wf_invented', 'created_at': 'fabricated', 'definition': {'retained': True}}
+    store.save_workflow(saved)
+    with store.engine.begin() as connection:
+        begin_write(connection)
+        SearchUsage.__table__.drop(connection)
+        set_version(connection, 7)
+    store.close()
+    upgraded = Store(database_url)
+    assert upgraded.workflow(saved['id']) == saved
+    assert SCHEMA_VERSION == 8 and MIGRATIONS[-1][0] == 8
+    assert upgraded.reserve_search('brave', '2026-06', 1)
+    upgraded.close()
+    reopened = Store(database_url)
+    assert not reopened.reserve_search('brave', '2026-06', 1)
+    assert reopened.reserve_search('mojeek', '2026-06', 1)
+    assert reopened.reserve_search('brave', '2026-07', 1)
+    assert not reopened.reserve_search('staan', '2026-06', 0)
+    with Session(reopened.engine) as session:
+        assert session.scalar(select(SearchUsage.count).where(
+            SearchUsage.provider == 'brave', SearchUsage.month == '2026-06')) == 1
+    reopened.close()
+
+
+async def test_adapter_cap_uses_reopened_database_store(database_url):
+    store = Store(database_url)
+    first = provider(MojeekSearchProvider, store=store, monthly_cap=1)
+    assert await first.search_checked(QUERY) == ([], False)
+    store.close()
+    store = Store(database_url)
+    events = []
+    token = trace.set(events)
+    try:
+        second = provider(MojeekSearchProvider,
+                          lambda req: pytest.fail('cap must prevent outbound request'),
+                          store=store, monthly_cap=1)
+        assert await second.search_checked(QUERY) == ([], True)
+        assert second.state == 'capped'
+        assert events[-1]['error_type'] == 'MonthlyCapReached'
+    finally:
+        trace.reset(token)
+        store.close()
+
+
+async def test_audit_context_is_isolated_and_reset_on_cancellation():
+    engine = AuditEngine({'search_provider': 'disabled'})
+    entered, release = asyncio.Event(), asyncio.Event()
+    memories = []
+
+    async def run(*args):
+        memories.append(run_failures.get())
+        if len(memories) == 1:
+            run_failures.get()['brave'] = 'HTTPStatusError'
+            entered.set()
+            await release.wait()
+        else:
+            assert run_failures.get() == {}
+        return {'fabricated': True}
+
+    engine._run = run
+    task = asyncio.create_task(engine.run(None))
+    await entered.wait()
+    await engine.run(None)
+    assert memories[0] is not memories[1]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert run_failures.get() is None
+
+
+@pytest.mark.parametrize('key,new_value', [('search_min_interval_seconds', 2),
+    ('search_breaker_threshold', 4), ('search_breaker_cooldown_seconds', 30),
+    ('search_monthly_cap', 8), ('staan_api_url', 'https://search.example/other')])
+def test_provenance_fingerprints_nonsecret_behavior(key, new_value):
+    engine = AuditEngine({'search_provider': 'brave', 'brave_search_api_key': KEY})
+    config = engine.public_config
+    assert build_workflow(config)['id'] != build_workflow({**config, key: new_value})['id']
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+def test_status_uses_remembered_api_state_without_spending_queries(tmp_path, adapter):
+    from fastapi.testclient import TestClient
+    from audit.api import create_app
+    from test_api import FakeEngine, settings
+
+    engine = FakeEngine()
+    engine.search = provider(adapter, lambda req: pytest.fail('status must never search'))
+    key_field = {'brave': 'brave_search_api_key', 'mojeek': 'mojeek_api_key',
+                 'staan': 'staan_api_key'}[engine.search.provider]
+    config = settings(tmp_path, search_provider=engine.search.provider, **{key_field: KEY},
+                      staan_api_url='https://search.example/unconfirmed')
+    with TestClient(create_app(config, engine)) as client:
+        for state in ['unchecked', 'ok', 'rejected', 'unreachable', 'capped']:
+            engine.search.state = state
+            response = client.get('/api/status')
+            assert response.status_code == 200 and response.json()['search'] == state
+            assert response.json()['search_provider'] == engine.search.provider
+            assert KEY not in response.text and 'search.example' not in response.text
+
+
+async def test_persistent_cap_reservations_cannot_race(database_url):
+    store = Store(database_url)
+    try:
+        outcomes = await asyncio.gather(*[
+            asyncio.to_thread(store.reserve_search, 'brave', '2026-06', 3) for _ in range(8)
+        ])
+        assert sum(outcomes) == 3
+    finally:
+        store.close()
+
+
+async def test_quota_store_failure_fails_closed():
+    class BrokenStore:
+        def reserve_search(self, *args):
+            raise RuntimeError('fabricated sensitive database error')
+
+    events = []
+    token = trace.set(events)
+    try:
+        search = provider(BraveSearchProvider, lambda req: pytest.fail('must fail closed'),
+                          store=BrokenStore())
+        assert await search.search_checked(QUERY) == ([], True)
+        assert events[-1]['error_type'] == 'RuntimeError'
+        assert 'sensitive' not in json.dumps(events)
+    finally:
+        trace.reset(token)

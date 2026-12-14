@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add selectable Brave, Mojeek and trial Staan own-index search APIs with exact-phrase
+  passes, sequential pacing, a refusal breaker, per-run failure memory and durable
+  monthly quotas. API result storage follows provider limits; search stays disabled
+  by default and optional SearXNG now uses mwmbl only. Verdict rules are unchanged.
+
 - Preserve specific archive outage reasons and real sync outcomes when history cannot be saved. Retry waits never shorten the configured interval, successful listings reset outage backoff, and older sync history remains readable.
 
 - Keep polling settings usable during a slow Poll now request, including pause and auto-audit off. Explain the disabled schedule toggle when polling is unavailable, and disable Reset all when there are no saved UI overrides.

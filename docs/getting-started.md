@@ -11,7 +11,7 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
 | --- | --- |
 | Test mode in Docker | Docker with Compose 2.24 or newer and `make` |
 | Live mode in Docker | The same, Python 3 and a reachable OpenAI-compatible chat model |
-| Local development | Python 3.11, uv and Node 22+; Docker Compose for live search |
+| Local development | Python 3.11, uv and Node 22+; Docker Compose only for optional SearXNG |
 | Tilt hot reload | The local tools above, Docker Compose and Tilt |
 
 ## From test mode to a real audit
@@ -151,14 +151,15 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    calls. The article and full run pages use the details route. See
    [review a saved run](workflow.md#review-a-saved-run).
 
-9. **Check search quality.** Bundled SearXNG uses the image's default engines
-   plus mwmbl. Big providers such as Bing and Yandex stay off because queries
-   describe removed news; see [Web search engines](workflow.md#web-search-engines).
-   `GET /api/status` can report `search: degraded` when a query yields no usable
-   hits and reports unresponsive engines. Settings shows **Search** as
-   “SearXNG · reachable, but its search engines are not answering (blocked or
-   rate-limited)”. Web evidence may be missing, which can leave more results
-   `INCONCLUSIVE`. Retry after the engines recover.
+9. **Choose and check search.** Search defaults to `disabled`. Choose one of
+   `brave`, `mojeek` or `staan` and supply its account key in protected `.env`;
+   Staan also needs its trial endpoint and its contract is unconfirmed. Optional
+   `searxng` searches mwmbl only, whose Turkish coverage is limited. API providers
+   serialize requests and enforce a durable monthly cap (1000 by default).
+   Status/Settings never spend a paid search: `unchecked` lasts until a query,
+   `rejected` covers refusals/breaker state, and `capped` means no monthly quota
+   remains. Search failure can leave more results `INCONCLUSIVE`. See
+   [provider privacy and search behavior](workflow.md#web-search-engines).
 
 10. **Run a second stack if needed.** Give it a distinct project and three
     unused ports, and use the same values when stopping it:
@@ -203,7 +204,8 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
       image, the publisher is blocking this fetch environment itself. See
       [Outbound fetches and bot challenges](deploy-docker.md#outbound-fetches-and-bot-challenges).
     - For degraded search, see step 9. For an unreachable search service, check
-      SearXNG and its configured URL; a refused request may mean JSON output is off.
+      the selected provider and credentials. For SearXNG, check its configured
+      URL and JSON output; for an API, check quota and wait for breaker cooldown.
     - An article audit 404 means the saved article was not found; refresh the
       Articles list. The token message is resolved in step 4. For HTTP 422
       `article_has_no_content`, fix archive access and retry as in steps 5–6.
@@ -307,7 +309,8 @@ then **Use a synthetic example**. It remains a benchmark, not a live article aud
 
 [Configuration](configuration.md) and [`.env.example`](../.env.example) explain all
 variables, defaults and requirements. With no file the API defaults to live with
-model and search disabled; the example enables them for local live use. Test mode
+model and search disabled; the example enables the model for local live use
+and leaves search disabled until a provider is deliberately selected. Test mode
 ignores all integration settings. Compose always selects test/live explicitly.
 
 ### Hosted model providers

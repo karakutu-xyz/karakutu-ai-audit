@@ -25,7 +25,12 @@ names setup reports. Production checklist:
   MODEL_THINKING_CONTROL=none and MODEL_RESPONSE_FORMAT=auto.
 - Set API_AUTH_TOKEN (at least 32 characters), ALLOWED_HOSTS to the proxy hostname
   and ALLOWED_ORIGINS to its TLS origin. Retain loopback KARAKUTU_BIND_ADDRESS.
-- Set SEARCH_PROVIDER deliberately and generate SEARXNG_SECRET for bundled search.
+- Select one SEARCH_PROVIDER (`brave`, `mojeek`, `staan`, `searxng`, or default
+  `disabled`). API providers require their account key; Staan also requires its
+  unconfirmed trial endpoint. Store keys in protected runtime configuration.
+  Optional bundled SearXNG uses mwmbl only and needs SEARXNG_SECRET. API search
+  uses serial pacing, a refusal breaker and a persisted monthly cap (default 1000);
+  status never spends paid queries. Review provider privacy in the workflow guide.
   Compose overrides SEARXNG_URL to its internal service address.
 - Set ARCHIVE_BASE_URL and your own read wallet for archive imports and evidence.
   Polling registers metadata every five minutes by default; set

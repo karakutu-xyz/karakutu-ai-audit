@@ -2148,12 +2148,16 @@ components:
           - unreachable
           - rejected
           - degraded
+          - capped
           title: Search
           type: string
         search_provider:
           enum:
           - disabled
           - searxng
+          - brave
+          - mojeek
+          - staan
           title: Search Provider
           type: string
         service:

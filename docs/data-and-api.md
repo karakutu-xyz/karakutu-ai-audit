@@ -18,6 +18,7 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `poll_state`, `poll_cycles` | Successful sync position and the last 20 metadata polling cycles. |
 | `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
+| `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
 
 `benchmark` and `live` are separate categories in the same local database. Routes assign the category; a caller-supplied category is rejected. A benchmark may exercise real LM Studio and search without becoming live data. Manual audits use `POST /api/articles/{ref}/audit` (origin `article`), which keeps the article's category. Opt-in archive auto-audits use origin `poll` and category `live`. Historical runs with origin `api` or `webhook` remain readable and filterable. Export does not reclassify data. Karakutu intake uses background polling; manual archive import remains available.
 
@@ -179,6 +180,12 @@ For every schema change, add a numbered migration; never edit an applied one. Te
 Migration 7 adds `poll_setting_overrides` with a setting-name primary key and a
 JSON scalar value. Updates and resets use the existing transaction writer lock;
 prior article data, poll history and sync positions are preserved.
+
+Migration 8 adds `search_usage` with a composite provider/month primary key and
+an integer count on both dialects. The same writer lock protects quota checks
+and increments, including first inserts. Attempts remain counted on failure;
+open-breaker, per-run skips and cap denials reserve nothing. No query strings,
+results, keys or request URLs enter this table.
 
 ### Article identity and history
 
@@ -602,7 +609,7 @@ data/reports/    batch summaries and detailed exports
 data/audit.sqlite3  all stored runs, reactions and workflow snapshots
 ```
 
-The ignore rules also cover `reports/`, `exports/`, `fixtures/`, `datasets/`, `private/`, `runs/`, `.env*`, wallet files, database sidecars, JSON/JSONL/CSV/TSV/Parquet files. Only explicit configuration manifests and the audit-record schema are allowed JSON files. Documentation stays tracked under `docs/`; generated reports do not belong there. Tests generate fabricated inputs inline. `scripts/check_data_hygiene.py` catches tracked/staged private paths, including forced Git additions. It also scans the staged content of every file for home-directory paths, email addresses, private keys, keyfile members and common API tokens, URLs on real hosts, and bare real hostnames in prose, comments and string literals. Reserved names pass: `.example`/`.invalid`/`.test`/`.localhost`, `example.<tld>`, internal suffixes such as `.local`/`.internal`, single-label and numeric hosts, and IP literals. Outlet domains are reference data and may appear only in the lookup tables named in the script (`workflow/source.py`, `search/urls.py`, `workflow/web_search.py`); `LICENSE` and lockfiles are exempt from the host rules only. The required pinned uv build-image reference is allowed only as the exact backend Dockerfile `FROM` directive; comments, URLs and other image references remain scanned. Likewise, the project's public repository URL is allowed only as the exact `git clone` line of the README quick start. The patterns are heuristics: they cannot detect real article prose or real names, so never paste either into source, prompts, tests or docs.
+The ignore rules also cover `reports/`, `exports/`, `fixtures/`, `datasets/`, `private/`, `runs/`, `.env*`, wallet files, database sidecars, JSON/JSONL/CSV/TSV/Parquet files. Only explicit configuration manifests and the audit-record schema are allowed JSON files. Documentation stays tracked under `docs/`; generated reports do not belong there. Tests generate fabricated inputs inline. `scripts/check_data_hygiene.py` catches tracked/staged private paths, including forced Git additions. It also scans the staged content of every file for home-directory paths, email addresses, private keys, keyfile members and common API tokens, URLs on real hosts, and bare real hostnames in prose, comments and string literals. Reserved names pass: `.example`/`.invalid`/`.test`/`.localhost`, `example.<tld>`, internal suffixes such as `.local`/`.internal`, single-label and numeric hosts, and IP literals. Outlet domains are reference data and may appear only in the lookup tables named in the script (`workflow/source.py`, `search/urls.py`, `workflow/web_search.py`); `LICENSE` and lockfiles are exempt from the host rules only. The required pinned uv build-image reference is allowed only as the exact backend Dockerfile `FROM` directive; comments, URLs and other image references remain scanned. Likewise, the project's public repository URL is allowed only as the exact `git clone` line of the README quick start. Fixed Brave/Mojeek API endpoint assignments are allowed only as exact lines in the search adapter, with tests rejecting other paths, files and appended content. The patterns are heuristics: they cannot detect real article prose or real names, so never paste either into source, prompts, tests or docs.
 
 ### String length contract
 

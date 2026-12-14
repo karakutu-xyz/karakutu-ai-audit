@@ -1584,11 +1584,12 @@ test("Settings waits for service and workflow content, or ends on either error",
   }
   for (const [search, label] of Object.entries({
     disabled: "Disabled",
-    unchecked: "SearXNG · not checked yet",
-    ok: "SearXNG · reachable",
-    unreachable: "SearXNG · unreachable at the configured SEARXNG_URL",
-    rejected: "SearXNG · refused the request (is JSON output enabled?)",
-    degraded: "SearXNG · reachable, but its search engines are not answering (blocked or rate-limited)",
+    unchecked: "Search · not checked yet",
+    ok: "Search · reachable",
+    unreachable: "Search · unreachable",
+    rejected: "Search · refused the request",
+    capped: "Search · monthly cap reached",
+    degraded: "Search · reachable, but its search engines are not answering (blocked or rate-limited)",
   })) {
     status = { mode: "live", search_provider: "searxng", search,
       polling: pollingFixture };

@@ -120,7 +120,7 @@ async def test_default_checked_provider_and_independent_archive_upgrade():
     lead = hit('archive', 'archive')
 
     class Provider(BaseSearchProvider):
-        async def search(self, query, max_results=5, *, language=None):
+        async def search(self, query, max_results=5, *, language=None, since=None):
             return [lead.model_copy(update={'source': 'web'})]
 
     provider = Provider()
@@ -169,3 +169,52 @@ async def test_model_failure_keeps_search_diagnostics(monkeypatch):
     assert evidence.archive_candidates == 1 and evidence.web_hits == 0
     assert web_search.search_failure_note(evidence).startswith('Web search failed: all 3')
     assert 'fabricated' not in str(caught.value) + evidence.reasoning
+
+
+@pytest.mark.parametrize('path,first_phrase', [
+    ('/news/imagined-library-opened-902.html', 'imagined library opened'),
+    ('/news/902-imagined_library_opened.htm', 'imagined library opened'),
+    ('/news/902-library.html', 'Imagined library opens'),
+    ('/news/902', 'Imagined library opens'),
+    ('/news/%22imagined%22-library-opened-902.html', 'imagined library opened'),
+])
+async def test_exact_phrase_passes_language_and_since(path, first_phrase):
+    from datetime import date, datetime, timezone
+
+    calls = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, query, max_results=5, *, language=None, since=None):
+            calls.append((query, max_results, language, since))
+            return []
+
+    removed = article().model_copy(update={
+        'url': 'https://paper.example/az' + path,
+        'title': 'Imagined "library" opens',
+        'published_at': datetime(2026, 6, 1, tzinfo=timezone.utc),
+    })
+    _, queries, failed = await web_search._gather_hits(removed, Provider(), [])
+    phrase = web_search.distinctive_phrase(web_search.prose_of(removed.content)).replace('"', '')
+    assert [call[0] for call in calls] == [
+        f'site:paper.example "{first_phrase}"', '"Imagined library opens"', f'"{phrase}"']
+    assert all(call[1:] == (web_search._HITS_PER_PASS, 'az', date(2026, 5, 30)) for call in calls)
+    assert (queries, failed) == (3, 0)
+
+
+async def test_duplicate_and_empty_phrase_passes_are_skipped(monkeypatch):
+    calls = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, query, max_results=5, *, language=None, since=None):
+            calls.append((query, since))
+            return []
+
+    monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: 'Imagined "report"')
+    removed = article().model_copy(update={'title': 'Imagined "report"'})
+    assert (await web_search._gather_hits(removed, Provider(), []))[1:] == (2, 0)
+    assert calls == [('site:paper.example "Imagined report"', None), ('"Imagined report"', None)]
+    calls.clear()
+    removed = removed.model_copy(update={'url': 'relative', 'title': ''})
+    monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: '')
+    assert await web_search._gather_hits(removed, Provider(), []) == ([], 0, 0)
+    assert not calls

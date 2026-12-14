@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
+from datetime import date
 from typing import List, Literal, Optional
 from pydantic import BaseModel
 
-SearchState = Literal["disabled", "unchecked", "ok", "unreachable", "rejected", "degraded"]
+SearchState = Literal["disabled", "unchecked", "ok", "unreachable", "rejected", "degraded", "capped"]
 
 
 class SearchResult(BaseModel):
@@ -20,20 +21,21 @@ class SearchResult(BaseModel):
 
 class BaseSearchProvider(ABC):
     enabled = True
+    retains_results = True
 
     async def search_checked(self, query: str, max_results: int = 5,
-                             *, language: Optional[str] = None
+                             *, language: Optional[str] = None, since: date | None = None
                              ) -> tuple[List[SearchResult], bool]:
         """Return results and whether the query failed; providers never raise.
 
         Legacy providers that only implement search retain their successful/empty
         result contract. Providers that swallow failures must override this hook.
         """
-        return await self.search(query, max_results, language=language), False
+        return await self.search(query, max_results, language=language, since=since), False
 
     @abstractmethod
     async def search(self, query: str, max_results: int = 5,
-                     *, language: Optional[str] = None) -> List[SearchResult]:
+                     *, language: Optional[str] = None, since: date | None = None) -> List[SearchResult]:
         """Run one search. `language` is an optional ISO-639-1 hint guessed from the
         removed article's own URL (see `urls.guess_language`); providers that cannot use
         it accept and ignore it."""

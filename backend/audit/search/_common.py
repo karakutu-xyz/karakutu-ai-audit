@@ -1,14 +1,7 @@
-"""Shared result-mapping for the real search providers.
+"""Shared hit mapping for own-index APIs and the optional SearXNG transport.
 
-`DuckDuckGoSearchProvider` and `SearXNGSearchProvider` use different transports and different
-raw-hit key names, but everything downstream of the raw hits is identical: map each hit to a
-`SearchResult`, drop any whose URL is not an absolute http(s) URL, and cap at `max_results`.
-
-That malformed-URL drop is load-bearing. Under rate limiting `ddgs` rotates to a fallback
-backend that emits junk — observed: a relative tracking redirect
-("/clev?event=StartpageResultClick..."). SearXNG can surface the same kind of relative junk.
-Such a hit cannot be fetched by stage 3, so it is not a lead; both providers funnel through
-here so the drop happens in exactly one place.
+Every provider drops non-http(s) leads here before downstream guarded fetching.
+Raw field names vary by provider; result order and the caller's budget do not.
 """
 from typing import Any, Callable, Iterable, List, Tuple
 
@@ -29,6 +22,8 @@ def results_from_hits(
 ) -> List[SearchResult]:
     """Map raw hits to `SearchResult`s, dropping non-http(s) URLs, capped at `max_results`."""
     results: List[SearchResult] = []
+    if max_results <= 0:
+        return results
     for raw in raw_hits:
         url, title, snippet = extract(raw)
         url = (url or "").strip()

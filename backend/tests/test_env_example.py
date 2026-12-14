@@ -55,7 +55,9 @@ def inventory() -> dict[str, set[str]]:
                             add("MODEL_NAME_" + step.upper(), path)
                     else:
                         assert path.name == "config.py" and ast.unparse(argument) == "name"
-                if (path.name == "config.py" and function in {"_bool", "_port", "_entries", "_bounded_int"}
+                if (path.name == "config.py" and function in {
+                    "_bool", "_port", "_entries", "_bounded_int", "_search_int", "_search_float",
+                }
                         and node.args and isinstance(node.args[0], ast.Constant)):
                     add(node.args[0].value, path)
             elif (isinstance(node, ast.Subscript)
@@ -415,7 +417,7 @@ def test_runner_live_check_and_mode_override(tmp_path):
     values = dotenv_values(tmp_path / ".env")
     result = runner(tmp_path, mode="live")
     assert result.returncode == 0, result.stderr
-    assert "Would start SearXNG" in result.stdout
+    assert "Would start SearXNG" not in result.stdout
     for key in ("SEARXNG_SECRET", "API_AUTH_TOKEN"):
         assert values[key] not in result.stdout + result.stderr
     result = runner(tmp_path, mode="test")

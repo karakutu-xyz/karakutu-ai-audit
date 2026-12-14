@@ -110,19 +110,74 @@ or prevent every score increase below its limit.
 
 ## Web search engines
 
-Web search goes through the bundled SearXNG (`searxng/settings.yml`, pinned image in
-`compose.search.yaml`), which the app queries with `categories=general`. The settings keep
-the image's default general web engines (Brave, DuckDuckGo, Google CSE and Startpage, plus
-Wikipedia and Wikidata) and turn on one more: mwmbl, a small independent index. Most of the
-default web engines refuse this machine at times ("too many requests" or a CAPTCHA); mwmbl
-answered every neutral test query, so web search no longer depends on them alone. Its
-results are of mixed quality and thin for Turkish queries.
+`SEARCH_PROVIDER` selects exactly one own-index API (`brave`, `mojeek`, `staan`),
+optional `searxng`, or `disabled` (default). No fallback or key rotation occurs.
+SearXNG remains optional for mwmbl only: `use_default_settings.engines.keep_only`
+is `[mwmbl]`. Scraped Google, Brave web, Startpage, DuckDuckGo, Wikipedia and
+Wikidata are excluded. The settings file remains part of the workflow fingerprint.
 
-Audit queries describe removed news, so the engine set is a privacy choice, not only a
-quality one. Big providers that do answer from here (Yandex, Bing) are deliberately left
-off. Adding an engine needs a decision; `backend/tests/test_searxng_engines.py` fails when
-the settings change any engine besides turning on mwmbl. The settings file is part of the workflow
-definition, so changing the engine set gives new runs a new workflow ID.
+The web-evidence step makes at most three exact-phrase searches, in order:
+
+1. `site:<host> "<slug words>"` from the removed address's last path segment,
+   replacing hyphens/underscores with spaces, removing file extensions and pure
+   number tokens. Fewer than three words falls back to `site:<host> "<headline>"`.
+   No host skips this pass. It can reveal a relocation or an indexed removed URL;
+   fetching still excludes the removed URL as before.
+2. `"<headline>"` across the web.
+3. `"<distinctive key sentence>"` from the existing prose helper.
+
+Embedded double quotes are stripped before quoting. Empty and duplicate query
+strings are skipped. Existing leads stay first; merge order, hit budgets, source
+upgrades and verdict rules are unchanged. Language comes from the existing URL
+hint. A known publication date supplies `since = publication date - 2 days`.
+Brave uses a date range through today in UTC, Turkish country routing and a
+supported language hint (default Turkish, unsupported hints omitted). Mojeek
+uses language boost/restriction (default Turkish) and `since=YYYYMMDD`; it receives
+quotes unchanged, whose exact-phrase semantics are **undocumented**, to be checked
+in the trial. Staan's minimal GET `q`/`lang`, bearer authentication and `results`
+response shape are **UNCONFIRMED** until the trial validates its accessible docs;
+`STAAN_API_URL` has no default. SearXNG accepts and ignores `since`.
+
+All API queries, including the source step's unchanged cited-outlet `site:` lookup,
+share serial pacing (default 1.1 seconds between starts). Three consecutive
+401/403/429 refusals open a 900-second breaker; numeric 429 `Retry-After` can
+extend it up to 24 hours. There are no retries. A refusal, open breaker or cap
+failure prevents every later query in that audit, without affecting concurrent
+runs' failure memory. A successful answer resets the breaker. Status reads only
+remembered API state and never spends a paid query. SearXNG retains its health probe.
+
+Each request actually sent reserves quota per provider per UTC month in the
+database before sending, including unsuccessful requests. The default monthly
+cap is 1000; 0 forbids requests. At the cap no request is sent and Settings shows
+`capped`. Quota persists across restarts. About 130–330 removed articles a month
+from eight outlets mean about 250–600 searches a month now (many audits stop early
+or skip duplicate/empty passes); the upper bound is three per audit plus one
+cited-outlet lookup. At 5× volume, plan for 1,200–3,000 searches a month and review
+the cap deliberately. This is a planning estimate, not measured provider billing.
+
+### Provider privacy and storage
+
+The selected provider receives exact headline, key-sentence and slug phrases,
+and the cited-outlet lookup when used. Its API key identifies our account.
+Brave Software Inc (US) keeps query logs up to 90 days for billing/troubleshooting;
+zero retention is Enterprise-only, and its terms forbid retaining results.
+Mojeek Ltd (UK) operates its own UK servers with no sub-processors; API query logs
+last up to 90 days unless zero retention is agreed. Staan (EUSP, EU-hosted) has no
+confirmed retention period for this integration. Confirm current plan terms and
+request zero retention where needed before using live article phrases.
+
+`retains_results` is false for Brave, Mojeek (until the plan is confirmed) and
+Staan (until its terms are known), true for SearXNG. API search events keep provider,
+bounded query, result count, URLs and exception type only, never titles/snippets,
+keys, request URLs or upstream error text. Full-evidence mode does not override
+this limit. Saved records stay exact, so a provider's title or snippet is kept only
+where the audit used it as evidence: a fetched live page (`LivePage.title`, the
+verified live copy) or a dead candidate (`DeadCandidate` title/snippet) and an
+unreadable candidate's title, plus the model messages that quoted them. That is
+the per-provider limit to confirm in the trial; if a provider's plan forbids even
+this, keep model transcripts off-site or choose a plan with storage rights.
+Historical records are unchanged. Independent fetched article text is not an API
+search result. No API credentials enter public config, status or provenance.
 
 ## Review a saved run
 
@@ -203,7 +258,8 @@ Earlier stage objects and the catalog are never copied into a step input.
 
 A model call includes the actual system/user messages, response schema, sampling controls and token limit, the unmodified successful completion envelope, parsed result, returned model name and usage. Failed parsing retains the raw completion; transport errors retain an exception type only, never an upstream error body. Authentication headers and wallet material are excluded.
 
-Search events retain query, provider results and failure type unchanged. Fetch events
+Search events retain provider, query and failure type; result storage follows
+the provider limits above. SearXNG retains its results. Fetch events
 retain requested URLs and per-page URL, final URL, status, title, text character count
 and SHA-256, or the dead/unreadable reason. Archive events retain GET path, params,
 status, retry status and error type; output becomes `{"summary": {...}}` with bytes
