@@ -202,7 +202,7 @@ class ServiceStatus(BaseModel):
     model_name: str
     model_provider: Literal["lmstudio", "openai_compatible"]
     response_format: Literal["json_schema", "json_object", "auto"]
-    search_provider: Literal["disabled", "searxng"]
+    search_provider: Literal["disabled", "searxng", "brave", "mojeek", "staan"]
     search: SearchState
     archive: ArchiveState
     archive_reads_enabled: bool

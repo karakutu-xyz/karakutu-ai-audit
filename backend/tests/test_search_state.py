@@ -199,7 +199,7 @@ async def test_degraded_answer_clears_remembered_rejection():
 def test_status_probe_is_cached_and_safe(tmp_path, monkeypatch, answer, expected):
     calls = []
     now = [0.0]
-    monkeypatch.setattr('audit.engine.time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr('audit.search.searxng.time', SimpleNamespace(monotonic=lambda: now[0]))
 
     def route(request):
         calls.append(request)

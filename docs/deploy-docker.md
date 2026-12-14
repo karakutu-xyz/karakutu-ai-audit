@@ -25,7 +25,12 @@ names setup reports. Production checklist:
   MODEL_THINKING_CONTROL=none and MODEL_RESPONSE_FORMAT=auto.
 - Set API_AUTH_TOKEN (at least 32 characters), ALLOWED_HOSTS to the proxy hostname
   and ALLOWED_ORIGINS to its TLS origin. Retain loopback KARAKUTU_BIND_ADDRESS.
-- Set SEARCH_PROVIDER deliberately and generate SEARXNG_SECRET for bundled search.
+- Select one SEARCH_PROVIDER (`brave`, `mojeek`, `staan`, `searxng`, or default
+  `disabled`). API providers require their account key; Staan also requires its
+  unconfirmed trial endpoint. Store keys in protected runtime configuration.
+  Optional bundled SearXNG uses mwmbl only and needs SEARXNG_SECRET. API search
+  uses serial pacing, a refusal breaker and a persisted monthly cap (default 1000);
+  status never spends paid queries. Review provider privacy in the workflow guide.
   Compose overrides SEARXNG_URL to its internal service address.
 - Set ARCHIVE_BASE_URL and your own read wallet for archive imports and evidence.
   Polling registers metadata every five minutes by default; set
@@ -114,6 +119,21 @@ make down
 `make live` builds and starts the stack with Compose `--wait`, which waits until every service
 is healthy. The API, the UI and SearXNG each have a Docker healthcheck (`docker compose ps` shows
 the state); `/health` on the API also reports its mode.
+SearXNG is conditional on the `searxng` Compose profile. `make live` enables it only
+when the effective `SEARCH_PROVIDER=searxng` (caller environment overrides `.env`),
+preserving caller-provided `COMPOSE_PROFILES`. Brave/Mojeek/Staan and disabled
+search start without the search container unless its profile is explicitly enabled,
+so its port 2202 cannot block their default startup.
+For a manual Compose invocation, add `--profile searxng` before `up` to start it;
+include `-f compose.wallet.yaml` as well if a wallet is configured, or use the
+wrapper above to select both automatically. An explicitly enabled SearXNG service
+participates in stack-wide `--wait`. Test mode clears the API's search dependency
+and starts only API/UI. Tilt explicitly enables the profile to keep local search
+available and starts the API independently of it. `make down` and `make test` always
+include the profile when stopping, and `make live` removes the search container before
+starting, so a SearXNG started earlier never survives a provider switch or holds port 2202.
+By hand, stop with `docker compose --profile searxng down`: Compose leaves services of
+inactive profiles running.
 Stopping the stack preserves the named volume. Stopping during a run marks it interrupted on
 next startup; submit a new run to retry.
 

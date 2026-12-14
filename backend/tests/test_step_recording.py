@@ -14,6 +14,7 @@ from audit import step_inputs
 from audit.engine import AuditEngine, NAMES
 from audit.evidence import archive_output, summary, text_summary
 from audit.search import fetch as fetch_module
+from audit.search.api_providers import BraveSearchProvider
 from audit.workflow.agents import build_stage_agents
 
 
@@ -39,8 +40,10 @@ def offline_recording(monkeypatch):
     # The only replaced boundaries are HTTP transports and the clock.
     monkeypatch.setattr('audit.workflow.related_removals.time.time', lambda: ANCHOR)
 
-    async def run(*, full=False, case='in_scope'):
+    async def run(*, full=False, case='in_scope', paid_search=False, cited_lead=False):
         article = large_article()
+        if cited_lead:
+            monkeypatch.setattr('audit.workflow.source.host_for', lambda name: 'agency.example')
         page_body = ('A fictional pottery workshop displayed glazed bowls and carved tiles. ' * 800)
         pages = {CANDIDATE: page_body}
         if case == 'original_live':
@@ -58,7 +61,7 @@ def offline_recording(monkeypatch):
         def archive(request):
             path = request.url.path
             if path == '/articles/1/similar':
-                body = {'articles': [{'id': 2, 'link': CANDIDATE,
+                body = {'articles': [{'id': 2, 'link': ORIGINAL if cited_lead else CANDIDATE,
                                       'title': 'Fictional pottery workshop'}]}
             elif path == '/articles/1':
                 body = {'id': 1, 'url': ORIGINAL, 'title': article.title,
@@ -96,7 +99,8 @@ def offline_recording(monkeypatch):
                 'FineClassification': {'topics': ['medtop:1000'], 'confidences': [0.9]},
                 'RelevanceResult': {'is_relevant': case != 'low_interest',
                                     'confidence': 0.9, 'reasoning': 'Invented scope judgment.'},
-                'SourceResult': {'source_kind': 'unknown'},
+                'SourceResult': ({'source_kind': 'agency', 'source_name': 'fictional council'}
+                                 if cited_lead else {'source_kind': 'unknown'}),
                 'WebSearchResult': {'reasoning': 'No invented match selected.'},
             }
             answer = json.dumps(answers[name]) if name else 'NONE'
@@ -113,6 +117,13 @@ def offline_recording(monkeypatch):
         engine = AuditEngine({'model_enabled': True, 'model_name': 'fake-model',
                               'archive_base_url': 'https://archive.example',
                               'record_full_evidence': full}, client=client)
+        if paid_search:
+            engine.search = BraveSearchProvider('fabricated-credential', min_interval=0,
+                transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+                    'web': {'results': [{'url': ORIGINAL,
+                                         'title': 'Transient paid hit title',
+                                         'description': 'Transient paid hit snippet'}]},
+                })))
         await engine.archive.http.aclose()
         engine.archive.http = httpx.AsyncClient(transport=httpx.MockTransport(archive))
         engine.catalog = ConceptCatalog([
@@ -130,6 +141,70 @@ def offline_recording(monkeypatch):
         return result, request.model_dump(mode='json')
 
     return run
+
+
+@pytest.mark.parametrize('full', [False, True])
+async def test_paid_hit_text_is_not_saved_in_fetch_inputs(offline_recording, full):
+    from audit.evidence import search_retains_results
+
+    result, _ = await offline_recording(full=full, paid_search=True)
+    fetches = [event for step in result['steps'] for event in step['evidence']
+               if event['type'] == 'fetch_candidates']
+    web_fetch = next(event for event in result['steps'][-1]['evidence']
+                     if event['type'] == 'fetch_candidates')
+    assert web_fetch['output']['excluded_self'] == [ORIGINAL]
+    for event in fetches:
+        recorded_hits = event['input']['args'][0] if full else event['input']['hits']
+        assert all(set(hit) == {'url', 'source'} for hit in recorded_hits)
+        assert 'Transient paid hit' not in json.dumps(event['input'])
+    assert search_retains_results.get() is True
+
+
+@pytest.mark.parametrize('full', [False, True])
+async def test_discarded_paid_cited_lead_has_no_saved_title(offline_recording, full):
+    result, _ = await offline_recording(full=full, paid_search=True, cited_lead=True)
+    source, web = result['steps'][-2:]
+    assert source['output']['details']['extra_hits'] == [ORIGINAL]
+    assert web['input']['leads'] == [
+        {'url': ORIGINAL, 'title': 'Fictional pottery workshop', 'source': 'archive'},
+        {'url': ORIGINAL, 'source': 'cited'},
+    ]
+    # Similarity excluded this address; the cited duplicate never becomes fetched evidence.
+    assert not any(event['type'] == 'fetch_candidates' for event in web['evidence'])
+    assert web['output']['details']['cited_source_leads'] == 0
+    assert 'Transient paid hit' not in json.dumps(result)
+
+
+@pytest.mark.parametrize('retains', [False, True])
+def test_web_inputs_keep_archive_and_fetched_titles_under_provider_policy(retains):
+    from types import SimpleNamespace
+
+    from audit.evidence import search_retains_results
+    from audit.search.base import SearchResult
+    from audit.search.fetch import FetchOutcome, LivePage
+
+    archive = SearchResult(url=CANDIDATE, title='Invented archive title',
+                           snippet='Invented archive snippet', source='archive')
+    cited = SearchResult(url=ORIGINAL, title='Invented provider title',
+                         snippet='Invented provider snippet', source='cited')
+    live = LivePage(url='https://agency.example/copy', title='Invented fetched title',
+                    text='Invented fetched text', final_url='https://agency.example/copy',
+                    status=200)
+    state = {'request': AuditRequest(removed_article=large_article()),
+             'similarity': SimpleNamespace(hits=[archive], fetched=FetchOutcome(), rewrite=None),
+             'source': SimpleNamespace(live_source=live, extra_hits=[cited], dead_source=None)}
+    token = search_retains_results.set(retains)
+    try:
+        leads = step_inputs.web_search(state, None)['leads']
+    finally:
+        search_retains_results.reset(token)
+    assert leads[:2] == [
+        {'url': archive.url, 'title': archive.title, 'source': 'archive'},
+        {'url': live.url, 'title': live.title, 'source': 'cited'},
+    ]
+    assert leads[2] == ({'url': cited.url, 'title': cited.title, 'source': 'cited'} if retains
+                        else {'url': cited.url, 'source': 'cited'})
+    assert 'snippet' not in json.dumps(leads)
 
 
 async def test_large_step_records_are_bounded(offline_recording, record_property):

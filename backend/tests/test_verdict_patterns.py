@@ -171,7 +171,7 @@ class FakeAgent:
 
 
 class EmptySearch(BaseSearchProvider):
-    async def search(self, query, max_results=5, *, language=None):
+    async def search(self, query, max_results=5, *, language=None, since=None):
         return []
 
 
@@ -741,7 +741,7 @@ async def test_web_boilerplate_combines_prefetched_pages_and_new_hits(monkeypatc
     prefetched = FetchOutcome(live=[live_page(NEW_URL, footer_orchard() + FOOTER)])
 
     class SecondPageSearch(BaseSearchProvider):
-        async def search(self, query, max_results=5, *, language=None):
+        async def search(self, query, max_results=5, *, language=None, since=None):
             return [SearchResult(
                 url=SECOND_URL, title="Invented pottery exhibit", snippet="",
             )]

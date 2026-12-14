@@ -81,7 +81,7 @@ cleanup() {
     wait $jobs_left 2>/dev/null || true
   fi
   if (( search_started )); then
-    docker compose -p karakutu-ai-audit -f compose.search.yaml stop \
+    docker compose -p karakutu-ai-audit -f compose.search.yaml --profile searxng stop \
       karakutu-audit-search >/dev/null 2>&1 || true
   fi
 }
@@ -90,7 +90,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 if (( search )); then
   search_started=1
-  docker compose -p karakutu-ai-audit -f compose.search.yaml up -d --wait
+  docker compose -p karakutu-ai-audit -f compose.search.yaml --profile searxng up -d --wait
 fi
 uv run uvicorn audit.api:app --host 127.0.0.1 --port "$api_port" --no-access-log &
 children+=("$!")

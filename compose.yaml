@@ -16,6 +16,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-}
       # Host wallet paths are secret sources only; compose.wallet.yaml selects the mount.
       ARCHIVE_WALLET_PATH: ""
+      # Same effective choice as scripts/compose_live.py (caller environment, then .env),
+      # so the API never runs a provider other than the one the search profile followed.
+      SEARCH_PROVIDER: ${SEARCH_PROVIDER:-disabled}
       SEARXNG_URL: http://karakutu-audit-search:8080
       MODEL_BASE_URL: ${CONTAINER_MODEL_BASE_URL:-http://host.docker.internal:1234/v1}
       # The API refuses to start on a non-loopback published address without API_AUTH_TOKEN.
@@ -33,7 +36,8 @@ services:
         aliases: [backend]
     depends_on:
       karakutu-audit-search:
-        condition: service_healthy
+        condition: service_started
+        required: false
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2200/health', timeout=3).close()"]
       interval: 10s

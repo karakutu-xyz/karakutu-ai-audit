@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Enforce provider result-storage limits in fetch and step inputs, including
+  full-evidence runs, and remember all API query failures for the rest of an audit. Treat Mojeek
+  application errors as refusals. Share a three-query budget across cited-source
+  and web searches, dropping the address pass first when needed. API startup no
+  longer waits for optional SearXNG in Docker or Tilt. Gate the Docker search service
+  behind the `searxng` profile, selected automatically by `make live` for that
+  provider, so API-only deployments do not reserve the search port.
+
+- Add selectable Brave, Mojeek and trial Staan own-index search APIs with exact-phrase
+  passes, sequential pacing, a refusal breaker, per-run failure memory and durable
+  monthly quotas. API result storage follows provider limits; search stays disabled
+  by default and optional SearXNG now uses mwmbl only. Verdict rules are unchanged.
+
 - Preserve specific archive outage reasons and real sync outcomes when history cannot be saved. Retry waits never shorten the configured interval, successful listings reset outage backoff, and older sync history remains readable.
 
 - Keep polling settings usable during a slow Poll now request, including pause and auto-audit off. Explain the disabled schedule toggle when polling is unavailable, and disable Reset all when there are no saved UI overrides.

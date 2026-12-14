@@ -2,7 +2,10 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,6 +29,78 @@ def test_api_container_sees_the_published_bind_address():
     # Without it the API cannot refuse a public bind that lacks API_AUTH_TOKEN.
     compose = (ROOT / "compose.yaml").read_text()
     assert re.search(r"^\s+KARAKUTU_BIND_ADDRESS: \$\{KARAKUTU_BIND_ADDRESS:-127\.0\.0\.1\}$", compose, re.M)
+
+
+def test_search_startup_is_optional_for_api_in_compose_and_tilt():
+    import yaml
+
+    compose = yaml.safe_load((ROOT / 'compose.yaml').read_text())
+    assert compose['include'] == ['compose.search.yaml']
+    services = compose['services']
+    search_services = yaml.safe_load((ROOT / 'compose.search.yaml').read_text())['services']
+    assert 'karakutu-audit-search' in search_services
+    api = services['karakutu-audit-api']
+    assert api['depends_on']['karakutu-audit-search'] == {
+        'condition': 'service_started', 'required': False,
+    }
+    assert search_services['karakutu-audit-search']['profiles'] == ['searxng']
+    assert all('profiles' not in service for service in services.values())
+    test = (ROOT / 'compose.test.yaml').read_text()
+    assert 'depends_on: !reset {}' in test
+    assert 'karakutu-audit-search' not in test
+    tilt = (ROOT / 'Tiltfile.stack').read_text()
+    assert "profiles=['searxng']" in tilt
+    api_block = tilt.split("'karakutu-ai-audit-api',", 1)[1].split('local_resource(', 1)[0]
+    assert 'resource_deps=' not in api_block
+
+
+@pytest.mark.parametrize('configured,caller,enabled', [
+    (None, None, False), ('disabled', None, False), ('brave', None, False),
+    ('mojeek', None, False), ('staan', None, False), ('searxng', None, True),
+    ('searxng', '', False), ('searxng', 'brave', False), ('brave', 'searxng', True),
+])
+@pytest.mark.parametrize('caller_profiles', ['', 'invented,another'])
+def test_make_live_selects_search_profile(tmp_path, configured, caller, enabled,
+                                        caller_profiles):
+    import os
+    import subprocess
+
+    (tmp_path / 'scripts').symlink_to(ROOT / 'scripts', target_is_directory=True)
+    (tmp_path / '.env').write_text(
+        '' if configured is None else f"SEARCH_PROVIDER='{configured}'\n")
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    events = tmp_path / 'events'
+    docker = bin_dir / 'docker'
+    docker.write_text('''#!/usr/bin/env python3
+import json
+import os
+import sys
+with open(os.environ['COMPOSE_TEST_EVENTS'], 'a') as output:
+    output.write(json.dumps({'args': sys.argv[1:],
+                             'profiles': os.environ.get('COMPOSE_PROFILES')}) + '\\n')
+''')
+    docker.chmod(0o700)
+    env = {k: v for k, v in os.environ.items()
+           if k not in {'ARCHIVE_WALLET_PATH', 'SEARCH_PROVIDER', 'COMPOSE_PROFILES'}}
+    env.update(PATH=str(bin_dir) + os.pathsep + env['PATH'],
+               COMPOSE_TEST_EVENTS=str(events), COMPOSE_PROFILES=caller_profiles)
+    if caller is not None:
+        env['SEARCH_PROVIDER'] = caller
+    result = subprocess.run(['make', '--no-print-directory', '-f', str(ROOT / 'Makefile'),
+                             'live'], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    commands = [json.loads(line) for line in events.read_text().splitlines()]
+    assert all(command['profiles'] == caller_profiles for command in commands)
+    start = next(command['args'] for command in commands if 'up' in command['args'])
+    assert ('--profile' in start) == enabled
+    if enabled:
+        selected = [start[index + 1] for index, arg in enumerate(start) if arg == '--profile']
+        assert selected == [*filter(None, caller_profiles.split(',')), 'searxng']
+        assert all(index < start.index('up') for index, arg in enumerate(start)
+                   if arg == '--profile')
+    test_down = next(command['args'] for command in commands if 'down' in command['args'])
+    assert '--profile' not in test_down
 
 
 def test_make_targets_take_their_own_project_names():
@@ -108,6 +183,7 @@ def test_postgres_runner_cleans_up_without_printing_passwords(tmp_path):
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -248,3 +324,25 @@ def test_make_wallet_selection_and_preflight_are_value_free(tmp_path):
         assert result.returncode != 0 and not commands
         assert 'ARCHIVE_WALLET_PATH must name an existing file' in result.stderr
         assert str(tmp_path / 'absent') not in result.stdout + result.stderr
+
+
+def test_api_runs_the_same_search_provider_the_compose_wrapper_follows():
+    # scripts/compose_live.py picks the searxng profile from the caller environment, then
+    # .env; Compose interpolation has the same precedence, while env_file alone does not.
+    compose = (ROOT / "compose.yaml").read_text()
+    assert re.search(r"^\s+SEARCH_PROVIDER: \$\{SEARCH_PROVIDER:-disabled\}$", compose, re.M)
+
+
+def test_teardown_and_mode_switch_include_the_optional_search_profile():
+    # Compose leaves services of inactive profiles running; without the profile a SearXNG
+    # started by `make live` would survive `make down`, `make test` or a provider switch.
+    result = subprocess.run(['make', '-n', '--no-print-directory', '-f', str(ROOT / 'Makefile'),
+                             'down', 'test'], capture_output=True, text=True, check=True,
+                            cwd=ROOT)
+    downs = [line for line in result.stdout.splitlines()
+             if line.endswith(' down') and '-test' not in line]
+    assert downs and all('--profile searxng' in line for line in downs)
+    makefile = (ROOT / 'Makefile').read_text()
+    live = makefile.split('\nlive:\n', 1)[1].split('\n\n', 1)[0]
+    assert '$(LIVE_ALL) rm --stop --force karakutu-audit-search' in live
+    assert live.index('rm --stop --force') < live.index('$(LIVE_START) up')

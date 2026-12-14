@@ -47,7 +47,9 @@ uv run python scripts/export_openapi.py --check    # openapi.yaml matches the AP
 The data-hygiene check reads what Git tracks and stages. Stage new files (`git add`) before
 you run it, or it cannot see them. It flags private paths, data file types, home-directory
 paths, email addresses, keys, tokens, internal tracker ids (`KRK-` and four digits) and real host
-names. Describe changes in plain words instead of tracker ids. It cannot spot real article prose
+names. Fixed Brave/Mojeek API endpoint assignments are narrow integration
+exceptions enforced by hygiene tests; article URLs remain forbidden.
+Describe changes in plain words instead of tracker ids. It cannot spot real article prose
 or real names, so that part is on you.
 
 ## Tests

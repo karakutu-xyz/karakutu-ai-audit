@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
 # These are process/Make internals, not application settings.
 INTERNAL = {
-    "CURDIR", "MAKE", "COMPOSE", "WEB_PORT", "LIVE", "LIVE_START", "TEST", "STAMP",
+    "CURDIR", "MAKE", "COMPOSE", "WEB_PORT", "LIVE", "LIVE_START", "LIVE_ALL", "TEST", "STAMP",
     "TMPDIR",  # standard OS temporary directory, not a project setting
 }
 # Substrings alone would mistake a numeric budget and a CLI boolean for credentials.
@@ -55,7 +55,9 @@ def inventory() -> dict[str, set[str]]:
                             add("MODEL_NAME_" + step.upper(), path)
                     else:
                         assert path.name == "config.py" and ast.unparse(argument) == "name"
-                if (path.name == "config.py" and function in {"_bool", "_port", "_entries", "_bounded_int"}
+                if (path.name == "config.py" and function in {
+                    "_bool", "_port", "_entries", "_bounded_int", "_search_int", "_search_float",
+                }
                         and node.args and isinstance(node.args[0], ast.Constant)):
                     add(node.args[0].value, path)
             elif (isinstance(node, ast.Subscript)
@@ -415,7 +417,7 @@ def test_runner_live_check_and_mode_override(tmp_path):
     values = dotenv_values(tmp_path / ".env")
     result = runner(tmp_path, mode="live")
     assert result.returncode == 0, result.stderr
-    assert "Would start SearXNG" in result.stdout
+    assert "Would start SearXNG" not in result.stdout
     for key in ("SEARXNG_SECRET", "API_AUTH_TOKEN"):
         assert values[key] not in result.stdout + result.stderr
     result = runner(tmp_path, mode="test")
@@ -582,8 +584,8 @@ def test_runner_terminates_children_using_only_fake_commands(tmp_path, search):
         assert ("docker " in text) == search
         if search:
             assert "uv search_url http://127.0.0.1:2252" in text
-            assert "up -d --wait" in text
-            assert "stop karakutu-audit-search" in text
+            assert "--profile searxng up -d --wait" in text
+            assert "--profile searxng stop karakutu-audit-search" in text
     finally:
         if process.returncode is None:
             kill_group()

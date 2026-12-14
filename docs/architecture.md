@@ -13,7 +13,7 @@ flowchart LR
     API <--> DB[("SQLite / PostgreSQL<br/>runs, workflows,<br/>reactions, prompts")]
     WF -->|"each finished step"| DB
     WF -->|"chat completions"| M["Model endpoint<br/>OpenAI-compatible"]
-    WF -->|"web search"| S["SearXNG"]
+    WF -->|"web search"| S["Selected own-index API<br/>or optional mwmbl SearXNG"]
     WF -->|"guarded page fetch"| WEB["Public web pages"]
     WF -->|"read-only"| AR["Archive API<br/>(optional)"]
 ```
@@ -23,7 +23,7 @@ an in-process task then runs the six steps and saves each step as it finishes. T
 reads runs, appends reviewer reactions and controls local execution (stop audits or
 pause the queue). Nothing writes back to the archive.
 
-In test mode the workflow box is replaced by an offline demo engine, and the model, SearXNG,
+In test mode the workflow box is replaced by an offline demo engine, and the model, search,
 web and archive boxes are not used at all (see [Test and live mode](#test-and-live-mode)).
 
 ## Where things live
@@ -33,9 +33,9 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
 | [`backend/audit/api.py`](../backend/audit/api.py) | FastAPI app, startup order, request guards (host, token, origin, body size), routes, the in-process run queue. |
 | [`backend/audit/poll_controls.py`](../backend/audit/poll_controls.py) | Effective environment defaults and database-persisted polling overrides; independent of immutable workflow settings. |
 | [`backend/audit/poller.py`](../backend/audit/poller.py) | Single background archive intake task, overlapping metadata windows and opt-in bounded automatic audits; started and cancelled by the API lifespan. |
-| [`backend/audit/engine.py`](../backend/audit/engine.py) | The LangGraph graph (`AuditEngine`), the step wrapper that records every step, the SearXNG client (`Search`), model discovery. |
+| [`backend/audit/engine.py`](../backend/audit/engine.py) | The LangGraph graph (`AuditEngine`), the step wrapper that records every step, search factory wiring, model discovery. |
 | [`backend/audit/workflow/`](../backend/audit/workflow) | One module per step, the prompts ([`prompts.py`](../backend/audit/workflow/prompts.py)), the prompt registry ([`prompt_registry.py`](../backend/audit/workflow/prompt_registry.py)) and the verdict rules ([`pipeline.py`](../backend/audit/workflow/pipeline.py)). |
-| [`backend/audit/search/`](../backend/audit/search) | Guarded page fetching ([`fetch.py`](../backend/audit/search/fetch.py)), URL rules ([`urls.py`](../backend/audit/search/urls.py)) and measured text matching ([`textmatch.py`](../backend/audit/search/textmatch.py)). |
+| [`backend/audit/search/`](../backend/audit/search) | Own-index API adapters, pacing/breaker/quota and optional SearXNG transport, guarded page fetching ([`fetch.py`](../backend/audit/search/fetch.py)), URL rules ([`urls.py`](../backend/audit/search/urls.py)) and measured text matching ([`textmatch.py`](../backend/audit/search/textmatch.py)). |
 | [`backend/audit/model.py`](../backend/audit/model.py) | A small OpenAI-compatible JSON adapter. It records every request and raw response for review. |
 | [`backend/audit/clients/`](../backend/audit/clients) | The read-only archive client, its optional wallet sign-in, and the topic catalog used by classification. |
 | [`backend/audit/db.py`](../backend/audit/db.py) | SQLAlchemy tables, numbered migrations and the `Store` used by the API. |
@@ -157,11 +157,13 @@ SQLAlchemy supports SQLite by default (`data/audit.sqlite3` live,
 | `reactions` | Reviewer reactions on a run | Append only |
 | `prompt_versions`, `prompt_activations` | Every prompt text ever stored, and which one is active | Append only |
 | `model_assignments` | Per-step model choices made through the API | Append only |
+| `search_usage` | Paid-search attempts by provider and UTC month | Reserved atomically before sending; survives restarts |
 
 Runs and steps keep evidence as JSON, so evidence formats can grow without a migration. Schema
 changes are numbered migrations tracked with SQLite `PRAGMA user_version` or the
 PostgreSQL `schema_version` table. Migration 4 linked runs to articles; migration 5
-adds portable append-order metadata and widens unbounded archive fields. The rules for adding one,
+adds portable append-order metadata and widens unbounded archive fields.
+Migration 8 adds monthly search quota counters. The rules for adding one,
 plus the full column list and every route, are in [the data and API guide](data-and-api.md).
 
 ## Provenance and the workflow fingerprint
@@ -172,7 +174,8 @@ Every run points to an immutable workflow snapshot. `build_base` and `with_promp
 - the source of every Python file under `backend/audit/`;
 - the locked dependencies (`pyproject.toml`, `uv.lock`), the Compose files and the SearXNG
   settings;
-- the behaviour settings (model endpoint and names, sampling limits, search provider, archive
+- the behaviour settings (model endpoint and names, sampling limits, search provider,
+  safe configured endpoint, pacing/breaker/monthly-cap settings, archive
   posture);
 - the active prompt texts and the step models.
 

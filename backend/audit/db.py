@@ -317,6 +317,17 @@ class ModelAssignment(Base):
     created_at: Mapped[str] = mapped_column(String(40))
 
 
+class SearchUsage(Base):
+    __tablename__ = "search_usage"
+    provider: Mapped[str] = mapped_column(String(20), primary_key=True)
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+def _search_usage(connection: Connection):
+    SearchUsage.__table__.create(connection, checkfirst=True)
+
+
 def _baseline(connection: Connection):
     """Version 1: the original workflows, runs and reactions schema."""
 
@@ -411,7 +422,7 @@ def _poll_controls(connection: Connection):
 
 MIGRATIONS: list[tuple[int, Callable[[Connection], None]]] = [
     (1, _baseline), (2, _prompt_tables), (3, _model_assignments), (4, _articles),
-    (5, _portable_storage), (6, _poll_sync), (7, _poll_controls),
+    (5, _portable_storage), (6, _poll_sync), (7, _poll_controls), (8, _search_usage),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Insertion order defines "newest", even when timestamps tie or clocks change.
@@ -493,6 +504,24 @@ class Store:
         except Exception:
             self.engine.dispose()
             raise
+
+    def reserve_search(self, provider: str, month: str, cap: int) -> bool:
+        """Atomically reserve one outbound attempt, never exceeding this month's cap.
+
+        Plain columns work on both dialects; the existing writer lock serializes
+        read/update and first-insert races, including separate Store instances.
+        """
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            row = session.get(SearchUsage, (provider, month))
+            count = row.count if row else 0
+            if count >= cap:
+                return False
+            if row is None:
+                session.add(SearchUsage(provider=provider, month=month, count=1))
+            else:
+                row.count += 1
+            return True
 
     def poll_overrides(self) -> dict:
         with Session(self.engine) as session:

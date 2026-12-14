@@ -8,9 +8,12 @@ TEST_PROJECT ?= $(PROJECT)-test
 WEB_PORT := $(or $(KARAKUTU_WEB_PORT),2201)
 LIVE_FILES ?= -f compose.yaml
 LIVE := $(COMPOSE) -p $(PROJECT) $(LIVE_FILES)
-# The wrapper selects compose.wallet.yaml from literal .env/caller configuration.
+# The wrapper selects search/wallet options from literal .env/caller configuration.
 LIVE_START := python3 scripts/compose_live.py -p $(PROJECT) $(LIVE_FILES) --
 TEST := $(COMPOSE) -p $(TEST_PROJECT) -f compose.yaml -f compose.test.yaml
+# Teardown always names the optional search profile: Compose leaves services of inactive
+# profiles running, so a SearXNG started earlier would otherwise keep port 2202.
+LIVE_ALL := $(LIVE) --profile searxng
 # The live data volume and the API image that backup and restore run in (Compose's default names).
 VOLUME ?= $(PROJECT)_karakutu-audit-data
 API_IMAGE ?= $(PROJECT)-karakutu-audit-api
@@ -20,21 +23,24 @@ STAMP := $(shell date -u +%Y%m%dT%H%M%SZ)
 
 # Mock data only: offline demo engine, fake integrations, its own database and volume.
 test:
-	$(LIVE) down
+	$(LIVE_ALL) down
 	$(TEST) up --build -d --wait karakutu-audit-api karakutu-audit-web
 	@echo "TEST mode (demo data) at http://localhost:$(WEB_PORT)"
 
 # Real model, search and read-only archive from .env. No write-back to karakutu.
+# Removing the search container first keeps a provider switch away from searxng from
+# leaving it behind; with SEARCH_PROVIDER=searxng the up starts it again.
 live:
 	@test -f .env || { echo "live mode needs .env; copy .env.example and fill it"; exit 1; }
 	@python3 scripts/compose_live.py --check
 	$(TEST) down
+	$(LIVE_ALL) rm --stop --force karakutu-audit-search
 	$(LIVE_START) up --build -d --wait
 	@echo "LIVE mode at http://localhost:$(WEB_PORT)"
 
 down:
 	$(TEST) down
-	$(LIVE) down
+	$(LIVE_ALL) down
 
 # Drop the test database volume; the next `make test` reseeds the demo data.
 test-reset:

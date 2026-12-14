@@ -25,6 +25,8 @@ SAFE_CONFIG = {
     "model_provider", "response_format", "record_full_evidence",
     "model_enabled", "model_base_url", "model_name", "model_timeout", "max_tokens",
     "temperature", "thinking_control", "search_provider", "searxng_url", "archive_base_url",
+    "staan_api_url", "search_min_interval_seconds", "search_breaker_threshold",
+    "search_breaker_cooldown_seconds", "search_monthly_cap",
     "requested_model", "resolved_model", "archive_reads_enabled", "archive_authenticated",
 }
 
