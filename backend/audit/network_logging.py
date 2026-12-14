@@ -17,4 +17,3 @@ for _logger_name in ('httpx', 'httpcore.connection', 'httpcore.socks', 'httpcore
                      'httpcore.http11', 'httpcore.http2', 'openai._base_client',
                      'openai._response', 'openai._legacy_response'):
     logging.getLogger(_logger_name).addFilter(_NetworkLogRedactor())
-

@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -182,6 +183,7 @@ def test_postgres_runner_cleans_up_without_printing_passwords(tmp_path):
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -329,3 +331,18 @@ def test_api_runs_the_same_search_provider_the_compose_wrapper_follows():
     # .env; Compose interpolation has the same precedence, while env_file alone does not.
     compose = (ROOT / "compose.yaml").read_text()
     assert re.search(r"^\s+SEARCH_PROVIDER: \$\{SEARCH_PROVIDER:-disabled\}$", compose, re.M)
+
+
+def test_teardown_and_mode_switch_include_the_optional_search_profile():
+    # Compose leaves services of inactive profiles running; without the profile a SearXNG
+    # started by `make live` would survive `make down`, `make test` or a provider switch.
+    result = subprocess.run(['make', '-n', '--no-print-directory', '-f', str(ROOT / 'Makefile'),
+                             'down', 'test'], capture_output=True, text=True, check=True,
+                            cwd=ROOT)
+    downs = [line for line in result.stdout.splitlines()
+             if line.endswith(' down') and '-test' not in line]
+    assert downs and all('--profile searxng' in line for line in downs)
+    makefile = (ROOT / 'Makefile').read_text()
+    live = makefile.split('\nlive:\n', 1)[1].split('\n\n', 1)[0]
+    assert '$(LIVE_ALL) rm --stop --force karakutu-audit-search' in live
+    assert live.index('rm --stop --force') < live.index('$(LIVE_START) up')

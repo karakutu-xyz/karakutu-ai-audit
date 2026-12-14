@@ -113,4 +113,3 @@ class Search(BaseSearchProvider):
                 self._rejected = True
             self._search_generation += 1
             return [], True
-

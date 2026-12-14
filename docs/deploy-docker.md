@@ -129,7 +129,11 @@ include `-f compose.wallet.yaml` as well if a wallet is configured, or use the
 wrapper above to select both automatically. An explicitly enabled SearXNG service
 participates in stack-wide `--wait`. Test mode clears the API's search dependency
 and starts only API/UI. Tilt explicitly enables the profile to keep local search
-available and starts the API independently of it.
+available and starts the API independently of it. `make down` and `make test` always
+include the profile when stopping, and `make live` removes the search container before
+starting, so a SearXNG started earlier never survives a provider switch or holds port 2202.
+By hand, stop with `docker compose --profile searxng down`: Compose leaves services of
+inactive profiles running.
 Stopping the stack preserves the named volume. Stopping during a run marks it interrupted on
 next startup; submit a new run to retry.
 
