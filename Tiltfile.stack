@@ -1,6 +1,10 @@
 # Shared by standalone Tilt and any parent Tiltfile that loads this stack.
 def karakutu_ai_audit_stack(project_dir):
-    docker_compose(project_dir + '/compose.search.yaml', project_name='karakutu-ai-audit')
+    docker_compose(
+        project_dir + '/compose.search.yaml',
+        project_name='karakutu-ai-audit',
+        profiles=['searxng'],
+    )
     dc_resource('karakutu-audit-search', labels=['karakutu-ai-audit'], links=['http://localhost:2202'])
     local_resource(
         'karakutu-ai-audit-api',

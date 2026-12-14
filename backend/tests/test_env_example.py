@@ -584,8 +584,8 @@ def test_runner_terminates_children_using_only_fake_commands(tmp_path, search):
         assert ("docker " in text) == search
         if search:
             assert "uv search_url http://127.0.0.1:2252" in text
-            assert "up -d --wait" in text
-            assert "stop karakutu-audit-search" in text
+            assert "--profile searxng up -d --wait" in text
+            assert "--profile searxng stop karakutu-audit-search" in text
     finally:
         if process.returncode is None:
             kill_group()

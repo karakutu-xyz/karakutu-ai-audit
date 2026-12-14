@@ -19,7 +19,8 @@ not prerequisites for a benchmark; disabling the model yields `AUDIT_FAILED`.
 Tooling settings are marked in the purpose column. Make-specific variables are
 normally passed as command arguments or exported by the caller; Make does not
 source `.env` into the shell. The live-start wrapper reads its literal assignments
-only to select and preflight the optional wallet secret. Changing PROJECT also requires matching TEST_PROJECT, VOLUME and
+to select the search profile and preflight the optional wallet secret.
+Changing PROJECT also requires matching TEST_PROJECT, VOLUME and
 API_IMAGE if exporting the example's explicit values. The smoke suite reads its
 SMOKE_* controls from the caller, creates its own temporary clone and assigns its
 internal image/directory/token values. It does not source this checkout's `.env`.
@@ -73,6 +74,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `ALLOWED_HOSTS` | Extra comma-separated hosts without schemes/ports; remote hosts need token. | localhost,127.0.0.1,testserver | test/live: remote access; production: public proxy hostname | no | Your hostname, e.g. audit.example |
 | `ALLOWED_ORIGINS` | Extra comma-separated browser origins, no trailing slash. | http://localhost and http://127.0.0.1 on 2200/2201 | test/live: non-default origins; production: public TLS origin | no | Your browser origin, e.g. https://audit.example |
 | `CONTAINER_MODEL_BASE_URL` | Container-visible model URL; overrides MODEL_BASE_URL. Tooling only. | http://host.docker.internal:1234/v1 | test: ignored; live/production: reachable model endpoint | no | Docker host LM Studio or Scaleway console endpoint |
+| `COMPOSE_PROFILES` | Extra comma-separated Compose profiles. Tooling only; make live preserves these when adding searxng for that search provider. Explicit profiles still apply. | empty (no extra profiles) | test/live/production: optional Compose override | no | Optional Compose profile names |
 | `KARAKUTU_BIND_ADDRESS` | Compose API/UI publish address; API validates it; local runner stays loopback. | Compose: 127.0.0.1; API: empty | test/live/production: loopback recommended; remote requires token | no | Keep loopback behind TLS proxy |
 | `KARAKUTU_API_PORT` | Published API/local runner port. Tooling only, not read by API. | 2200 | test/live/production: optional | no | Free local port |
 | `KARAKUTU_WEB_PORT` | Published UI/local runner port; API adds matching loopback origins. | Compose/runner: 2201; API: unset | test/live/production: optional | no | Free local port |
@@ -160,12 +162,18 @@ after restart. `make env API_TOKEN=1` never rotates an existing file.
   and lets the caller's `ARCHIVE_WALLET_PATH` win, even when empty. A non-empty
   wallet path selects `-f compose.wallet.yaml` after `LIVE_FILES`; the source file
   must exist before live startup. The wrapper never reads or prints its content.
+  The effective `SEARCH_PROVIDER=searxng` also adds `--profile searxng`, keeping
+  effective `COMPOSE_PROFILES` (caller overrides `.env`); API-only providers leave
+  bundled search off unless its profile is explicitly enabled.
+  Manual Compose starts need that profile to start SearXNG. Test mode clears the
+  search dependency and starts only API/UI.
   It requires Python 3, without third-party packages; test mode still needs only
   Docker and Make.
 - **Tilt:** Compose loads `.env` for the search service. The local API calls
   `load_dotenv(override=False)`, so real environment variables win. Tilt restarts
   the API after `.env` changes. Its API/UI ports remain fixed at 2200/2201; use
-  `make dev` for configurable local ports. Tilt always runs bundled search.
+  `make dev` for configurable local ports. Tilt explicitly enables the `searxng`
+  profile and always runs bundled search.
 - **`make dev` / `scripts/run-local.sh`:** parses `./.env` as literal assignments
   and exports NUL-separated records without shell evaluation. It requires the file
   and accepts only the setting names documented in `.env.example` (upper-case;
@@ -238,6 +246,7 @@ exported environment without printing them.
 - `KARAKUTU_BIND_ADDRESS` → backend/audit/config.py, compose.yaml.
 - `API_AUTH_TOKEN` → backend/audit/config.py, scripts/benchmark.py.
 - `RUN_MODE`, `SEARCH_PROVIDER` → backend/audit/config.py, scripts/run-local.sh.
+- `SEARCH_PROVIDER`, `COMPOSE_PROFILES` → scripts/compose_live.py.
 - `BRAVE_SEARCH_API_KEY`, `MOJEEK_API_KEY`, `STAAN_API_KEY`, `STAAN_API_URL`,
   `SEARCH_MIN_INTERVAL_SECONDS`, `SEARCH_BREAKER_THRESHOLD`,
   `SEARCH_BREAKER_COOLDOWN_SECONDS`, `SEARCH_MONTHLY_CAP`

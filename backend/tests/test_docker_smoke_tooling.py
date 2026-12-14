@@ -4,6 +4,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -40,11 +42,64 @@ def test_search_startup_is_optional_for_api_in_compose_and_tilt():
     assert api['depends_on']['karakutu-audit-search'] == {
         'condition': 'service_started', 'required': False,
     }
-    assert all('profiles' not in service for service in
-               [*services.values(), *search_services.values()])
+    assert search_services['karakutu-audit-search']['profiles'] == ['searxng']
+    assert all('profiles' not in service for service in services.values())
+    test = (ROOT / 'compose.test.yaml').read_text()
+    assert 'depends_on: !reset {}' in test
+    assert 'karakutu-audit-search' not in test
     tilt = (ROOT / 'Tiltfile.stack').read_text()
+    assert "profiles=['searxng']" in tilt
     api_block = tilt.split("'karakutu-ai-audit-api',", 1)[1].split('local_resource(', 1)[0]
     assert 'resource_deps=' not in api_block
+
+
+@pytest.mark.parametrize('configured,caller,enabled', [
+    (None, None, False), ('disabled', None, False), ('brave', None, False),
+    ('mojeek', None, False), ('staan', None, False), ('searxng', None, True),
+    ('searxng', '', False), ('searxng', 'brave', False), ('brave', 'searxng', True),
+])
+@pytest.mark.parametrize('caller_profiles', ['', 'invented,another'])
+def test_make_live_selects_search_profile(tmp_path, configured, caller, enabled,
+                                        caller_profiles):
+    import os
+    import subprocess
+
+    (tmp_path / 'scripts').symlink_to(ROOT / 'scripts', target_is_directory=True)
+    (tmp_path / '.env').write_text(
+        '' if configured is None else f"SEARCH_PROVIDER='{configured}'\n")
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    events = tmp_path / 'events'
+    docker = bin_dir / 'docker'
+    docker.write_text('''#!/usr/bin/env python3
+import json
+import os
+import sys
+with open(os.environ['COMPOSE_TEST_EVENTS'], 'a') as output:
+    output.write(json.dumps({'args': sys.argv[1:],
+                             'profiles': os.environ.get('COMPOSE_PROFILES')}) + '\\n')
+''')
+    docker.chmod(0o700)
+    env = {k: v for k, v in os.environ.items()
+           if k not in {'ARCHIVE_WALLET_PATH', 'SEARCH_PROVIDER', 'COMPOSE_PROFILES'}}
+    env.update(PATH=str(bin_dir) + os.pathsep + env['PATH'],
+               COMPOSE_TEST_EVENTS=str(events), COMPOSE_PROFILES=caller_profiles)
+    if caller is not None:
+        env['SEARCH_PROVIDER'] = caller
+    result = subprocess.run(['make', '--no-print-directory', '-f', str(ROOT / 'Makefile'),
+                             'live'], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    commands = [json.loads(line) for line in events.read_text().splitlines()]
+    assert all(command['profiles'] == caller_profiles for command in commands)
+    start = next(command['args'] for command in commands if 'up' in command['args'])
+    assert ('--profile' in start) == enabled
+    if enabled:
+        selected = [start[index + 1] for index, arg in enumerate(start) if arg == '--profile']
+        assert selected == [*filter(None, caller_profiles.split(',')), 'searxng']
+        assert all(index < start.index('up') for index, arg in enumerate(start)
+                   if arg == '--profile')
+    test_down = next(command['args'] for command in commands if 'down' in command['args'])
+    assert '--profile' not in test_down
 
 
 def test_make_targets_take_their_own_project_names():

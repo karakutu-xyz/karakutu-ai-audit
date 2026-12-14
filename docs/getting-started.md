@@ -76,7 +76,10 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    ```
 
    Open http://localhost:2201. **Live** appears in the top bar. The API is at
-   http://localhost:2200; SearXNG is at http://localhost:2202. All bind to
+   http://localhost:2200. With `SEARCH_PROVIDER=searxng`, `make live` enables the
+   `searxng` Compose profile and starts search at http://localhost:2202; API-only
+   providers leave it off. Manual Compose starts need `--profile searxng` to
+   enable search. All bind to
    loopback by default. `make live` rebuilds the images and recreates containers
    with changed `.env` values; `docker compose restart` does not reload them.
    `make logs` follows API logs and `make down` stops the stack.

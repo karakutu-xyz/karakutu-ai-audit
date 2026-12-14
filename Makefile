@@ -8,7 +8,7 @@ TEST_PROJECT ?= $(PROJECT)-test
 WEB_PORT := $(or $(KARAKUTU_WEB_PORT),2201)
 LIVE_FILES ?= -f compose.yaml
 LIVE := $(COMPOSE) -p $(PROJECT) $(LIVE_FILES)
-# The wrapper selects compose.wallet.yaml from literal .env/caller configuration.
+# The wrapper selects search/wallet options from literal .env/caller configuration.
 LIVE_START := python3 scripts/compose_live.py -p $(PROJECT) $(LIVE_FILES) --
 TEST := $(COMPOSE) -p $(TEST_PROJECT) -f compose.yaml -f compose.test.yaml
 # The live data volume and the API image that backup and restore run in (Compose's default names).

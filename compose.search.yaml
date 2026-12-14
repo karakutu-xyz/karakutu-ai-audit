@@ -1,5 +1,6 @@
 services:
   karakutu-audit-search:
+    profiles: [searxng]
     # Same pinned engine build as the archived auditor, preserving search behavior.
     image: searxng/searxng@sha256:9aae08475a1c254c096f936ed05119568d291ad7ee5e2f805452a48acba6caea
     ports:

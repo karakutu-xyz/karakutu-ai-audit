@@ -184,8 +184,11 @@ Staan (until its terms are known), true for SearXNG. API search events keep prov
 bounded query, result count, URLs and exception type only, never titles/snippets,
 keys, request URLs or upstream error text. Full-evidence mode does not override
 this limit. Fetch inputs also keep only each hit's URL and source in both recording
-modes, including hits excluded before fetching. Fetch outputs stay exact within
-the recording mode, so a provider's title or snippet is kept only
+modes, including hits excluded before fetching. Web-search step inputs likewise
+keep only URL and source for API-sourced cited leads, including discarded
+duplicates; archive leads and fetched live-source titles remain available.
+Fetch outputs stay exact within the recording mode, so a provider's title or
+snippet is kept only
 where the audit used it as evidence: a fetched live page (`LivePage.title`, the
 verified live copy) or a dead candidate (`DeadCandidate` title/snippet) and an
 unreadable candidate's title, plus the model messages that quoted them. That is
@@ -267,8 +270,8 @@ Related removals adds the classification gist, relevance flag, text head lengths
 the actual archive anchor/window when available, and the publish date its model prompt
 carried (the archive's date when its record was valid, otherwise the submitted one).
 Source reads only the article.
-Web search records lead URLs/titles, prefetched page counts, the best rewrite URL
-and the cited dead-source URL. Skipped steps record their reason.
+Web search records lead URLs and permitted titles, prefetched page counts, the
+best rewrite URL and the cited dead-source URL. Skipped steps record their reason.
 Earlier stage objects and the catalog are never copied into a step input.
 
 A model call includes the actual system/user messages, response schema, sampling controls and token limit, the unmodified successful completion envelope, parsed result, returned model name and usage. Failed parsing retains the raw completion; transport errors retain an exception type only, never an upstream error body. Authentication headers and wallet material are excluded.

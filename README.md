@@ -45,7 +45,9 @@ To audit real articles, follow the [live audit path](docs/getting-started.md#fro
 
 Live web evidence selects one own-index API (Brave, Mojeek or Staan) with pacing
 and a persisted monthly cap; search defaults to disabled. Optional SearXNG uses
-mwmbl only. See [search configuration](docs/configuration.md#search-reachability)
+mwmbl only. `make live` enables its `searxng` Compose profile only with
+`SEARCH_PROVIDER=searxng`; manual Compose starts need `--profile searxng`.
+See [search configuration](docs/configuration.md#search-reachability)
 and [provider privacy](docs/workflow.md#provider-privacy-and-storage).
 
 ## Web UI
