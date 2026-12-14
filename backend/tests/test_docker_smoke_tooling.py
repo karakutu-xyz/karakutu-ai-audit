@@ -322,3 +322,10 @@ def test_make_wallet_selection_and_preflight_are_value_free(tmp_path):
         assert result.returncode != 0 and not commands
         assert 'ARCHIVE_WALLET_PATH must name an existing file' in result.stderr
         assert str(tmp_path / 'absent') not in result.stdout + result.stderr
+
+
+def test_api_runs_the_same_search_provider_the_compose_wrapper_follows():
+    # scripts/compose_live.py picks the searxng profile from the caller environment, then
+    # .env; Compose interpolation has the same precedence, while env_file alone does not.
+    compose = (ROOT / "compose.yaml").read_text()
+    assert re.search(r"^\s+SEARCH_PROVIDER: \$\{SEARCH_PROVIDER:-disabled\}$", compose, re.M)

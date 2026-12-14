@@ -39,6 +39,7 @@ from audit.model import Model
 
 from audit.domain import Article
 from audit.search.base import BaseSearchProvider, SearchResult
+from audit.search._common import bounded_phrase
 from audit.search.pacing import consume_search_query
 from audit.search.fetch import (
     DeadCandidate, LivePage, fetch_candidates, guess_language, host_of, looks_like_an_article_url,
@@ -200,7 +201,7 @@ async def run(removed: Article, agent, search_provider: BaseSearchProvider) -> S
             ev.source_host = host
             hits = []
             if search_provider.enabled and consume_search_query():
-                hits = await search_provider.search(f"site:{host} {removed.title}",
+                hits = await search_provider.search(f"site:{host} {bounded_phrase(removed.title)}",
                                                     max_results=CITED_SEARCH_RESULTS,
                                                     language=guess_language(removed.url))
             ev.extra_hits = [h.model_copy(update={"source": "cited"}) for h in hits]

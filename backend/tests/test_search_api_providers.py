@@ -176,7 +176,6 @@ async def test_mojeek_application_refusal_is_remembered_and_opens_breaker(caplog
 @pytest.mark.parametrize('failure,state,error_type', [
     ('server', 'rejected', 'HTTPStatusError'),
     ('redirect', 'rejected', 'HTTPStatusError'),
-    ('client', 'rejected', 'HTTPStatusError'),
     ('connect', 'unreachable', 'ConnectError'),
     ('timeout', 'unreachable', 'ReadTimeout'),
     ('malformed', 'rejected', 'ValueError'),
@@ -617,3 +616,48 @@ async def test_quota_store_failure_fails_closed():
         assert 'sensitive' not in json.dumps(events)
     finally:
         trace.reset(token)
+
+
+async def test_replayed_run_failure_keeps_newer_provider_health():
+    search = provider(BraveSearchProvider, lambda req: pytest.fail('replay sends nothing'))
+    search.state = 'ok'  # another audit has since succeeded
+    token = run_failures.set({'brave': ('HTTPStatusError', 'rejected')})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'ok'
+    finally:
+        run_failures.reset(token)
+
+
+async def test_query_specific_rejection_is_not_remembered_for_the_run():
+    answers = iter([httpx.Response(400, json={}),
+                    httpx.Response(200, json=payload(BraveSearchProvider, [HIT]))])
+    calls = []
+
+    def route(request):
+        calls.append(request)
+        return next(answers)
+
+    search = provider(BraveSearchProvider, route)
+    token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        results, failed = await search.search_checked(QUERY)
+        assert not failed and [r.url for r in results] == [HIT['url']]
+        assert len(calls) == 2 and run_failures.get() == {}
+        assert search.state == 'ok'
+    finally:
+        run_failures.reset(token)
+
+
+def test_phrases_are_cut_at_whole_words_within_provider_limits():
+    from audit.search._common import MAX_PHRASE_CHARS, MAX_PHRASE_WORDS, bounded_phrase
+
+    long_title = ' '.join(f'w{n}' for n in range(81))
+    cut = bounded_phrase(long_title)
+    assert len(cut.split()) == MAX_PHRASE_WORDS and len(cut) <= MAX_PHRASE_CHARS
+    assert long_title.startswith(cut)
+    wide = ' '.join(['imaginedwordthatislong'] * 20)
+    assert len(bounded_phrase(wide)) <= MAX_PHRASE_CHARS
+    assert bounded_phrase('x' * 400) == 'x' * MAX_PHRASE_CHARS
+    assert bounded_phrase('Short invented headline') == 'Short invented headline'

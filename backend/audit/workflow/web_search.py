@@ -35,6 +35,7 @@ from audit.search.fetch import (
     prose_of,
     same_publisher,
 )
+from audit.search._common import bounded_phrase
 from audit.search.rewrite import RewriteSignal
 from audit.search.pacing import consume_search_query, remaining_search_queries
 from audit.search.textmatch import SIBLING_MAX, distinctive_phrase
@@ -340,7 +341,7 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
         web_passes.append(results)
 
     def quoted(phrase):
-        clean = phrase.replace('"', '').strip()
+        clean = bounded_phrase(phrase.replace('"', ''))
         return f'"{clean}"' if clean else ''
 
     host = host_of(removed.url)

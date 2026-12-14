@@ -33,3 +33,20 @@ def results_from_hits(
         if len(results) >= max_results:
             break
     return results
+
+
+# Search APIs reject long queries (Brave documents a limit in characters and words). An
+# exact phrase is cut at whole words to stay well inside every provider's limit; a prefix
+# of a headline or sentence still matches the same pages.
+MAX_PHRASE_WORDS = 32
+MAX_PHRASE_CHARS = 300
+
+
+def bounded_phrase(text: str) -> str:
+    """At most MAX_PHRASE_WORDS whole words and MAX_PHRASE_CHARS characters."""
+    words = text.split()[:MAX_PHRASE_WORDS]
+    while words and len(' '.join(words)) > MAX_PHRASE_CHARS:
+        words.pop()
+    if not words and text.strip():
+        return text.strip()[:MAX_PHRASE_CHARS]  # one overlong token
+    return ' '.join(words)

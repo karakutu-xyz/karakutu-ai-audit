@@ -128,7 +128,9 @@ cited outlet without a URL. The web-evidence step plans these exact-phrase passe
 2. `"<headline>"` across the web.
 3. `"<distinctive key sentence>"` from the existing prose helper.
 
-Embedded double quotes are stripped before quoting. Empty and duplicate query
+Embedded double quotes are stripped before quoting, and each phrase (and the
+cited-outlet lookup's title) is cut at whole words to at most 32 words and 300
+characters, inside every provider's query limit. Empty and duplicate query
 strings are skipped before fitting the plan to the remaining budget. If the plan
 is too long, passes are dropped from the front: the address pass goes first,
 since archive similarity already covers same-publisher relocations. With one
@@ -154,8 +156,10 @@ numeric 429 `Retry-After` can extend it up to 24 hours. A Mojeek status other th
 with a valid results list is accepted. There are no retries. Any API query failure,
 including transport, server, malformed-response or quota-store errors, prevents
 every later outbound query in that audit, without affecting concurrent runs'
-failure memory. Transport failures remain `unreachable`; other failures are
-`rejected`, or `capped` at the monthly limit. Only refusals count toward the
+failure memory. A 4xx other than 401/403/429 rejects that one query only: it is
+not remembered and leaves the provider state unchanged. Transport failures remain
+`unreachable`; other failures are `rejected`, or `capped` at the monthly limit.
+Replaying an audit's remembered failure never overwrites newer provider state. Only refusals count toward the
 breaker; a successful answer resets it. Status reads only
 remembered API state and never spends a paid query. SearXNG retains its health probe.
 

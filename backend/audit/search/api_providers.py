@@ -68,7 +68,10 @@ class APISearchProvider(BaseSearchProvider):
 
         def fail(reason, state, *, remember=False):
             event['error_type'] = reason
-            self.state = state
+            # A replayed run memory (state None) or a query-specific rejection must not
+            # overwrite newer provider health set by another audit's request.
+            if state is not None:
+                self.state = state
             if remember and memory is not None:
                 memory[self.provider] = (reason, state)
             return [], True
@@ -76,8 +79,8 @@ class APISearchProvider(BaseSearchProvider):
         try:
             async with self._pacing.lock:
                 if memory is not None and self.provider in memory:
-                    reason, state = memory[self.provider]
-                    return fail(reason, state)
+                    reason, _state = memory[self.provider]
+                    return fail(reason, None)
                 if self._pacing.clock() < self._pacing.open_until:
                     return fail('CircuitOpen', 'rejected', remember=True)
                 if max_results <= 0:
@@ -115,6 +118,11 @@ class APISearchProvider(BaseSearchProvider):
                 # only successful answers clear all breaker state.
                 self._pacing.refusals = 0
             # Exception messages/HTTP request URLs can contain Mojeek's API key.
+            if (isinstance(exc, httpx.HTTPStatusError)
+                    and 400 <= exc.response.status_code < 500):
+                # The provider rejected this query (too long, invalid syntax), not the
+                # service: later queries in the audit still run and health is unchanged.
+                return fail(type(exc).__name__, None)
             return fail(type(exc).__name__,
                         'unreachable' if isinstance(exc, httpx.TransportError) else 'rejected',
                         remember=True)
