@@ -180,15 +180,18 @@ def decide(
         decision = "closed" if closed else "kept"
         confidence = p_out if closed else p_in
         subject = answer.subject.rstrip(". ")
+        # The cutoff at its exact value, P(out) rounded toward the side it is on, so the
+        # stored sentence never contradicts the comparison.
+        shown_cutoff = f"{cutoff:.10g}"
         if closed:
-            reason = f"Closed: P(out) {p_out:.2f} is at or above the {cutoff:.0%} cutoff"
+            reason = (f"Closed: P(out) {math.ceil(p_out * 1000) / 1000:.3f} is at or above "
+                      f"the {shown_cutoff} cutoff")
         elif p_out >= cutoff:
             reason = (f"Not closed: an in-scope probability is still above zero, and the "
-                      f"{cutoff:.0%} cutoff closes only at exactly zero")
+                      f"{shown_cutoff} cutoff closes only at exactly zero")
         else:
-            # Round down so a kept article never reads as reaching the cutoff.
-            reason = (f"Not closed: P(out) {math.floor(p_out * 100) / 100:.2f} is below "
-                      f"the {cutoff:.0%} cutoff")
+            reason = (f"Not closed: P(out) {math.floor(p_out * 1000) / 1000:.3f} is below "
+                      f"the {shown_cutoff} cutoff")
         explanation = (f"{reason}; subject: {subject}; exposure: {answer.exposure}"
                        ).rstrip(". ") + "."
     details = {

@@ -417,8 +417,8 @@ def test_low_interest_ignores_candidates_without_live_measured_partial_fit(chang
     response = low_interest_response(sim)
     assert response.verdict is Verdict.LIKELY_LOW_PUBLIC_INTEREST
     assert response.findings == (
-        "The relevance screen met the closing cutoff: Closed: P(out) 0.99 is at or above "
-        "the 90% cutoff; subject: Fictional council spending; exposure: none. "
+        "The relevance screen met the closing cutoff: Closed: P(out) 0.990 is at or above "
+        "the 0.9 cutoff; subject: Fictional council spending; exposure: none. "
         "Related removals: not checked (invented archive unavailable)."
     )
 
@@ -445,7 +445,7 @@ def test_low_interest_floor_and_best_partial(old_in_new, verdict):
     assert "https://other.example/copy" not in response.findings
     assert "https://paper.example/unmeasured" not in response.findings
     assert "41%" in response.findings
-    assert "P(out)" in response.findings and "90% cutoff" in response.findings
+    assert "P(out)" in response.findings and "0.9 cutoff" in response.findings
     assert response.findings.endswith(
         "Related removals: not checked (invented archive unavailable)."
     )

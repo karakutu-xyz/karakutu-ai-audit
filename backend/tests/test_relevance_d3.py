@@ -380,8 +380,21 @@ def test_escaped_duplicate_key_leaves_every_field_unavailable():
 def test_explanations_agree_with_the_decision_at_the_edges():
     near = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 0.1000001)))  # P(out) 0.8999999
     kept = relevance.decide(answer(False), near, cutoff=0.90)
-    assert kept.details["decision"] == "kept" and "0.89 is below the 90% cutoff" in kept.reasoning
+    assert kept.details["decision"] == "kept" and "0.899 is below the 0.9 cutoff" in kept.reasoning
     tiny = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1e-17)))
     edge = relevance.decide(answer(False), tiny, cutoff=1.0)
     assert edge.details["decision"] == "kept" and "only at exactly zero" in edge.reasoning
     assert "below" not in edge.reasoning
+
+
+@pytest.mark.parametrize("cutoff, p_out", [(0.904, 0.903), (0.9045, 0.9044), (0.9000001, 0.9),
+                                           (0.95, 0.9499999), (0.904, 0.904), (0.99, 0.991)])
+def test_explanation_matches_the_comparison_at_non_default_cutoffs(cutoff, p_out):
+    import re
+    probs = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1 - p_out)))
+    result = relevance.decide(answer(False), probs, cutoff=cutoff)
+    shown, limit = (float(x) for x in re.search(r"([\d.]+) is .*?([\d.]+) cutoff", result.reasoning).groups())
+    if result.details["decision"] == "closed":
+        assert shown >= limit
+    else:
+        assert shown < limit

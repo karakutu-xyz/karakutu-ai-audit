@@ -1010,7 +1010,7 @@ async def test_stub_needs_near_identical_headline(run_offline_audit, same_headli
         assert "original's text was too short to compare" in response["findings"]
         assert "published 1 day apart" in response["findings"]
         assert "wording differs" not in response["findings"]
-        assert "0%" not in response["findings"].replace("100%", "").replace("90% cutoff", "")
+        assert "0%" not in response["findings"].replace("100%", "")
     else:
         assert response["verdict"] == ("INCONCLUSIVE" if relevant else "LIKELY_LOW_PUBLIC_INTEREST")
     if relevant:
