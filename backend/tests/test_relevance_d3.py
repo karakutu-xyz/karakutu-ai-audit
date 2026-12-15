@@ -250,9 +250,11 @@ async def test_adapter_returns_logprobs_without_retaining_them_in_trace():
     assert events[0]["raw_completion"]["choices"][0]["logprobs"] == "omitted"
 
 
-def _one_field(token_text, alternatives, prefix='{"sensitive_subject":'):
-    """A fabricated stream holding one boolean field split as a real model streams it."""
-    return {"content": [{"token": prefix, "top_logprobs": []},
+def _one_field(token_text, alternatives, key_close='":'):
+    """A fabricated, complete answer whose sensitive_subject value is one real stream token."""
+    head = ('{"subject":"Fictional","domestic_powerful_party":false,"exposure":"none",'
+            '"exposes_powerful_party":false,"is_relevant":false,"sensitive_subject' + key_close)
+    return {"content": [{"token": head, "top_logprobs": []},
                         {"token": token_text, "top_logprobs": alternatives},
                         {"token": "}", "top_logprobs": []}]}
 
@@ -306,7 +308,7 @@ def test_value_token_holding_json_syntax_is_unavailable():
     # Alternatives to '":false' replace the separator too, so they are not the other boolean.
     stream = _one_field('":false', [{"token": '":false', "logprob": -0.01},
                                      {"token": "true", "logprob": -5}],
-                        prefix='{"sensitive_subject')
+                        key_close="")
     assert relevance.field_probabilities(stream)["sensitive_subject"] is None
 
 
@@ -344,3 +346,25 @@ async def test_quoted_booleans_are_a_model_error_not_probabilities_from_a_nested
            '"sensitive_subject": false}}')
     with pytest.raises(Exception):
         relevance.RelevanceAnswer.model_validate_json(raw)
+
+
+def test_extra_or_escaped_keys_leave_every_field_unavailable():
+    base = answer()
+    stream = logprobs_for(base, (0.2, 0.4, 0.6))
+    stream["content"][-1]["token"] = stream["content"][-1]["token"][:-1] + ',"extra":{}}'
+    assert set(relevance.field_probabilities(stream, base).values()) == {None}
+    escaped = logprobs_for(base, (0.2, 0.4, 0.6))
+    for token in escaped["content"]:
+        token["token"] = token["token"].replace("domestic_", "\\u0064omestic_")
+    assert set(relevance.field_probabilities(escaped, base).values()) == {None}
+
+
+def test_cutoff_one_needs_each_route_exactly_zero_even_when_products_underflow():
+    tiny = dict(zip(relevance.PROBABILITY_FIELDS, (1e-200, 1e-200, 0.0)))
+    assert relevance.decide(answer(False), tiny, cutoff=1.0).details["decision"] == "kept"
+
+
+def test_underflowed_non_false_mass_still_counts():
+    alternatives = [{"token": " false", "logprob": 0.0}, {"token": " true", "logprob": -2000.0}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    assert p > 0

@@ -282,11 +282,14 @@ It also writes `subject`, `exposure` and its own `is_relevant`; that last answer
 reference and never decides. The call runs at temperature 0 with `logprobs` and 10
 `top_logprobs`. For each of the three booleans, the reader finds the token where its value
 starts; that token must be a whole `true` or `false` listed among its own alternatives. P(true)
-is one minus the listed mass of alternatives that begin with "false": true variants, other
-tokens and unlisted mass all count as possibly true, so the reading can only keep articles in.
+is one minus the listed mass of alternatives that begin with "false", and never less than the
+listed share of the other alternatives: true variants, other tokens and unlisted mass all count
+as possibly true, so the reading can only keep articles in. The output must be one flat JSON
+object with exactly the answer's keys, spelled literally; otherwise no field has a probability.
 A field has no probability when it appears more than once, its value token also holds JSON
-syntax, its value differs from the validated answer, a log probability is not finite, or the
-listed mass exceeds one. The decision is code:
+syntax, its value differs from the validated answer, a log probability is not finite or above
+zero, or the listed mass exceeds one by more than 1e-6 (rounding). Booleans must be real JSON
+booleans; a quoted "false" is a model error. The decision is code:
 
     P(out) = (1 - P(party) x P(exposes)) x (1 - P(sensitive))
     P(in)  = 1 - P(out)

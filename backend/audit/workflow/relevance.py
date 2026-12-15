@@ -7,6 +7,7 @@ are used transiently; only the computed field probabilities belong in step detai
 """
 
 import hashlib
+import json
 import math
 import re
 
@@ -64,6 +65,7 @@ def _get(obj, key, default=None):
 
 # Listed alternatives may round to slightly more than one in total.
 MASS_TOLERANCE = 1e-6
+_SMALLEST_MASS = math.ulp(0.0)
 
 
 def _value_probability(token) -> float | None:
@@ -86,9 +88,11 @@ def _value_probability(token) -> float | None:
         if not isinstance(lp, (int, float)) or not math.isfinite(lp) or lp > 0:
             return None
         text = _get(alternative, "token", "")
-        mass = math.exp(lp)
+        # A finite log probability is a positive mass even when exp() underflows.
+        raw = math.exp(lp)
+        mass = max(raw, _SMALLEST_MASS)
         total += mass
-        chosen_listed = chosen_listed or (text == chosen and mass > 0)
+        chosen_listed = chosen_listed or (text == chosen and raw > 0)
         if text.lstrip().startswith("false"):
             false_mass += mass
         else:
@@ -116,6 +120,15 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
         spans.append((offset, offset + len(piece), token))
         offset += len(piece)
     text = "".join(_get(token, "token", "") for token in tokens)
+    # Read positions only from a flat object holding exactly the schema's keys, spelled
+    # literally: extra or nested objects and escaped keys leave every field unavailable.
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return probabilities
+    if not isinstance(decoded, dict) or set(decoded) != set(RelevanceAnswer.model_fields) \
+            or any(f'"{key}"' not in text for key in decoded):
+        return probabilities
     matches = {}
     for match in re.finditer(r'"(\w+)"\s*:\s*(true|false)', text):
         if match.group(1) in probabilities:
@@ -154,7 +167,7 @@ def decide(
         p_in = 1 - p_out
         # P(out) can round to 1.0 while an in-scope route is still above zero; a 1.0 cutoff
         # closes only when every route is exactly zero.
-        closed = p_out >= cutoff and (cutoff < 1.0 or (pp * ex == 0 and se == 0))
+        closed = p_out >= cutoff and (cutoff < 1.0 or ((pp == 0 or ex == 0) and se == 0))
         decision = "closed" if closed else "kept"
         confidence = p_out if closed else p_in
         subject = answer.subject.rstrip(". ")
