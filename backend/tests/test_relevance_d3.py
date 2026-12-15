@@ -1,0 +1,415 @@
+"""Measured d3 relevance decisions, using fabricated provider responses only."""
+
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import httpx
+from openai import AsyncOpenAI
+import pytest
+from relevance_helpers import AnswerAgent, answer, logprobs_for
+
+from audit.config import Settings
+from audit.db import Store
+from audit.domain import Article, AuditRequest
+from audit.engine import AuditEngine
+from audit.model import trace
+from audit.provenance import build_workflow
+from audit.workflow import classification, relevance, related_removals, similarity, source, web_search
+from audit.workflow.prompt_registry import DEFAULTS, REGISTRY, validation_codes
+from audit.workflow.relevance_lists import POWERFUL_PARTIES, SENSITIVE_SUBJECTS
+
+ARTICLE = Article(url="https://fictional.example/story", title="Fictional council report",
+                  content="A fabricated council's spending report.")
+PROMPT_SHA256 = "f6285b9277988b0c5c00e9028bf25c774e70eadeafa1f17b9d685867f2293f43"
+DETAIL_KEYS = {"answers", "subject", "exposure", "model_is_relevant", "p_out", "cutoff",
+               "decision", "prompt_sha256", "method"}
+
+
+def test_prompt_bytes_and_single_reviewable_lists():
+    prompt = DEFAULTS["relevance"]
+    assert hashlib.sha256(prompt.encode()).hexdigest() == PROMPT_SHA256
+    assert validation_codes("relevance", prompt) == []
+    assert REGISTRY["relevance"].required_tokens == (
+        "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject", "GUARDRAIL")
+    assert "GUARDRAIL — this is absolute" in prompt
+    assert prompt.count(POWERFUL_PARTIES) == prompt.count(SENSITIVE_SUBJECTS) == 1
+    root = Path(relevance.__file__).parent
+    for path in root.glob("*.py"):
+        if path.name != "relevance_lists.py":
+            assert POWERFUL_PARTIES not in path.read_text()
+            assert SENSITIVE_SUBJECTS not in path.read_text()
+
+
+def test_prompt_hash_matches_seeded_database(tmp_path):
+    store = Store(f"sqlite:///{tmp_path / 'audit.sqlite3'}")
+    try:
+        store.sync_prompt_defaults(DEFAULTS)
+        assert store.active_prompts()["relevance"]["sha256"] == PROMPT_SHA256
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("p_out, decision", [(0.90, "closed"), (0.899999, "kept"),
+                                             (0.900001, "closed")])
+async def test_cutoff_boundary_and_model_answer_is_reference_only(p_out, decision):
+    # pp is zero, so the sensitive-subject probability alone sets P(out).
+    # The emitted booleans follow their probabilities (a temperature-0 model emits the likelier
+    # value); only the model's own is_relevant deliberately contradicts the code decision.
+    data = answer(decision == "closed").model_copy(update={
+        "domestic_powerful_party": False, "exposes_powerful_party": True, "sensitive_subject": False})
+    result = await relevance.run(ARTICLE, AnswerAgent(data, (0, 0.75, 1 - p_out)))
+    assert result.details["decision"] == decision
+    assert result.is_relevant == (decision != "closed")
+    assert result.details["model_is_relevant"] == (decision == "closed")
+    assert result.details["p_out"] == pytest.approx(p_out)
+    assert result.confidence == pytest.approx(p_out if decision == "closed" else 1 - p_out)
+    assert set(result.details) == DETAIL_KEYS
+    assert result.details["method"] == "d3-code-rule-v1"
+    assert result.details["prompt_sha256"] == PROMPT_SHA256
+    assert all(set(row) == {"answer", "p_true"} for row in result.details["answers"].values())
+
+
+def test_probabilities_sum_boolean_alternatives_and_map_split_keys():
+    stream = logprobs_for(answer(), (0.2, 0.4, 0.6))
+    # Leading whitespace belongs to the boolean's token in some real streams.
+    for token in stream["content"]:
+        if token["token"] in {"true", "false"}:
+            token["token"] = " " + token["token"]
+            token["top_logprobs"].append({"token": "trueish", "logprob": -30})
+    assert relevance.field_probabilities(stream) == pytest.approx(dict(zip(
+        relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))))
+    # SDK objects and serialized dictionaries have identical semantics.
+    objects = SimpleNamespace(content=[SimpleNamespace(
+        token=token["token"], logprob=token["logprob"], top_logprobs=[SimpleNamespace(**alt)
+        for alt in token["top_logprobs"]]) for token in stream["content"]])
+    assert relevance.field_probabilities(objects) == relevance.field_probabilities(stream)
+
+
+@pytest.mark.parametrize("kind", ["missing_field", "zero_mass", "underflow_mass", "no_logprobs", "no_content"])
+def test_missing_probability(kind):
+    stream = logprobs_for(answer())
+    if kind == "missing_field":
+        stream = {"content": [{"token": '{"domestic_powerful_party":true,"exposes_powerful_party":false}',
+                                "top_logprobs": [{"token": "true", "logprob": -0.5}]}]}
+    elif kind == "zero_mass":
+        for token in stream["content"]:
+            token["top_logprobs"] = [{"token": "other", "logprob": 0}]
+    elif kind == "underflow_mass":
+        for token in stream["content"]:
+            token["top_logprobs"] = [{"token": value, "logprob": -10000}
+                                     for value in ("true", "false")]
+    else:
+        stream = None if kind == "no_logprobs" else {"content": None}
+    probabilities = relevance.field_probabilities(stream)
+    assert any(value is None for value in probabilities.values())
+    result = relevance.decide(answer(False), probabilities)
+    assert result.is_relevant and result.confidence is None
+    assert result.details["p_out"] is None
+    assert result.details["decision"] == "kept_no_confidence"
+
+
+def test_pp_and_ex_are_multiplied_before_union_with_sensitive_subject():
+    result = relevance.decide(answer(), dict(zip(relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))))
+    assert result.details["p_out"] == pytest.approx((1 - 0.2 * 0.4) * (1 - 0.6))
+
+
+@pytest.mark.parametrize("value", ["0.5", "0.1", "1.00001", "nan", "inf", "-inf", "bad", ""])
+def test_invalid_cutoff_rejected_at_startup(monkeypatch, tmp_path, value):
+    monkeypatch.setattr("audit.config.load_dotenv", lambda **kw: None)
+    monkeypatch.setenv("RUN_MODE", "live")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RELEVANCE_CLOSE_CUTOFF", value)
+    with pytest.raises(ValueError, match="RELEVANCE_CLOSE_CUTOFF"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize("value", [0.50001, 0.90, 1.0])
+def test_valid_cutoff_reaches_engine_config(monkeypatch, tmp_path, value):
+    monkeypatch.setattr("audit.config.load_dotenv", lambda **kw: None)
+    monkeypatch.setenv("RUN_MODE", "live")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("RELEVANCE_CLOSE_CUTOFF", str(value))
+    config = Settings.from_env()
+    assert config.relevance_close_cutoff == config.engine_config()["relevance_close_cutoff"] == value
+
+
+@pytest.mark.parametrize("mode", ["success", "no_logprobs", "model_error", "invalid_json"])
+async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
+    requests = []
+    prompt = DEFAULTS["relevance"] + "\nFictional active revision."
+    data = answer(False)
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if mode == "model_error":
+            raise RuntimeError("Private failure body must never be retained")
+        choice = {"index": 0, "finish_reason": "stop", "message": {
+            "role": "assistant", "content": "{invalid" if mode == "invalid_json" else data.model_dump_json()}}
+        if mode != "no_logprobs":
+            choice["logprobs"] = logprobs_for(data, (0, 0.5, 0.2))
+        return httpx.Response(200, json={"id": "fictional", "object": "chat.completion",
+                                       "created": 0, "model": body["model"], "choices": [choice]})
+
+    client = AsyncOpenAI(base_url="https://model.example/v1", api_key="fictional",
+                         max_retries=0, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    config = Settings(data_dir=tmp_path, model_enabled=True, model_name="fictional",
+                      temperature=1.2, relevance_close_cutoff=0.75, model_provider="openai_compatible",
+                      response_format="json_schema").engine_config()
+    engine = AuditEngine(config, client=client)
+    reached = []
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation="Fictional classification")
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence(reason="No fictional relocation")
+
+    async def related(*args, **kwargs):
+        return related_removals.RelatedRemovalsEvidence(flag=mode == "success", reason="Fictional pattern")
+
+    async def src(*args, **kwargs):
+        reached.append("source")
+        return source.SourceEvidence(reasoning="Fictional source")
+
+    async def web(*args, **kwargs):
+        reached.append("web_search")
+        return web_search.WebSearchEvidence(reasoning="No fictional match")
+
+    for module, fn in ((classification, cls), (similarity, sim), (related_removals, related),
+                       (source, src), (web_search, web)):
+        monkeypatch.setattr(module, "run", fn)
+    engine.agents = SimpleNamespace(
+        classification=None, relevance=relevance.build_agent(engine.model_descriptor("fictional"), prompt),
+        related_removals=None, source=None, web_search=None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=ARTICLE))
+    finally:
+        await engine.close()
+    assert result["response"]["verdict"] == "INCONCLUSIVE"
+    assert reached == ["source", "web_search"]
+    assert all(step["status"] == "completed" for step in result["steps"])
+    step = result["steps"][2]
+    details = step["output"]["details"]
+    assert set(details) == DETAIL_KEYS
+    assert details["prompt_sha256"] == relevance.prompt_sha256(prompt)
+    assert details["cutoff"] == step["input"]["cutoff"] == 0.75
+    assert step["input"]["prompt_sha256"] == details["prompt_sha256"]
+    workflow = build_workflow(engine.public_config)
+    assert workflow["definition"]["settings"]["relevance_close_cutoff"] == 0.75
+    body = requests[0]
+    assert (body["temperature"], body["logprobs"], body["top_logprobs"], body["max_tokens"]) == (
+        0, True, 10, relevance.RELEVANCE_MAX_TOKENS)
+    schema = body["response_format"]["json_schema"]
+    assert schema["name"] == "RelevanceAnswer"
+    assert schema["schema"] == relevance.RelevanceAnswer.model_json_schema()
+    assert list(schema["schema"]["properties"]) == [
+        "subject", "domestic_powerful_party", "exposure", "exposes_powerful_party",
+        "sensitive_subject", "is_relevant"]
+    assert "Private failure body" not in str(result)
+    if mode == "success":
+        assert details["p_out"] == pytest.approx(0.8)
+        assert details["decision"] == "closed"  # Configured .75, rather than default .90.
+        assert result["steps"][3]["output"]["details"]["kept_in_scope"] is True
+        assert step["output"]["outcome"] == "fail"
+    else:
+        assert step["output"]["outcome"] == "inconclusive"
+        assert step["output"]["confidence"] is None
+        assert details["p_out"] is None
+        assert result["steps"][3]["output"]["details"]["kept_in_scope"] is False
+        assert details["decision"] == ("kept_no_confidence" if mode == "no_logprobs" else "kept_model_failed")
+    if mode in {"success", "invalid_json"}:
+        assert step["model_calls"][0]["raw_completion"]["choices"][0]["logprobs"] == "omitted"
+    assert "top_logprobs" not in str(step["model_calls"][0]["raw_completion"])
+
+
+async def test_adapter_returns_logprobs_without_retaining_them_in_trace():
+    # Graph contract above exercises SDK objects; this also checks the adapter return value.
+    data = answer()
+    probs = logprobs_for(data)
+    response = SimpleNamespace(
+        model="fictional", usage=None,
+        choices=[SimpleNamespace(message=SimpleNamespace(content=data.model_dump_json()), logprobs=probs)],
+        model_dump=lambda **kw: {"choices": [{"logprobs": probs}]})
+
+    async def create(**kwargs):
+        return response
+
+    model = SimpleNamespace(name="fictional", max_tokens=1000, temperature=1,
+                            thinking_control="none", client=SimpleNamespace(
+                                chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    events = []
+    token = trace.set(events)
+    try:
+        result = await relevance.build_agent(model).run("Fictional article", model_settings={"logprobs": True})
+    finally:
+        trace.reset(token)
+    assert result.logprobs is probs
+    assert events[0]["raw_completion"]["choices"][0]["logprobs"] == "omitted"
+
+
+def _one_field(token_text, alternatives, key_close='":'):
+    """A fabricated, complete answer whose sensitive_subject value is one real stream token."""
+    head = ('{"subject":"Fictional","domestic_powerful_party":false,"exposure":"none",'
+            '"exposes_powerful_party":false,"is_relevant":false,"sensitive_subject' + key_close)
+    return {"content": [{"token": head, "top_logprobs": []},
+                        {"token": token_text, "logprob": -0.01, "top_logprobs": alternatives},
+                        {"token": "}", "top_logprobs": []}]}
+
+
+def test_everything_not_clearly_false_counts_as_possibly_true():
+    import math
+    alternatives = [{"token": " false", "logprob": math.log(0.9)},
+                    {"token": "false", "logprob": math.log(0.05)},
+                    {"token": " null", "logprob": math.log(0.01)}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    # Only the two false variants are certain: the 0.01 null and the 0.04 unlisted may be true.
+    assert p == pytest.approx(0.05)
+
+
+def test_syntax_bearing_true_alternative_is_not_ignored():
+    import math
+    alternatives = [{"token": " false", "logprob": math.log(0.9)},
+                    {"token": "true,", "logprob": math.log(0.1)}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    assert p == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("alternatives", [
+    [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": -0.5}],  # mass above one
+    [{"token": "false", "logprob": -0.01}],                                        # chosen not listed
+    [{"token": " false", "logprob": -10000.0}],                                   # chosen has no mass
+])
+def test_inconsistent_distribution_is_unavailable(alternatives):
+    assert relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"] is None
+
+
+def test_cutoff_one_closes_only_on_exactly_zero_in_scope_probability():
+    tiny = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1e-17)))  # rounds P(out) to 1.0
+    assert relevance.decide(answer(False), tiny, cutoff=1.0).details["decision"] == "kept"
+    zero = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 0.0)))
+    assert relevance.decide(answer(False), zero, cutoff=1.0).details["decision"] == "closed"
+
+
+def test_no_false_alternative_means_certain_true():
+    p = relevance.field_probabilities(_one_field(" true", [{"token": " true", "logprob": -0.01}]))
+    assert p["sensitive_subject"] == 1.0
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), 0.5])
+def test_non_finite_or_positive_logprob_makes_the_field_unavailable(bad):
+    alternatives = [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": bad}]
+    assert relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"] is None
+
+
+def test_value_token_holding_json_syntax_is_unavailable():
+    # Alternatives to '":false' replace the separator too, so they are not the other boolean.
+    stream = _one_field('":false', [{"token": '":false', "logprob": -0.01},
+                                     {"token": "true", "logprob": -5}],
+                        key_close="")
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+def test_repeated_field_in_a_nested_object_is_unavailable():
+    alternatives = [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": -5}]
+    stream = {"content": [
+        {"token": '{"sensitive_subject":', "top_logprobs": []},
+        {"token": " true", "top_logprobs": [{"token": " true", "logprob": -0.01}]},
+        {"token": ',"extra":{"sensitive_subject":', "top_logprobs": []},
+        {"token": " false", "top_logprobs": alternatives},
+        {"token": "}}", "top_logprobs": []}]}
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+def test_emitted_value_must_match_the_validated_answer():
+    stream = logprobs_for(answer(), (0.2, 0.4, 0.6))
+    validated = answer()
+    flipped = validated.model_copy(update={"sensitive_subject": not validated.sensitive_subject})
+    assert relevance.field_probabilities(stream, validated)["sensitive_subject"] == pytest.approx(0.6)
+    assert relevance.field_probabilities(stream, flipped)["sensitive_subject"] is None
+
+
+def test_listed_non_false_mass_is_a_floor_even_when_the_list_rounds_above_one():
+    alternatives = [{"token": " false", "logprob": 0.0}, {"token": " true", "logprob": -15}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    assert p > 0
+    zero = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, p)))
+    assert relevance.decide(answer(False), zero, cutoff=1.0).details["decision"] == "kept"
+
+
+async def test_quoted_booleans_are_a_model_error_not_probabilities_from_a_nested_object():
+    raw = ('{"subject":"Fictional","domestic_powerful_party":"false","exposure":"none",'
+           '"exposes_powerful_party":"false","sensitive_subject":"false","is_relevant":"false",'
+           '"extra":{"domestic_powerful_party": false,"exposes_powerful_party": false,'
+           '"sensitive_subject": false}}')
+    with pytest.raises(Exception):
+        relevance.RelevanceAnswer.model_validate_json(raw)
+
+
+def test_extra_or_escaped_keys_leave_every_field_unavailable():
+    base = answer()
+    stream = logprobs_for(base, (0.2, 0.4, 0.6))
+    stream["content"][-1]["token"] = stream["content"][-1]["token"][:-1] + ',"extra":{}}'
+    assert set(relevance.field_probabilities(stream, base).values()) == {None}
+    escaped = logprobs_for(base, (0.2, 0.4, 0.6))
+    for token in escaped["content"]:
+        token["token"] = token["token"].replace("domestic_", "\\u0064omestic_")
+    assert set(relevance.field_probabilities(escaped, base).values()) == {None}
+
+
+def test_cutoff_one_needs_each_route_exactly_zero_even_when_products_underflow():
+    tiny = dict(zip(relevance.PROBABILITY_FIELDS, (1e-200, 1e-200, 0.0)))
+    assert relevance.decide(answer(False), tiny, cutoff=1.0).details["decision"] == "kept"
+
+
+def test_underflowed_non_false_mass_still_counts():
+    alternatives = [{"token": " false", "logprob": 0.0}, {"token": " true", "logprob": -2000.0}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    assert p > 0
+
+
+def test_escaped_duplicate_key_leaves_every_field_unavailable():
+    alternatives = [{"token": " false", "logprob": -0.001}, {"token": " true", "logprob": -7}]
+    stream = _one_field(" false", alternatives)
+    stream["content"][-1]["token"] = ',"sensitive_\\u0073ubject": false}'
+    assert set(relevance.field_probabilities(stream).values()) == {None}
+
+
+def test_explanations_agree_with_the_decision_at_the_edges():
+    near = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 0.1000001)))  # P(out) 0.8999999
+    kept = relevance.decide(answer(False), near, cutoff=0.90)
+    assert kept.details["decision"] == "kept" and "0.899 is below the 0.9 cutoff" in kept.reasoning
+    tiny = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1e-17)))
+    edge = relevance.decide(answer(False), tiny, cutoff=1.0)
+    assert edge.details["decision"] == "kept" and "only at exactly zero" in edge.reasoning
+    assert "below" not in edge.reasoning
+
+
+@pytest.mark.parametrize("cutoff, p_out", [(0.904, 0.903), (0.9045, 0.9044), (0.9000001, 0.9),
+                                           (0.95, 0.9499999), (0.904, 0.904), (0.99, 0.991),
+                                           (0.90000000004, 0.9)])
+def test_explanation_matches_the_comparison_at_non_default_cutoffs(cutoff, p_out):
+    import re
+    probs = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1 - p_out)))
+    result = relevance.decide(answer(False), probs, cutoff=cutoff)
+    shown, limit = (float(x) for x in re.search(r"([\d.]+) is .*?([\d.]+) cutoff", result.reasoning).groups())
+    if result.details["decision"] == "closed":
+        assert shown >= limit
+    else:
+        assert shown < limit
+
+
+@pytest.mark.parametrize("own", [float("nan"), float("inf"), float("-inf"), 0.3, "bad", None])
+def test_invalid_chosen_token_logprob_makes_the_field_unavailable(own):
+    alternatives = [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": -6}]
+    stream = _one_field(" false", alternatives)
+    stream["content"][1]["logprob"] = own
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+def test_missing_chosen_token_logprob_makes_the_field_unavailable():
+    stream = _one_field(" false", [{"token": " false", "logprob": 0.0}])
+    del stream["content"][1]["logprob"]
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None

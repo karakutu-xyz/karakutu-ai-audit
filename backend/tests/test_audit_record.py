@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from jsonschema import Draft202012Validator
 import pytest
 from pydantic import ValidationError
+from relevance_helpers import answer, logprobs_for
 
 from audit.db import Store
 from audit.domain import Article, AuditRequest, StageName
@@ -89,14 +90,16 @@ class FakeClient:
         self.chat = SimpleNamespace(completions=self)
 
     async def create(self, **request):
-        assert request["response_format"]["json_schema"]["name"] == "RelevanceResult"
-        data = {"is_relevant": False, "confidence": .9, "reasoning": "Fictional craft inventory."}
-        raw = json.dumps(data)
-        envelope = {"model": "fabricated-served-model", "choices": [{"message": {"content": raw}}]}
+        assert request["response_format"]["json_schema"]["name"] == "RelevanceAnswer"
+        data = answer(False)
+        raw = data.model_dump_json()
+        probabilities = logprobs_for(data, (0.01, 0.01, 0.01))
+        envelope = {"model": "fabricated-served-model", "choices": [
+            {"message": {"content": raw}, "logprobs": probabilities}]}
         return SimpleNamespace(
             model=envelope["model"], usage=SimpleNamespace(model_dump=lambda **kw: {
                 "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}),
-            choices=[SimpleNamespace(message=SimpleNamespace(content=raw))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content=raw), logprobs=probabilities)],
             model_dump=lambda **kw: envelope)
 
     async def close(self):

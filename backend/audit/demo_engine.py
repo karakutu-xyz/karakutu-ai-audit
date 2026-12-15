@@ -12,6 +12,7 @@ from audit.domain import (
 from audit.engine import NAMES, dump
 from audit.step_inputs import article_ref
 from audit.workflow.pipeline import _skipped
+from audit.workflow import relevance
 
 
 MODEL_NAME = "demo-model (offline)"
@@ -37,6 +38,7 @@ class DemoEngine:
             "model_timeout": 120,
             "max_tokens": 1024,
             "temperature": 0,
+            "relevance_close_cutoff": 0.90,
             "thinking_control": "none",
             "search_provider": "disabled",
             "searxng_url": "",
@@ -81,6 +83,10 @@ class DemoEngine:
                 _skipped(StageName(name), f"{DEMO_NOTE} Simulated similarity relocation.")
                 if stopped else self._result(name, verdict, classification)
             )
+            if name == "relevance" and not stopped:
+                prompt = (prompts or {}).get("relevance", relevance.PLACEHOLDER_RELEVANCE_PROMPT)
+                result.details["prompt_sha256"] = relevance.prompt_sha256(prompt)
+                inp.update(cutoff=0.90, prompt_sha256=result.details["prompt_sha256"])
             output = result.model_dump(mode="json")
             calls_model = not result.skipped and name in {"classification", "relevance", "source", "web_search"}
             model_name = step_models.get(name) or MODEL_NAME
@@ -90,7 +96,8 @@ class DemoEngine:
                 "model": model_name if calls_model else None,
                 "input": inp,
                 "output": output,
-                "model_calls": [self._model_call(output, model_name)] if calls_model else [],
+                "model_calls": [self._model_call(
+                    output, model_name, prompt if name == "relevance" else None)] if calls_model else [],
                 "evidence": self._evidence(name, verdict) if not result.skipped else [],
                 "duration_ms": round((time.monotonic() - started) * 1000),
             }
@@ -147,9 +154,15 @@ class DemoEngine:
                             "new_in_old": 1.0 if moved else None})
             outcome = StageOutcome.PASS if moved else StageOutcome.INCONCLUSIVE
         elif name == "relevance":
-            explanation = "Simulated public-interest screen keeps this demo in scope."
-            details["is_relevant"] = True
-            outcome = StageOutcome.PASS
+            answer = relevance.RelevanceAnswer(
+                subject="Fictional public spending.", domestic_powerful_party=True,
+                exposure="Fictional criticism.", exposes_powerful_party=True,
+                sensitive_subject=False, is_relevant=True)
+            decided = relevance.decide(answer, dict(zip(
+                relevance.PROBABILITY_FIELDS, (0.99, 0.99, 0.01))))
+            return StageResult(stage=StageName.RELEVANCE, outcome=StageOutcome.PASS,
+                               confidence=decided.confidence, explanation=decided.reasoning,
+                               details={"demo": True, **decided.details})
         elif name == "related_removals":
             explanation = "No simulated related-removal pattern."
             details.update({"members": [], "flag": False})
@@ -175,7 +188,31 @@ class DemoEngine:
         )
 
     @staticmethod
-    def _model_call(output: dict, model_name: str = MODEL_NAME) -> dict:
+    def _model_call(output: dict, model_name: str = MODEL_NAME, prompt: str | None = None) -> dict:
+        if output["stage"] == "relevance":
+            details = output["details"]
+            parsed = relevance.RelevanceAnswer(
+                subject=details["subject"], exposure=details["exposure"],
+                is_relevant=details["model_is_relevant"],
+                **{field: row["answer"] for field, row in details["answers"].items()},
+            ).model_dump(mode="json")
+            return {
+                "type": "model", "demo": True, "note": DEMO_NOTE,
+                "request": {
+                    "model": model_name,
+                    "messages": [{"role": "system", "content": prompt or relevance.PLACEHOLDER_RELEVANCE_PROMPT},
+                                 {"role": "user", "content": "Simulated relevance input; never sent."}],
+                    "response_format": {"type": "json_schema", "json_schema": {
+                        "name": "RelevanceAnswer", "schema": relevance.RelevanceAnswer.model_json_schema()}},
+                    "temperature": 0, "max_tokens": relevance.RELEVANCE_MAX_TOKENS,
+                    "logprobs": True, "top_logprobs": 10,
+                },
+                "raw_completion": {"model": model_name, "choices": [{
+                    "message": {"role": "assistant", "content": json.dumps(parsed)},
+                    "logprobs": "omitted"}]},
+                "parsed_output": parsed, "response_model": model_name,
+                "usage": None, "error_type": None,
+            }
         return {
             "type": "model", "demo": True, "note": DEMO_NOTE,
             "request": {

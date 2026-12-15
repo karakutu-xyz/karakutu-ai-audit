@@ -104,23 +104,31 @@ async def test_other_transport_errors_never_fallback(status, error):
 
 
 @pytest.mark.parametrize("response_format", ["json_object", "auto"])
-async def test_invalid_json_object_relevance_is_a_failed_audit(response_format):
+async def test_invalid_json_object_relevance_keeps_audit_going(response_format, monkeypatch):
     def handler(request):
         body = json.loads(request.content)
         if body["response_format"]["type"] == "json_schema":
             return httpx.Response(400, json={"error": {"message": "unsupported"}})
         return completion(body, {"is_relevant": "invalid"})
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(reasoning="Fictional source unavailable")
+    async def web(*args, **kwargs):
+        return web_search.WebSearchEvidence(reasoning="No fictional match")
+    monkeypatch.setattr(source, "run", src)
+    monkeypatch.setattr(web_search, "run", web)
     engine = AuditEngine(Settings(model_enabled=True, model_name="fabricated", model_provider="openai_compatible",
         response_format=response_format).engine_config(), client=client_for(handler))
     await engine.start()
     try:
         result = await engine.run(AuditRequest(removed_article=Article(url="https://fabricated.invalid/story", title="Invented", content="Fictional text")))
-        assert result["response"]["verdict"] == "AUDIT_FAILED"
+        assert result["response"]["verdict"] == "INCONCLUSIVE"
         steps = result["steps"]
-        assert steps[2]["status"] == "failed" and steps[2]["model"] == "fabricated"
+        assert steps[2]["status"] == "completed" and steps[2]["model"] == "fabricated"
+        assert steps[2]["output"]["outcome"] == "inconclusive"
+        assert steps[2]["output"]["details"]["decision"] == "kept_model_failed"
         assert steps[2]["model_calls"][-1]["error_type"] == "ValidationError"
         assert steps[1]["model"] is None
-        assert all(step["model"] is None for step in steps[3:])
+        assert all(step["status"] == "completed" for step in steps[3:])
     finally:
         await engine.close()
 
@@ -131,7 +139,8 @@ async def test_step_model_mapping_is_used_for_requests_and_records(monkeypatch, 
     def handler(request):
         body = json.loads(request.content)
         bodies.append(body)
-        return completion(body, {"is_relevant": True, "confidence": .8, "reasoning": "Invented scope"}
+        return completion(body, {"subject": "Fictional spending", "domestic_powerful_party": True, "exposure": "none",
+                                 "exposes_powerful_party": False, "sensitive_subject": False, "is_relevant": False}
             if body["model"].endswith("relevance") else {"answer": True})
 
     async def exercise(agent):

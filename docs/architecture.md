@@ -36,7 +36,7 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
 | [`backend/audit/engine.py`](../backend/audit/engine.py) | The LangGraph graph (`AuditEngine`), the step wrapper that records every step, search factory wiring, model discovery. |
 | [`backend/audit/workflow/`](../backend/audit/workflow) | One module per step, the prompts ([`prompts.py`](../backend/audit/workflow/prompts.py)), the prompt registry ([`prompt_registry.py`](../backend/audit/workflow/prompt_registry.py)) and the verdict rules ([`pipeline.py`](../backend/audit/workflow/pipeline.py)). |
 | [`backend/audit/search/`](../backend/audit/search) | Own-index API adapters, pacing/breaker/quota and optional SearXNG transport, guarded page fetching ([`fetch.py`](../backend/audit/search/fetch.py)), URL rules ([`urls.py`](../backend/audit/search/urls.py)) and measured text matching ([`textmatch.py`](../backend/audit/search/textmatch.py)). |
-| [`backend/audit/model.py`](../backend/audit/model.py) | A small OpenAI-compatible JSON adapter. It records every request and raw response for review. |
+| [`backend/audit/model.py`](../backend/audit/model.py) | A small OpenAI-compatible JSON adapter. It records requests and responses for review, omitting token logprobs after relevance computes field probabilities. |
 | [`backend/audit/clients/`](../backend/audit/clients) | The read-only archive client, its optional wallet sign-in, and the topic catalog used by classification. |
 | [`backend/audit/db.py`](../backend/audit/db.py) | SQLAlchemy tables, numbered migrations and the `Store` used by the API. |
 | [`backend/audit/provenance.py`](../backend/audit/provenance.py) | The workflow snapshot and its fingerprint. |
@@ -94,13 +94,14 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | 1 | Classification | [`classification.py`](../backend/audit/workflow/classification.py) | model, topic catalog | Only when the model is disabled (`AUDIT_FAILED`); other failures are recorded and the audit goes on |
 | 2 | Similarity | [`similarity.py`](../backend/audit/workflow/similarity.py) | archive, page fetch, text matching | Yes: a measured move to the same publisher gives `MOVED`; partial fits and dated headline-and-word rewrites are retained for later decisions |
-| 3 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model | Only on model failure (`AUDIT_FAILED`) |
+| 3 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
 | 4 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
 | 5 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
 | 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED` |
 
-A "not relevant" answer at step 3 does not stop the audit by itself. Step 4 runs first: a
-pattern of related removals keeps the article in scope. What each step reads and writes, and
+Step 3 closes scope only when measured d3 P(out) reaches the configured cutoff;
+the model's own relevance answer is reference only. Closing scope does not stop the audit
+by itself. Step 4 runs first: a pattern of related removals keeps the article in scope. What each step reads and writes, and
 the thresholds, are in [the workflow guide](workflow.md).
 
 ### The deterministic decision

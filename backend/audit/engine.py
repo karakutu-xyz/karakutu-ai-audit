@@ -112,6 +112,7 @@ class AuditEngine:
         provider = config.get('search_provider', 'disabled')
         self.search = create_search(config, store=search_store)
         self.public_config = {'record_full_evidence': config.get('record_full_evidence', False),
+                              'relevance_close_cutoff':config.get('relevance_close_cutoff', 0.90),
                               'model_enabled':not self.synthetic, 'model_base_url':safe_endpoint(config.get('model_base_url', '')),
                               'model_provider':config.get('model_provider', 'lmstudio'),
                               'response_format':config.get('response_format', 'json_schema'),
@@ -274,11 +275,17 @@ class AuditEngine:
                 })
             return result, updates
         if name == 'relevance':
+            cutoff = self.public_config['relevance_close_cutoff']
+            agent = s['agents'].relevance
             try:
-                out = await relevance.run(article, s['agents'].relevance)
+                out = await relevance.run(article, agent, cutoff=cutoff)
             except Exception:
-                return pipeline._stage_failed(stage), {'stopped':'relevance did not complete', 'failure':'The relevance model failed.'}
-            return StageResult(stage=stage, outcome=StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL, confidence=out.confidence, explanation=out.reasoning), {'relevance':out}
+                out = relevance.decide(None, {}, cutoff=cutoff, system_prompt=getattr(
+                    agent, 'system_prompt', relevance.PLACEHOLDER_RELEVANCE_PROMPT))
+            outcome = (StageOutcome.INCONCLUSIVE if out.confidence is None else
+                       StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL)
+            return StageResult(stage=stage, outcome=outcome, confidence=out.confidence,
+                               explanation=out.reasoning, details=out.details), {'relevance':out}
         if name == 'related_removals':
             try:
                 out = await related_removals.run(article, s['agents'].related_removals, client=self.archive, gist=s['classification'].gist if s.get('classification') else '')

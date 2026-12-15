@@ -37,7 +37,10 @@ def relevance(state, engine):
     article = state['request'].removed_article
     prose = prose_of(article.content or '') or article.content or ''
     return {'article': article_ref(article),
-            'prose_head_chars': len(prose[:relevance_step.MAX_RELEVANCE_CHARS])}
+            'prose_head_chars': len(prose[:relevance_step.MAX_RELEVANCE_CHARS]),
+            'cutoff': engine.public_config['relevance_close_cutoff'],
+            'prompt_sha256': relevance_step.prompt_sha256(getattr(
+                state['agents'].relevance, 'system_prompt', relevance_step.PLACEHOLDER_RELEVANCE_PROMPT))}
 
 
 def related_removals(state, engine):

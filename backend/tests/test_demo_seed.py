@@ -50,7 +50,7 @@ def test_counts_and_domain_contracts(seeded):
     _, store, summary = seeded
     rows = _details(store)
     assert summary["tables"] == TABLE_COUNTS
-    assert summary["statuses"] == {"cancelled": 1, "failed": 4, "queued": 1, "running": 1, "succeeded": 21}
+    assert summary["statuses"] == {"cancelled": 1, "failed": 3, "queued": 1, "running": 1, "succeeded": 22}
     assert summary["statuses"] == dict(Counter(r["status"] for r in rows.values()))
     assert summary["verdicts"] == dict(Counter(r["verdict"] or "pending" for r in rows.values()))
     assert {r["verdict"] for r in rows.values() if r["verdict"]} == {v.value for v in Verdict}
@@ -112,7 +112,9 @@ def test_scenario_evidence_and_failure_shapes(seeded):
     assert store.run("run_demo_live_webhook")["output"]["flags"] == [AuditFlag.SOURCE_DEAD.value]
     assert [(store.run(i)["category"], store.run(i)["origin"]) for i in ("run_demo_live_api", "run_demo_live_webhook")] == [("live", "api"), ("live", "webhook")]
     failure = store.run("run_demo_relevance_failure")
-    assert [s["status"] for s in failure["steps"]] == ["skipped", "completed", "failed", "skipped", "skipped", "skipped"]
+    assert [s["status"] for s in failure["steps"]] == ["skipped", "completed", "completed", "completed", "completed", "completed"]
+    assert failure["verdict"] != "AUDIT_FAILED"
+    assert failure["steps"][2]["output"]["details"]["decision"] == "kept_model_failed"
     call = failure["steps"][2]["model_calls"][0]
     assert call["error_type"] == "ValidationError" and call["parsed_output"] is None
     assert call["raw_completion"]["choices"][0]["message"]["content"] == "{invalid demo JSON"

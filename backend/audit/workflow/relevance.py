@@ -1,48 +1,232 @@
-"""Stage 1 — public-interest screening of the removed article."""
+"""Stage 3 — measured d3 screening; uncertainty keeps the article in the audit.
 
-from pydantic import BaseModel
-from audit.model import Agent
-from audit.model import Model
+Step details record answers (each answer and normalized p_true), subject, exposure,
+model_is_relevant (reference only), p_out, cutoff, decision, prompt_sha256 and method.
+Missing answers after model failure are null, never invented booleans. Token logprobs
+are used transiently; only the computed field probabilities belong in step details.
+"""
+
+import hashlib
+import json
+import math
+import re
+
+from pydantic import BaseModel, Field, StrictBool
 
 from audit.domain import Article
+from audit.model import Agent, Model
 from audit.search.fetch import prose_of
 from audit.workflow import prompts
 
-# The `PLACEHOLDER_` prefix is a misnomer kept from the earlier auditor; the name is the
-# default for `build_agent` below. The default text lives in `prompts.py`; runs use the active
-# version stored in the database (see `prompt_registry.py`).
 PLACEHOLDER_RELEVANCE_PROMPT = prompts.RELEVANCE_PROMPT
-
-# Cap the article text fed to the screen. `Article.content` is caller-supplied and unbounded;
-# a full article made the relevance call take 236s (vs the usual ~20s) and, with arbitrary
-# input, is a denial-of-service surface. Stage 1 only judges public-interest SCOPE — the
-# title plus a generous lede is plenty; it never needs the whole body. The cap applies to the
-# article PROSE: archive articles arrive as raw HTML, and the first 2,000 characters of that can
-# be all markup (scripts, menus, subscription boxes) before the first paragraph.
+# Bound the prose head, rather than raw HTML that can start with navigation or scripts.
 MAX_RELEVANCE_CHARS = 2000
-# Output cap per call (merged over the provider default). A screening answer is ~70 tokens;
-# a local model that loops must fail in seconds, not at the provider's 4,096-token cap.
+# Keep looping or malformed answers within the existing per-call output budget.
 RELEVANCE_MAX_TOKENS = 400
+PROBABILITY_FIELDS = (
+    "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject",
+)
+METHOD = "d3-code-rule-v1"
+
+
+class RelevanceAnswer(BaseModel):
+    # Strict booleans: a quoted "false" is a model error (article kept), never coerced, so a
+    # probability can only come from a real boolean value token.
+    subject: str
+    domestic_powerful_party: StrictBool
+    exposure: str
+    exposes_powerful_party: StrictBool
+    sensitive_subject: StrictBool
+    is_relevant: StrictBool
 
 
 class RelevanceResult(BaseModel):
+    """Code's decided scope, separate from the model's reference-only answer."""
+
     is_relevant: bool
-    confidence: float
+    confidence: float | None = None
     reasoning: str
+    details: dict = Field(default_factory=dict)
 
 
-def build_agent(model: Model, system_prompt: str = PLACEHOLDER_RELEVANCE_PROMPT) -> Agent[None, RelevanceResult]:
-    """Build the stage-1 relevance agent bound to the screening prompt."""
-    return Agent(model, result_type=RelevanceResult, system_prompt=system_prompt)
+def prompt_sha256(system_prompt: str) -> str:
+    return hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
 
 
-async def run(article: Article, agent: Agent[None, RelevanceResult]) -> RelevanceResult:
-    """Screen the removed article for public interest and return the model's judgement."""
+def build_agent(
+    model: Model, system_prompt: str = PLACEHOLDER_RELEVANCE_PROMPT,
+) -> Agent[None, RelevanceAnswer]:
+    return Agent(model, result_type=RelevanceAnswer, system_prompt=system_prompt)
+
+
+def _get(obj, key, default=None):
+    return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
+
+# Listed alternatives may round to slightly more than one in total.
+MASS_TOLERANCE = 1e-6
+_SMALLEST_MASS = math.ulp(0.0)
+
+
+def _value_probability(token) -> float | None:
+    """P(true) at one boolean value token, or None when it cannot be read safely.
+
+    Conservative by construction: P(true) = 1 - (listed mass of alternatives that begin with
+    "false"). Everything else (true variants, prefixes, syntax-bearing tokens, unlisted mass)
+    counts as possibly true. P(in) rises with each P(true), so this can only keep more
+    articles in the audit. The chosen token must be a whole boolean (whitespace aside) and
+    appear among its own alternatives with positive mass; any non-finite or positive log
+    probability (its own or an alternative's), or listed mass above one, makes the field
+    unavailable.
+    """
+    chosen = _get(token, "token", "") if token is not None else ""
+    if chosen.strip() not in ("true", "false"):
+        return None
+    own = _get(token, "logprob")
+    if not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0:
+        return None
+    false_mass = other_mass = total = 0.0
+    chosen_listed = False
+    for alternative in _get(token, "top_logprobs", []) or []:
+        lp = _get(alternative, "logprob")
+        if not isinstance(lp, (int, float)) or not math.isfinite(lp) or lp > 0:
+            return None
+        text = _get(alternative, "token", "")
+        # A finite log probability is a positive mass even when exp() underflows.
+        raw = math.exp(lp)
+        mass = max(raw, _SMALLEST_MASS)
+        total += mass
+        chosen_listed = chosen_listed or (text == chosen and raw > 0)
+        if text.lstrip().startswith("false"):
+            false_mass += mass
+        else:
+            other_mass += mass
+    if not chosen_listed or total > 1 + MASS_TOLERANCE:
+        return None
+    # Within the rounding tolerance the listed mass can exceed one; P(true) never falls below
+    # the listed share of the alternatives that are not clearly false.
+    return min(1.0, max(1.0 - false_mass, other_mass / total))
+
+
+def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:
+    """Map each boolean's value start to its token, then normalize true/false mass.
+
+    A field that appears more than once (for example inside an extra nested object), whose
+    value starts inside a token that also holds JSON syntax, or whose emitted value differs
+    from the validated answer gets no probability, so the article stays in the audit.
+    """
+    probabilities = dict.fromkeys(PROBABILITY_FIELDS)
+    tokens = _get(logprobs, "content") or []
+    spans = []
+    offset = 0
+    for token in tokens:
+        piece = _get(token, "token", "")
+        spans.append((offset, offset + len(piece), token))
+        offset += len(piece)
+    text = "".join(_get(token, "token", "") for token in tokens)
+    # Read positions only from one flat object holding exactly the schema's keys, each once
+    # and spelled literally: extra, nested or duplicate (also escaped) keys leave every field
+    # unavailable.
+    pairs = []
+
+    def keep_pairs(items):
+        pairs.append([key for key, _ in items])
+        return dict(items)
+
+    try:
+        decoded = json.loads(text, object_pairs_hook=keep_pairs)
+    except ValueError:
+        return probabilities
+    keys = pairs[-1] if pairs else []
+    if len(pairs) != 1 or not isinstance(decoded, dict) or len(keys) != len(set(keys)) \
+            or set(keys) != set(RelevanceAnswer.model_fields) \
+            or any(text.count(f'"{key}"') != 1 for key in keys):
+        return probabilities
+    matches = {}
+    for match in re.finditer(r'"(\w+)"\s*:\s*(true|false)', text):
+        if match.group(1) in probabilities:
+            matches.setdefault(match.group(1), []).append(match)
+    for field, found in matches.items():
+        if len(found) != 1:
+            continue
+        match = found[0]
+        if answer is not None and (match.group(2) == "true") != getattr(answer, field):
+            continue
+        span = next(((start, token) for start, end, token in spans
+                     if start <= match.start(2) < end), None)
+        if span is None or text[span[0]:match.start(2)].strip():
+            continue
+        probabilities[field] = _value_probability(span[1])
+    return probabilities
+
+
+def decide(
+    answer: RelevanceAnswer | None, probabilities: dict, *, cutoff: float = 0.90,
+    system_prompt: str = PLACEHOLDER_RELEVANCE_PROMPT,
+) -> RelevanceResult:
+    """Only a complete set of measured probabilities can close the article."""
+    p_out = None
+    confidence = None
+    if answer is None:
+        decision = "kept_model_failed"
+        explanation = "The relevance model failed; the article stays in the audit."
+    elif any(probabilities.get(field) is None for field in PROBABILITY_FIELDS):
+        decision = "kept_no_confidence"
+        explanation = "Relevance confidence unavailable; the article stays in the audit."
+    else:
+        pp, ex, se = (probabilities[field] for field in PROBABILITY_FIELDS)
+        # The product form keeps P(out) == 1 only when every in-scope route is exactly zero.
+        p_out = (1 - pp * ex) * (1 - se)
+        p_in = 1 - p_out
+        # P(out) can round to 1.0 while an in-scope route is still above zero; a 1.0 cutoff
+        # closes only when every route is exactly zero.
+        closed = p_out >= cutoff and (cutoff < 1.0 or ((pp == 0 or ex == 0) and se == 0))
+        decision = "closed" if closed else "kept"
+        confidence = p_out if closed else p_in
+        subject = answer.subject.rstrip(". ")
+        # The cutoff at its exact value, P(out) rounded toward the side it is on, so the
+        # stored sentence never contradicts the comparison.
+        shown_cutoff = repr(float(cutoff))  # round-trips exactly
+        if closed:
+            reason = (f"Closed: P(out) {math.ceil(p_out * 1000) / 1000:.3f} is at or above "
+                      f"the {shown_cutoff} cutoff")
+        elif p_out >= cutoff:
+            reason = (f"Not closed: an in-scope probability is still above zero, and the "
+                      f"{shown_cutoff} cutoff closes only at exactly zero")
+        else:
+            reason = (f"Not closed: P(out) {math.floor(p_out * 1000) / 1000:.3f} is below "
+                      f"the {shown_cutoff} cutoff")
+        explanation = (f"{reason}; subject: {subject}; exposure: {answer.exposure}"
+                       ).rstrip(". ") + "."
+    details = {
+        "answers": {field: {"answer": getattr(answer, field) if answer else None,
+                            "p_true": probabilities.get(field)}
+                    for field in PROBABILITY_FIELDS},
+        "subject": answer.subject if answer else None,
+        "exposure": answer.exposure if answer else None,
+        "model_is_relevant": answer.is_relevant if answer else None,
+        "p_out": p_out, "cutoff": cutoff, "decision": decision,
+        "prompt_sha256": prompt_sha256(system_prompt), "method": METHOD,
+    }
+    return RelevanceResult(is_relevant=decision != "closed", confidence=confidence,
+                           reasoning=explanation, details=details)
+
+
+async def run(
+    article: Article, agent: Agent[None, RelevanceAnswer], *, cutoff: float = 0.90,
+) -> RelevanceResult:
     content = article.content or ""
     prose = prose_of(content) or content
     user_prompt = (
         f"URL: {article.url}\nTitle: {article.title}\n"
         f"Content:\n{prose[:MAX_RELEVANCE_CHARS]}"
     )
-    result = await agent.run(user_prompt, model_settings={"max_tokens": RELEVANCE_MAX_TOKENS})
-    return result.data
+    try:
+        result = await agent.run(user_prompt, model_settings={
+            "temperature": 0, "logprobs": True, "top_logprobs": 10,
+            "max_tokens": RELEVANCE_MAX_TOKENS,
+        })
+    except Exception:
+        return decide(None, {}, cutoff=cutoff, system_prompt=agent.system_prompt)
+    return decide(result.data, field_probabilities(getattr(result, "logprobs", None), result.data),
+                  cutoff=cutoff, system_prompt=agent.system_prompt)

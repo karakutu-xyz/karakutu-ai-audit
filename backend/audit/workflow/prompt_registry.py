@@ -12,7 +12,7 @@ class PromptSpec:
 
 
 REGISTRY = {
-    "relevance": PromptSpec(prompts.RELEVANCE_PROMPT, "relevance", ("is_relevant", "confidence", "reasoning", "GUARDRAIL")),
+    "relevance": PromptSpec(prompts.RELEVANCE_PROMPT, "relevance", ("domestic_powerful_party", "exposes_powerful_party", "sensitive_subject", "GUARDRAIL")),
     "classification_coarse": PromptSpec(prompts.CLASSIFICATION_COARSE_PROMPT, "classification", ("top_level_topics", "genre", "geographic_scope", "gist", "GUARDRAIL")),
     "classification_fine": PromptSpec(prompts.CLASSIFICATION_FINE_PROMPT, "classification", ("topics", "confidences", "GUARDRAIL")),
     "source": PromptSpec(prompts.SOURCE_PROMPT, "source", ("source_kind", "source_name", "source_url", "attribution_quote", "GUARDRAIL")),

@@ -19,7 +19,7 @@ from audit.workflow.pipeline import (
     LOW_INTEREST_RELOCATION_FLOOR, _best_partial_relocation, _decide,
     _low_interest_response,
 )
-from audit.workflow.relevance import RelevanceResult
+from relevance_helpers import decided
 from audit.workflow.similarity import SimilarCandidate, SimilarityEvidence
 from audit.workflow.web_search import WebSearchEvidence
 
@@ -394,7 +394,7 @@ def partial_candidate(**changes):
 def low_interest_response(sim):
     return _low_interest_response(
         sim,
-        RelevanceResult(is_relevant=False, confidence=0.9, reasoning="Invented scope reason"),
+        decided(False),
         related_removals.RelatedRemovalsEvidence(reason="invented archive unavailable"),
         stages=[], classification=None,
     )
@@ -417,7 +417,8 @@ def test_low_interest_ignores_candidates_without_live_measured_partial_fit(chang
     response = low_interest_response(sim)
     assert response.verdict is Verdict.LIKELY_LOW_PUBLIC_INTEREST
     assert response.findings == (
-        "Removed article judged not of public interest: Invented scope reason "
+        "The relevance screen met the closing cutoff: Closed: P(out) 0.990 is at or above "
+        "the 0.9 cutoff; subject: Fictional council spending; exposure: none. "
         "Related removals: not checked (invented archive unavailable)."
     )
 
@@ -444,7 +445,7 @@ def test_low_interest_floor_and_best_partial(old_in_new, verdict):
     assert "https://other.example/copy" not in response.findings
     assert "https://paper.example/unmeasured" not in response.findings
     assert "41%" in response.findings
-    assert "Invented scope reason" in response.findings
+    assert "P(out)" in response.findings and "0.9 cutoff" in response.findings
     assert response.findings.endswith(
         "Related removals: not checked (invented archive unavailable)."
     )

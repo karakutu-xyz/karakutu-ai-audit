@@ -7,8 +7,9 @@ first: most changes touch a rule that the docs explain.
 
 - **No result is a finding of censorship.** Keep that true in code, prompts, UI text and docs.
   `POSSIBLE_CENSORSHIP` nominates an article for human review; `FOUND_ONLINE`, `MOVED` and
-  `NOT_REMOVED` never excuse a removal. A model failure is `AUDIT_FAILED`, never a quiet
-  negative result.
+  `NOT_REMOVED` never excuse a removal. A web-search model failure is `AUDIT_FAILED`,
+  never a quiet negative result. Relevance model failure keeps the article in scope
+  and continues the audit.
 - **No real data, ever.** Do not commit real article text, headlines, URLs, people's names,
   personal data, datasets, databases, reports or secrets: not in source, tests, prompts, docs or
   commit messages. Make up test inputs inline and use reserved host names such as

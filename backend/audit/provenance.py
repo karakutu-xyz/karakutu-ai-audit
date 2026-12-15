@@ -15,7 +15,7 @@ from audit.workflow.prompt_registry import DEFAULTS
 STEPS = [
     {"name": "classification", "title": "Classify", "description": "Assign catalog-validated IPTC topics, genre, scope and a short gist. Metadata only."},
     {"name": "similarity", "title": "Find a moved copy", "description": "Fetch archive similarity candidates and measure text containment. A measured relocation ends the audit."},
-    {"name": "relevance", "title": "Screen public interest", "description": "Assess public-interest scope with the model. Failure means the audit did not complete."},
+    {"name": "relevance", "title": "Screen public interest", "description": "Close only at the measured relevance cutoff; missing confidence or model failure keeps the article in scope."},
     {"name": "related_removals", "title": "Check related removals", "description": "Look for same-subject removals within the time window. A pattern can keep an otherwise low-interest article in scope."},
     {"name": "source", "title": "Verify the source", "description": "Probe the original article and any cited source using guarded fetching and measured text matching."},
     {"name": "web_search", "title": "Find independent evidence", "description": "Search and fetch independent copies, ground model claims in measured evidence, then choose a verdict in code."},
@@ -24,7 +24,7 @@ STEPS = [
 SAFE_CONFIG = {
     "model_provider", "response_format", "record_full_evidence",
     "model_enabled", "model_base_url", "model_name", "model_timeout", "max_tokens",
-    "temperature", "thinking_control", "search_provider", "searxng_url", "archive_base_url",
+    "temperature", "relevance_close_cutoff", "thinking_control", "search_provider", "searxng_url", "archive_base_url",
     "staan_api_url", "search_min_interval_seconds", "search_breaker_threshold",
     "search_breaker_cooldown_seconds", "search_monthly_cap",
     "requested_model", "resolved_model", "archive_reads_enabled", "archive_authenticated",
