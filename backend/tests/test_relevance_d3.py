@@ -55,7 +55,10 @@ def test_prompt_hash_matches_seeded_database(tmp_path):
                                              (0.900001, "closed")])
 async def test_cutoff_boundary_and_model_answer_is_reference_only(p_out, decision):
     # pp is zero, so the sensitive-subject probability alone sets P(out).
-    data = answer(decision == "closed")  # Deliberately contradict the code decision.
+    # The emitted booleans follow their probabilities (a temperature-0 model emits the likelier
+    # value); only the model's own is_relevant deliberately contradicts the code decision.
+    data = answer(decision == "closed").model_copy(update={
+        "domestic_powerful_party": False, "exposes_powerful_party": True, "sensitive_subject": False})
     result = await relevance.run(ARTICLE, AnswerAgent(data, (0, 0.75, 1 - p_out)))
     assert result.details["decision"] == decision
     assert result.is_relevant == (decision != "closed")
@@ -73,8 +76,8 @@ def test_probabilities_sum_boolean_alternatives_and_map_split_keys():
     # Leading whitespace belongs to the boolean's token in some real streams.
     for token in stream["content"]:
         if token["token"] in {"true", "false"}:
-            token["token"] = "\n " + token["token"]
-            token["top_logprobs"].append({"token": "trueish", "logprob": 0})
+            token["token"] = " " + token["token"]
+            token["top_logprobs"].append({"token": "trueish", "logprob": -30})
     assert relevance.field_probabilities(stream) == pytest.approx(dict(zip(
         relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))))
     # SDK objects and serialized dictionaries have identical semantics.
@@ -254,18 +257,41 @@ def _one_field(token_text, alternatives, prefix='{"sensitive_subject":'):
                         {"token": "}", "top_logprobs": []}]}
 
 
-def test_absent_true_gets_its_largest_possible_mass_so_closing_is_never_easier():
+def test_everything_not_clearly_false_counts_as_possibly_true():
     import math
     alternatives = [{"token": " false", "logprob": math.log(0.9)},
                     {"token": "false", "logprob": math.log(0.05)},
                     {"token": " null", "logprob": math.log(0.01)}]
     p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
-    # Unlisted remainder is 0.04, the smallest listed alternative 0.01: true gets at most 0.01.
-    assert p == pytest.approx(0.01 / (0.01 + 0.95))
-    assert p > 0
+    # Only the two false variants are certain: the 0.01 null and the 0.04 unlisted may be true.
+    assert p == pytest.approx(0.05)
 
 
-def test_absent_false_means_certain_true():
+def test_syntax_bearing_true_alternative_is_not_ignored():
+    import math
+    alternatives = [{"token": " false", "logprob": math.log(0.9)},
+                    {"token": "true,", "logprob": math.log(0.1)}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    assert p == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize("alternatives", [
+    [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": -0.5}],  # mass above one
+    [{"token": "false", "logprob": -0.01}],                                        # chosen not listed
+    [{"token": " false", "logprob": -10000.0}],                                   # chosen has no mass
+])
+def test_inconsistent_distribution_is_unavailable(alternatives):
+    assert relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"] is None
+
+
+def test_cutoff_one_closes_only_on_exactly_zero_in_scope_probability():
+    tiny = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1e-17)))  # rounds P(out) to 1.0
+    assert relevance.decide(answer(False), tiny, cutoff=1.0).details["decision"] == "kept"
+    zero = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 0.0)))
+    assert relevance.decide(answer(False), zero, cutoff=1.0).details["decision"] == "closed"
+
+
+def test_no_false_alternative_means_certain_true():
     p = relevance.field_probabilities(_one_field(" true", [{"token": " true", "logprob": -0.01}]))
     assert p["sensitive_subject"] == 1.0
 

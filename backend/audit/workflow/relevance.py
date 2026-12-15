@@ -60,37 +60,38 @@ def _get(obj, key, default=None):
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
 
+# Listed alternatives may round to slightly more than one in total.
+MASS_TOLERANCE = 1e-6
+
+
 def _value_probability(token) -> float | None:
     """P(true) at one boolean value token, or None when it cannot be read safely.
 
-    The chosen token must be a whole boolean (whitespace aside), so every counted alternative
-    replaces the same value at the same JSON position. Alternatives are summed per value
-    (" true" and "true" both count). A value missing from the top alternatives gets the
-    largest mass it could still have (the smallest listed alternative, capped by the unlisted
-    remainder). P(in) rises with each P(true), so this bound can only keep more articles in
-    the audit, never close more. Any non-finite or positive log probability, or no listed
-    mass for either value, makes the field unavailable.
+    Conservative by construction: P(true) = 1 - (listed mass of alternatives that begin with
+    "false"). Everything else (true variants, prefixes, syntax-bearing tokens, unlisted mass)
+    counts as possibly true. P(in) rises with each P(true), so this can only keep more
+    articles in the audit. The chosen token must be a whole boolean (whitespace aside) and
+    appear among its own alternatives with positive mass; any non-finite or positive log probability, or listed
+    mass above one, makes the field unavailable.
     """
-    if token is None or _get(token, "token", "").strip() not in ("true", "false"):
+    chosen = _get(token, "token", "") if token is not None else ""
+    if chosen.strip() not in ("true", "false"):
         return None
-    alternatives = _get(token, "top_logprobs", []) or []
-    masses = {"true": 0.0, "false": 0.0}
-    listed = []
-    for alternative in alternatives:
+    false_mass = total = 0.0
+    chosen_listed = False
+    for alternative in _get(token, "top_logprobs", []) or []:
         lp = _get(alternative, "logprob")
         if not isinstance(lp, (int, float)) or not math.isfinite(lp) or lp > 0:
             return None
-        listed.append(math.exp(lp))
-        value = _get(alternative, "token", "").strip()
-        if value in masses:
-            masses[value] += math.exp(lp)
-    if not listed or masses["true"] + masses["false"] == 0:
+        text = _get(alternative, "token", "")
+        mass = math.exp(lp)
+        total += mass
+        chosen_listed = chosen_listed or (text == chosen and mass > 0)
+        if text.lstrip().startswith("false"):
+            false_mass += mass
+    if not chosen_listed or total > 1 + MASS_TOLERANCE:
         return None
-    if masses["true"] == 0:
-        masses["true"] = min(min(listed), max(0.0, 1.0 - sum(listed)))
-    if masses["false"] == 0:
-        return 1.0
-    return masses["true"] / (masses["true"] + masses["false"])
+    return min(1.0, max(0.0, 1.0 - false_mass))
 
 
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:
@@ -142,9 +143,12 @@ def decide(
         explanation = "Relevance confidence unavailable; the article stays in the audit."
     else:
         pp, ex, se = (probabilities[field] for field in PROBABILITY_FIELDS)
-        p_in = 1 - (1 - pp * ex) * (1 - se)
-        p_out = 1 - p_in
-        closed = p_out >= cutoff
+        # The product form keeps P(out) == 1 only when every in-scope route is exactly zero.
+        p_out = (1 - pp * ex) * (1 - se)
+        p_in = 1 - p_out
+        # P(out) can round to 1.0 while an in-scope route is still above zero; a 1.0 cutoff
+        # closes only when every route is exactly zero.
+        closed = p_out >= cutoff and (cutoff < 1.0 or (pp * ex == 0 and se == 0))
         decision = "closed" if closed else "kept"
         confidence = p_out if closed else p_in
         subject = answer.subject.rstrip(". ")
