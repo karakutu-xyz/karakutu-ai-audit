@@ -182,7 +182,7 @@ def decide(
         subject = answer.subject.rstrip(". ")
         # The cutoff at its exact value, P(out) rounded toward the side it is on, so the
         # stored sentence never contradicts the comparison.
-        shown_cutoff = f"{cutoff:.10g}"
+        shown_cutoff = repr(float(cutoff))  # round-trips exactly
         if closed:
             reason = (f"Closed: P(out) {math.ceil(p_out * 1000) / 1000:.3f} is at or above "
                       f"the {shown_cutoff} cutoff")

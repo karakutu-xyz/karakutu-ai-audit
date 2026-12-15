@@ -388,7 +388,8 @@ def test_explanations_agree_with_the_decision_at_the_edges():
 
 
 @pytest.mark.parametrize("cutoff, p_out", [(0.904, 0.903), (0.9045, 0.9044), (0.9000001, 0.9),
-                                           (0.95, 0.9499999), (0.904, 0.904), (0.99, 0.991)])
+                                           (0.95, 0.9499999), (0.904, 0.904), (0.99, 0.991),
+                                           (0.90000000004, 0.9)])
 def test_explanation_matches_the_comparison_at_non_default_cutoffs(cutoff, p_out):
     import re
     probs = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1 - p_out)))
