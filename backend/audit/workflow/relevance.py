@@ -83,7 +83,7 @@ def _value_probability(token) -> float | None:
     if chosen.strip() not in ("true", "false"):
         return None
     own = _get(token, "logprob")
-    if own is not None and (not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0):
+    if not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0:
         return None
     false_mass = other_mass = total = 0.0
     chosen_listed = False

@@ -82,7 +82,7 @@ def test_probabilities_sum_boolean_alternatives_and_map_split_keys():
         relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))))
     # SDK objects and serialized dictionaries have identical semantics.
     objects = SimpleNamespace(content=[SimpleNamespace(
-        token=token["token"], top_logprobs=[SimpleNamespace(**alt)
+        token=token["token"], logprob=token["logprob"], top_logprobs=[SimpleNamespace(**alt)
         for alt in token["top_logprobs"]]) for token in stream["content"]])
     assert relevance.field_probabilities(objects) == relevance.field_probabilities(stream)
 
@@ -255,7 +255,7 @@ def _one_field(token_text, alternatives, key_close='":'):
     head = ('{"subject":"Fictional","domestic_powerful_party":false,"exposure":"none",'
             '"exposes_powerful_party":false,"is_relevant":false,"sensitive_subject' + key_close)
     return {"content": [{"token": head, "top_logprobs": []},
-                        {"token": token_text, "top_logprobs": alternatives},
+                        {"token": token_text, "logprob": -0.01, "top_logprobs": alternatives},
                         {"token": "}", "top_logprobs": []}]}
 
 
@@ -401,9 +401,15 @@ def test_explanation_matches_the_comparison_at_non_default_cutoffs(cutoff, p_out
         assert shown < limit
 
 
-@pytest.mark.parametrize("own", [float("nan"), float("inf"), float("-inf"), 0.3, "bad"])
+@pytest.mark.parametrize("own", [float("nan"), float("inf"), float("-inf"), 0.3, "bad", None])
 def test_invalid_chosen_token_logprob_makes_the_field_unavailable(own):
     alternatives = [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": -6}]
     stream = _one_field(" false", alternatives)
     stream["content"][1]["logprob"] = own
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+def test_missing_chosen_token_logprob_makes_the_field_unavailable():
+    stream = _one_field(" false", [{"token": " false", "logprob": 0.0}])
+    del stream["content"][1]["logprob"]
     assert relevance.field_probabilities(stream)["sensitive_subject"] is None
