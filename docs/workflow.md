@@ -280,14 +280,20 @@ three small factual questions (prompt `relevance`, fields in this order):
 
 It also writes `subject`, `exposure` and its own `is_relevant`; that last answer is stored for
 reference and never decides. The call runs at temperature 0 with `logprobs` and 10
-`top_logprobs`. For each of the three booleans, P(true) is the share of "true" among the
-"true" and "false" alternatives at the token where its value starts. The decision is code:
+`top_logprobs`. For each of the three booleans, the reader finds the token where its value
+starts; that token must be a whole `true` or `false` listed among its own alternatives. P(true)
+is one minus the listed mass of alternatives that begin with "false": true variants, other
+tokens and unlisted mass all count as possibly true, so the reading can only keep articles in.
+A field has no probability when it appears more than once, its value token also holds JSON
+syntax, its value differs from the validated answer, a log probability is not finite, or the
+listed mass exceeds one. The decision is code:
 
-    P(in)  = 1 - (1 - P(party) x P(exposes)) x (1 - P(sensitive))
-    P(out) = 1 - P(in)
+    P(out) = (1 - P(party) x P(exposes)) x (1 - P(sensitive))
+    P(in)  = 1 - P(out)
 
 The article closes as low interest only when P(out) >= `RELEVANCE_CLOSE_CUTOFF` (default
-0.90; valid range above 0.5 up to 1.0, other values stop startup). At 0.90 a close needs the
+0.90; valid range above 0.5 up to 1.0, other values stop startup; at 1.0 only an article with
+every in-scope probability exactly zero closes). At 0.90 a close needs the
 model to be at least 90% sure the article is neither an exposure of a powerful party nor a
 restricted subject. Raising the cutoff closes fewer articles and sends more to the later
 steps; lowering it closes more and risks closing censored ones. Anything not closed continues

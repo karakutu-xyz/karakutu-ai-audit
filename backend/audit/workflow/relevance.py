@@ -10,7 +10,7 @@ import hashlib
 import math
 import re
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from audit.domain import Article
 from audit.model import Agent, Model
@@ -29,12 +29,14 @@ METHOD = "d3-code-rule-v1"
 
 
 class RelevanceAnswer(BaseModel):
+    # Strict booleans: a quoted "false" is a model error (article kept), never coerced, so a
+    # probability can only come from a real boolean value token.
     subject: str
-    domestic_powerful_party: bool
+    domestic_powerful_party: StrictBool
     exposure: str
-    exposes_powerful_party: bool
-    sensitive_subject: bool
-    is_relevant: bool
+    exposes_powerful_party: StrictBool
+    sensitive_subject: StrictBool
+    is_relevant: StrictBool
 
 
 class RelevanceResult(BaseModel):
@@ -77,7 +79,7 @@ def _value_probability(token) -> float | None:
     chosen = _get(token, "token", "") if token is not None else ""
     if chosen.strip() not in ("true", "false"):
         return None
-    false_mass = total = 0.0
+    false_mass = other_mass = total = 0.0
     chosen_listed = False
     for alternative in _get(token, "top_logprobs", []) or []:
         lp = _get(alternative, "logprob")
@@ -89,9 +91,13 @@ def _value_probability(token) -> float | None:
         chosen_listed = chosen_listed or (text == chosen and mass > 0)
         if text.lstrip().startswith("false"):
             false_mass += mass
+        else:
+            other_mass += mass
     if not chosen_listed or total > 1 + MASS_TOLERANCE:
         return None
-    return min(1.0, max(0.0, 1.0 - false_mass))
+    # Within the rounding tolerance the listed mass can exceed one; P(true) never falls below
+    # the listed share of the alternatives that are not clearly false.
+    return min(1.0, max(1.0 - false_mass, other_mass / total))
 
 
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:

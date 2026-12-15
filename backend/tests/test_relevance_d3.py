@@ -327,3 +327,20 @@ def test_emitted_value_must_match_the_validated_answer():
     flipped = validated.model_copy(update={"sensitive_subject": not validated.sensitive_subject})
     assert relevance.field_probabilities(stream, validated)["sensitive_subject"] == pytest.approx(0.6)
     assert relevance.field_probabilities(stream, flipped)["sensitive_subject"] is None
+
+
+def test_listed_non_false_mass_is_a_floor_even_when_the_list_rounds_above_one():
+    alternatives = [{"token": " false", "logprob": 0.0}, {"token": " true", "logprob": -15}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    assert p > 0
+    zero = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, p)))
+    assert relevance.decide(answer(False), zero, cutoff=1.0).details["decision"] == "kept"
+
+
+async def test_quoted_booleans_are_a_model_error_not_probabilities_from_a_nested_object():
+    raw = ('{"subject":"Fictional","domestic_powerful_party":"false","exposure":"none",'
+           '"exposes_powerful_party":"false","sensitive_subject":"false","is_relevant":"false",'
+           '"extra":{"domestic_powerful_party": false,"exposes_powerful_party": false,'
+           '"sensitive_subject": false}}')
+    with pytest.raises(Exception):
+        relevance.RelevanceAnswer.model_validate_json(raw)
