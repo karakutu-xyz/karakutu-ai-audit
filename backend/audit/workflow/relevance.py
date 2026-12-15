@@ -120,14 +120,23 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
         spans.append((offset, offset + len(piece), token))
         offset += len(piece)
     text = "".join(_get(token, "token", "") for token in tokens)
-    # Read positions only from a flat object holding exactly the schema's keys, spelled
-    # literally: extra or nested objects and escaped keys leave every field unavailable.
+    # Read positions only from one flat object holding exactly the schema's keys, each once
+    # and spelled literally: extra, nested or duplicate (also escaped) keys leave every field
+    # unavailable.
+    pairs = []
+
+    def keep_pairs(items):
+        pairs.append([key for key, _ in items])
+        return dict(items)
+
     try:
-        decoded = json.loads(text)
+        decoded = json.loads(text, object_pairs_hook=keep_pairs)
     except ValueError:
         return probabilities
-    if not isinstance(decoded, dict) or set(decoded) != set(RelevanceAnswer.model_fields) \
-            or any(f'"{key}"' not in text for key in decoded):
+    keys = pairs[-1] if pairs else []
+    if len(pairs) != 1 or not isinstance(decoded, dict) or len(keys) != len(set(keys)) \
+            or set(keys) != set(RelevanceAnswer.model_fields) \
+            or any(text.count(f'"{key}"') != 1 for key in keys):
         return probabilities
     matches = {}
     for match in re.finditer(r'"(\w+)"\s*:\s*(true|false)', text):
@@ -171,12 +180,17 @@ def decide(
         decision = "closed" if closed else "kept"
         confidence = p_out if closed else p_in
         subject = answer.subject.rstrip(". ")
-        explanation = (
-            f"{'Closed' if closed else 'Not closed'}: P(out) {p_out:.2f} "
-            f"is {'at or above' if closed else 'below'} the {cutoff:.0%} cutoff; "
-            f"subject: {subject}; "
-            f"exposure: {answer.exposure}"
-        ).rstrip(". ") + "."
+        if closed:
+            reason = f"Closed: P(out) {p_out:.2f} is at or above the {cutoff:.0%} cutoff"
+        elif p_out >= cutoff:
+            reason = (f"Not closed: an in-scope probability is still above zero, and the "
+                      f"{cutoff:.0%} cutoff closes only at exactly zero")
+        else:
+            # Round down so a kept article never reads as reaching the cutoff.
+            reason = (f"Not closed: P(out) {math.floor(p_out * 100) / 100:.2f} is below "
+                      f"the {cutoff:.0%} cutoff")
+        explanation = (f"{reason}; subject: {subject}; exposure: {answer.exposure}"
+                       ).rstrip(". ") + "."
     details = {
         "answers": {field: {"answer": getattr(answer, field) if answer else None,
                             "p_true": probabilities.get(field)}

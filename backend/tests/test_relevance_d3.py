@@ -368,3 +368,20 @@ def test_underflowed_non_false_mass_still_counts():
     alternatives = [{"token": " false", "logprob": 0.0}, {"token": " true", "logprob": -2000.0}]
     p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
     assert p > 0
+
+
+def test_escaped_duplicate_key_leaves_every_field_unavailable():
+    alternatives = [{"token": " false", "logprob": -0.001}, {"token": " true", "logprob": -7}]
+    stream = _one_field(" false", alternatives)
+    stream["content"][-1]["token"] = ',"sensitive_\\u0073ubject": false}'
+    assert set(relevance.field_probabilities(stream).values()) == {None}
+
+
+def test_explanations_agree_with_the_decision_at_the_edges():
+    near = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 0.1000001)))  # P(out) 0.8999999
+    kept = relevance.decide(answer(False), near, cutoff=0.90)
+    assert kept.details["decision"] == "kept" and "0.89 is below the 90% cutoff" in kept.reasoning
+    tiny = dict(zip(relevance.PROBABILITY_FIELDS, (0.0, 0.0, 1e-17)))
+    edge = relevance.decide(answer(False), tiny, cutoff=1.0)
+    assert edge.details["decision"] == "kept" and "only at exactly zero" in edge.reasoning
+    assert "below" not in edge.reasoning
