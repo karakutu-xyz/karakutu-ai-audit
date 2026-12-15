@@ -60,31 +60,70 @@ def _get(obj, key, default=None):
     return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
 
 
-def field_probabilities(logprobs) -> dict[str, float | None]:
-    """Map each boolean's character start to its token, then normalize true/false mass."""
+def _value_probability(token) -> float | None:
+    """P(true) at one boolean value token, or None when it cannot be read safely.
+
+    The chosen token must be a whole boolean (whitespace aside), so every counted alternative
+    replaces the same value at the same JSON position. Alternatives are summed per value
+    (" true" and "true" both count). A value missing from the top alternatives gets the
+    largest mass it could still have (the smallest listed alternative, capped by the unlisted
+    remainder). P(in) rises with each P(true), so this bound can only keep more articles in
+    the audit, never close more. Any non-finite or positive log probability, or no listed
+    mass for either value, makes the field unavailable.
+    """
+    if token is None or _get(token, "token", "").strip() not in ("true", "false"):
+        return None
+    alternatives = _get(token, "top_logprobs", []) or []
+    masses = {"true": 0.0, "false": 0.0}
+    listed = []
+    for alternative in alternatives:
+        lp = _get(alternative, "logprob")
+        if not isinstance(lp, (int, float)) or not math.isfinite(lp) or lp > 0:
+            return None
+        listed.append(math.exp(lp))
+        value = _get(alternative, "token", "").strip()
+        if value in masses:
+            masses[value] += math.exp(lp)
+    if not listed or masses["true"] + masses["false"] == 0:
+        return None
+    if masses["true"] == 0:
+        masses["true"] = min(min(listed), max(0.0, 1.0 - sum(listed)))
+    if masses["false"] == 0:
+        return 1.0
+    return masses["true"] / (masses["true"] + masses["false"])
+
+
+def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:
+    """Map each boolean's value start to its token, then normalize true/false mass.
+
+    A field that appears more than once (for example inside an extra nested object), whose
+    value starts inside a token that also holds JSON syntax, or whose emitted value differs
+    from the validated answer gets no probability, so the article stays in the audit.
+    """
     probabilities = dict.fromkeys(PROBABILITY_FIELDS)
     tokens = _get(logprobs, "content") or []
-    text = "".join(_get(token, "token", "") for token in tokens)
     spans = []
     offset = 0
     for token in tokens:
-        end = offset + len(_get(token, "token", ""))
-        spans.append((offset, end, token))
-        offset = end
+        piece = _get(token, "token", "")
+        spans.append((offset, offset + len(piece), token))
+        offset += len(piece)
+    text = "".join(_get(token, "token", "") for token in tokens)
+    matches = {}
     for match in re.finditer(r'"(\w+)"\s*:\s*(true|false)', text):
-        field = match.group(1)
-        if field not in probabilities:
+        if match.group(1) in probabilities:
+            matches.setdefault(match.group(1), []).append(match)
+    for field, found in matches.items():
+        if len(found) != 1:
             continue
-        token = next((token for start, end, token in spans
-                      if start <= match.start(2) < end), None)
-        masses = {"true": 0.0, "false": 0.0}
-        for alternative in _get(token, "top_logprobs", []) or []:
-            value = _get(alternative, "token", "").strip()
-            lp = _get(alternative, "logprob")
-            if value in masses and isinstance(lp, (int, float)) and math.isfinite(lp) and lp <= 0:
-                masses[value] += math.exp(lp)
-        total = sum(masses.values())
-        probabilities[field] = masses["true"] / total if total else None
+        match = found[0]
+        if answer is not None and (match.group(2) == "true") != getattr(answer, field):
+            continue
+        span = next(((start, token) for start, end, token in spans
+                     if start <= match.start(2) < end), None)
+        if span is None or text[span[0]:match.start(2)].strip():
+            continue
+        probabilities[field] = _value_probability(span[1])
     return probabilities
 
 
@@ -145,5 +184,5 @@ async def run(
         })
     except Exception:
         return decide(None, {}, cutoff=cutoff, system_prompt=agent.system_prompt)
-    return decide(result.data, field_probabilities(getattr(result, "logprobs", None)),
+    return decide(result.data, field_probabilities(getattr(result, "logprobs", None), result.data),
                   cutoff=cutoff, system_prompt=agent.system_prompt)

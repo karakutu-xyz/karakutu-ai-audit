@@ -245,3 +245,59 @@ async def test_adapter_returns_logprobs_without_retaining_them_in_trace():
         trace.reset(token)
     assert result.logprobs is probs
     assert events[0]["raw_completion"]["choices"][0]["logprobs"] == "omitted"
+
+
+def _one_field(token_text, alternatives, prefix='{"sensitive_subject":'):
+    """A fabricated stream holding one boolean field split as a real model streams it."""
+    return {"content": [{"token": prefix, "top_logprobs": []},
+                        {"token": token_text, "top_logprobs": alternatives},
+                        {"token": "}", "top_logprobs": []}]}
+
+
+def test_absent_true_gets_its_largest_possible_mass_so_closing_is_never_easier():
+    import math
+    alternatives = [{"token": " false", "logprob": math.log(0.9)},
+                    {"token": "false", "logprob": math.log(0.05)},
+                    {"token": " null", "logprob": math.log(0.01)}]
+    p = relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"]
+    # Unlisted remainder is 0.04, the smallest listed alternative 0.01: true gets at most 0.01.
+    assert p == pytest.approx(0.01 / (0.01 + 0.95))
+    assert p > 0
+
+
+def test_absent_false_means_certain_true():
+    p = relevance.field_probabilities(_one_field(" true", [{"token": " true", "logprob": -0.01}]))
+    assert p["sensitive_subject"] == 1.0
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), 0.5])
+def test_non_finite_or_positive_logprob_makes_the_field_unavailable(bad):
+    alternatives = [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": bad}]
+    assert relevance.field_probabilities(_one_field(" false", alternatives))["sensitive_subject"] is None
+
+
+def test_value_token_holding_json_syntax_is_unavailable():
+    # Alternatives to '":false' replace the separator too, so they are not the other boolean.
+    stream = _one_field('":false', [{"token": '":false', "logprob": -0.01},
+                                     {"token": "true", "logprob": -5}],
+                        prefix='{"sensitive_subject')
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+def test_repeated_field_in_a_nested_object_is_unavailable():
+    alternatives = [{"token": " false", "logprob": -0.01}, {"token": " true", "logprob": -5}]
+    stream = {"content": [
+        {"token": '{"sensitive_subject":', "top_logprobs": []},
+        {"token": " true", "top_logprobs": [{"token": " true", "logprob": -0.01}]},
+        {"token": ',"extra":{"sensitive_subject":', "top_logprobs": []},
+        {"token": " false", "top_logprobs": alternatives},
+        {"token": "}}", "top_logprobs": []}]}
+    assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+def test_emitted_value_must_match_the_validated_answer():
+    stream = logprobs_for(answer(), (0.2, 0.4, 0.6))
+    validated = answer()
+    flipped = validated.model_copy(update={"sensitive_subject": not validated.sensitive_subject})
+    assert relevance.field_probabilities(stream, validated)["sensitive_subject"] == pytest.approx(0.6)
+    assert relevance.field_probabilities(stream, flipped)["sensitive_subject"] is None
