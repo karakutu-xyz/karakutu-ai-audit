@@ -17,6 +17,7 @@ from audit.search.fetch import FetchOutcome, LivePage, html_to_text, normalize_u
 from audit.search.rewrite import distinctive_words, word_overlap
 from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN, SIBLING_MAX, directional_containments
 from audit.search.urls import is_public_web_url
+from relevance_helpers import AnswerAgent, answer
 from audit.workflow import classification, pipeline, relevance, similarity, source, web_search
 
 
@@ -163,6 +164,7 @@ def shortened_budget():
 
 
 class FakeAgent:
+    system_prompt = relevance.PLACEHOLDER_RELEVANCE_PROMPT
     def __init__(self, data):
         self.data = data
 
@@ -233,13 +235,8 @@ def run_offline_audit(monkeypatch):
                 coarse=FakeAgent(classification.CoarseClassification()),
                 fine=FakeAgent(classification.FineClassification()),
             ),
-            relevance=FakeAgent(
-                relevance.RelevanceResult(
-                    is_relevant=relevant,
-                    confidence=0.9,
-                    reasoning="Invented boundary",
-                )
-            ),
+            relevance=AnswerAgent(answer(relevant),
+                                  (0.99, 0.99, 0.01) if relevant else (0.01, 0.01, 0.01)),
             related_removals=FakeAgent("NONE"),
             source=FakeAgent(source_result or source.SourceResult()),
             web_search=web_agent or FakeAgent(
@@ -336,7 +333,7 @@ async def test_measured_copy_outlives_low_interest(run_offline_audit, record_pro
     assert "substantial but partial" in findings
     assert "floor" not in findings
     assert "public-interest screen judged the article out of scope" in findings
-    assert "Invented boundary" in findings
+    assert "P(out)" in findings and "cutoff" in findings
     assert "key-facts comparison of web search was not run" in findings
     assert "POSSIBLE_CENSORSHIP" not in findings
     assert [s["status"] for s in result["steps"][4:]] == ["skipped", "skipped"]
@@ -1013,7 +1010,7 @@ async def test_stub_needs_near_identical_headline(run_offline_audit, same_headli
         assert "original's text was too short to compare" in response["findings"]
         assert "published 1 day apart" in response["findings"]
         assert "wording differs" not in response["findings"]
-        assert "0%" not in response["findings"].replace("100%", "")
+        assert "0%" not in response["findings"].replace("100%", "").replace("90% cutoff", "")
     else:
         assert response["verdict"] == ("INCONCLUSIVE" if relevant else "LIKELY_LOW_PUBLIC_INTEREST")
     if relevant:

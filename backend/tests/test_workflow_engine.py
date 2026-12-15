@@ -2,6 +2,7 @@ import pytest
 from audit.domain import AuditRequest, Article
 from audit.engine import AuditEngine, NAMES
 from audit.workflow import classification, similarity, relevance, related_removals
+from relevance_helpers import decided
 
 @pytest.mark.asyncio
 async def test_disabled_model_never_fabricates_findings():
@@ -26,7 +27,7 @@ async def test_low_interest_short_circuits_after_related_check(monkeypatch):
     async def sim(*a, **kw):
         return similarity.SimilarityEvidence(reason='no archive')
     async def rel(*a, **kw):
-        return relevance.RelevanceResult(is_relevant=False, confidence=.8, reasoning='not in scope')
+        return decided(False)
     async def related(*a, **kw):
         return related_removals.RelatedRemovalsEvidence(reason='unavailable')
     monkeypatch.setattr(classification, 'run', cls)
@@ -126,7 +127,7 @@ async def test_invalid_model_output_keeps_raw_completion():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode, verdict, statuses', [
-    ('relevance_failure','AUDIT_FAILED',['skipped','completed','failed','skipped','skipped','skipped']),
+    ('relevance_failure','INCONCLUSIVE',['skipped','completed','completed','completed','completed','completed']),
     ('live_original','NOT_REMOVED',['skipped','completed','completed','completed','completed','skipped']),
     ('web_failure','AUDIT_FAILED',['skipped','completed','completed','completed','completed','failed']),
     ('web_failure_search_down','AUDIT_FAILED',['skipped','completed','completed','completed','completed','failed']),
@@ -140,7 +141,7 @@ async def test_remaining_graph_paths(monkeypatch, mode, verdict, statuses):
     async def rel(*a, **kw):
         if mode == 'relevance_failure':
             raise ValueError('sensitive payload must not appear')
-        return relevance.RelevanceResult(is_relevant=True, confidence=.8, reasoning='in scope')
+        return decided(True)
     async def related(*a, **kw):
         return related_removals.RelatedRemovalsEvidence(reason='unavailable')
     async def src(*a, **kw):
@@ -150,6 +151,8 @@ async def test_remaining_graph_paths(monkeypatch, mode, verdict, statuses):
     async def web(*a, **kw):
         evidence = (web_search.WebSearchEvidence(search_queries=3, search_queries_failed=3)
                     if mode == 'web_failure_search_down' else None)
+        if mode == 'relevance_failure':
+            return web_search.WebSearchEvidence(reasoning='No invented match')
         raise web_search.WebSearchModelFailure('sensitive payload must not appear', evidence=evidence)
     for module, function in ((classification,cls),(similarity,sim),(relevance,rel),(related_removals,related),(source,src),(web_search,web)):
         monkeypatch.setattr(module, 'run', function)
@@ -199,7 +202,7 @@ async def test_related_removals_keep_low_interest_article_in_scope(monkeypatch):
     async def sim(*a, **kw):
         return similarity.SimilarityEvidence(reason='no archive')
     async def rel(*a, **kw):
-        return relevance.RelevanceResult(is_relevant=False, confidence=.8, reasoning='not in scope')
+        return decided(False)
     async def related(*a, **kw):
         return related_removals.RelatedRemovalsEvidence(flag=True, available=True, reason='related removals')
     async def src(*a, **kw):

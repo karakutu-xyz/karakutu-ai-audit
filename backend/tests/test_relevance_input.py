@@ -10,13 +10,15 @@ from audit.workflow.prompt_registry import validation_codes
 
 
 class CapturingAgent:
+    system_prompt = prompts.RELEVANCE_PROMPT
     def __init__(self):
         self.prompts = []
 
     async def run(self, user_prompt, model_settings=None):
         self.prompts.append(user_prompt)
-        return SimpleNamespace(data=relevance.RelevanceResult(
-            is_relevant=True, confidence=0.9, reasoning="public budget"))
+        return SimpleNamespace(data=relevance.RelevanceAnswer(
+            subject="Fictional budget.", domestic_powerful_party=True, exposure="none",
+            exposes_powerful_party=False, sensitive_subject=False, is_relevant=False))
 
 
 PARAGRAPH = (
@@ -67,12 +69,12 @@ async def test_markup_without_any_text_falls_back_to_the_stored_content():
 
 
 @pytest.mark.parametrize("phrase", [
-    "PUBLIC AFFAIRS",
-    "they are not required",
-    "PRIVATE MATTERS OF INFLUENTIAL PEOPLE ARE OUT OF SCOPE",
-    "a court case alone does not make a private",
+    "domestic_powerful_party:",
+    "exposes_powerful_party:",
+    "sensitive_subject:",
+    "Examples (invented):",
 ])
-def test_prompt_judges_public_affairs(phrase):
+def test_prompt_asks_d3_factual_questions(phrase):
     assert phrase in prompts.RELEVANCE_PROMPT
 
 

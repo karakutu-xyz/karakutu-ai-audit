@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import httpx
 import pytest
 from openai import AsyncOpenAI
+from relevance_helpers import answer as relevance_answer, logprobs_for
 
 from audit.clients.concepts import Concept, ConceptCatalog
 from audit.config import Settings
@@ -97,18 +98,20 @@ def offline_recording(monkeypatch):
                                          'genre': 'genre:Current', 'geographic_scope': 'local',
                                          'gist': 'A fictional reservoir budget decision.'},
                 'FineClassification': {'topics': ['medtop:1000'], 'confidences': [0.9]},
-                'RelevanceResult': {'is_relevant': case != 'low_interest',
-                                    'confidence': 0.9, 'reasoning': 'Invented scope judgment.'},
+                'RelevanceAnswer': relevance_answer(case != 'low_interest').model_dump(),
                 'SourceResult': ({'source_kind': 'agency', 'source_name': 'fictional council'}
                                  if cited_lead else {'source_kind': 'unknown'}),
                 'WebSearchResult': {'reasoning': 'No invented match selected.'},
             }
             answer = json.dumps(answers[name]) if name else 'NONE'
+            probabilities = (logprobs_for(relevance_answer(case != 'low_interest'),
+                (0.99, 0.99, 0.01) if case != 'low_interest' else (0.01, 0.01, 0.01))
+                if name == 'RelevanceAnswer' else None)
             return httpx.Response(200, json={
                 'id': 'fake-completion', 'object': 'chat.completion', 'created': 1,
                 'model': 'fake-model',
                 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': answer},
-                             'finish_reason': 'stop'}],
+                             'finish_reason': 'stop', 'logprobs': probabilities}],
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20},
             })
 

@@ -47,6 +47,9 @@ class Agent:
         params = {"model": self.model.name, "messages": messages,
                   "max_tokens": min(settings.get("max_tokens", self.model.max_tokens), self.model.max_tokens),
                   "temperature": settings.get("temperature", self.model.temperature)}
+        for key in ("logprobs", "top_logprobs"):
+            if key in settings:
+                params[key] = settings[key]
         if self.result_type is not str:
             params["response_format"] = ({"type": "json_object"} if mode == "json_object" else
                 {"type": "json_schema", "json_schema": {
@@ -65,7 +68,12 @@ class Agent:
             call = current[-1]
         try:
             response = await self.model.client.chat.completions.create(**params)
-            call["raw_completion"] = json_safe(response.model_dump(mode="json"))
+            envelope = response.model_dump(mode="json")
+            # Keep exact content and metadata, without retaining large per-token arrays.
+            for choice in envelope.get("choices", []):
+                if choice.get("logprobs") is not None:
+                    choice["logprobs"] = "omitted"
+            call["raw_completion"] = json_safe(envelope)
             call["response_model"] = response.model
             call["usage"] = json_safe(response.usage.model_dump(mode="json")) if response.usage else None
             raw = response.choices[0].message.content
@@ -76,7 +84,7 @@ class Agent:
             # Pydantic accepts NaN/Infinity for floats; these cannot cross the JSON API.
             json.dumps(parsed_output, allow_nan=False)
             call["parsed_output"] = parsed_output
-            return SimpleNamespace(data=parsed)
+            return SimpleNamespace(data=parsed, logprobs=getattr(response.choices[0], "logprobs", None))
         except Exception as exc:
             call["error_type"] = type(exc).__name__
             raise

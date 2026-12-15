@@ -219,6 +219,15 @@ def _search_int(name: str, default: int) -> int:
 MODEL_STEPS = ("classification", "relevance", "related_removals", "source", "web_search")
 
 
+def _relevance_cutoff() -> float:
+    try:
+        return float(os.getenv("RELEVANCE_CLOSE_CUTOFF", "0.90"))
+    except ValueError:
+        raise ValueError(
+            "RELEVANCE_CLOSE_CUTOFF must be a number greater than 0.5 and at most 1.0"
+        ) from None
+
+
 @dataclass(frozen=True)
 class Settings:
     # test: offline demo engine, fake integrations, its own SQLite file seeded with demo data.
@@ -234,6 +243,7 @@ class Settings:
     model_timeout: float = 90
     max_tokens: int = 2048
     temperature: float = 1.0
+    relevance_close_cutoff: float = 0.90
     model_provider: str = "lmstudio"
     thinking_control: str | None = None
     response_format: str | None = None
@@ -344,6 +354,8 @@ class Settings:
             raise ValueError("SEARCH_BREAKER_THRESHOLD must be at least 1")
         if type(self.search_monthly_cap) is not int or self.search_monthly_cap < 0:
             raise ValueError("SEARCH_MONTHLY_CAP must be at least 0")
+        if not 0.5 < self.relevance_close_cutoff <= 1.0:
+            raise ValueError("RELEVANCE_CLOSE_CUTOFF must be greater than 0.5 and at most 1.0")
         if self.model_provider not in {"lmstudio", "openai_compatible"}:
             raise ValueError("Invalid MODEL_PROVIDER")
         if self.thinking_control is None:
@@ -373,7 +385,8 @@ class Settings:
     def engine_config(self) -> dict:
         return {name: getattr(self, name) for name in (
             "model_enabled", "model_base_url", "model_name", "model_api_key", "model_timeout",
-            "max_tokens", "temperature", "thinking_control", "model_provider", "response_format",
+            "max_tokens", "temperature", "relevance_close_cutoff", "thinking_control",
+            "model_provider", "response_format",
             *("model_name_" + step for step in MODEL_STEPS), "search_provider", "searxng_url",
             "brave_search_api_key", "mojeek_api_key", "staan_api_key", "staan_api_url",
             "search_min_interval_seconds", "search_breaker_threshold",
@@ -414,6 +427,7 @@ class Settings:
             model_timeout=float(os.getenv("MODEL_TIMEOUT", "90")),
             max_tokens=int(os.getenv("MODEL_MAX_TOKENS", "2048")),
             temperature=float(os.getenv("MODEL_TEMPERATURE", "1.0")),
+            relevance_close_cutoff=_relevance_cutoff(),
             model_provider=os.getenv("MODEL_PROVIDER", "lmstudio"),
             thinking_control=os.getenv("MODEL_THINKING_CONTROL"),
             response_format=os.getenv("MODEL_RESPONSE_FORMAT"),

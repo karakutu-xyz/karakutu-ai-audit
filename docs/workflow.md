@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 1. Classification | Article text plus catalog-grounded IPTC topic/genre menus. Coarse then fine model calls. | Up to five validated tags, genre, scope and gist. Unavailable catalog or failed classification never decides the audit. |
 | 2. Similarity | Archive similarity candidates, fetched through the public-address guard. | Measured same-publisher republication ends as `MOVED` when at least 99% of the original is contained. Remaining steps are recorded as skipped. Measured partial copies and dated headline-and-word rewrite candidates are retained for the low-interest exit or web search. |
-| 3. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). | Public-affairs judgment: laws, votes, budgets, public services, elections, rights and the use of power are in scope with or without an allegation of wrongdoing; private matters of influential people are out unless the story shows a public stake. A failed model call is `AUDIT_FAILED`; a low-interest judgment waits for step 4 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`. |
+| 3. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). One call at temperature 0 with token probabilities. | Three small questions: is a powerful domestic party at the centre, does the article expose it, is it mainly about a restricted subject. Code turns their token probabilities into P(out) and closes the article as low interest only when P(out) is at or above `RELEVANCE_CLOSE_CUTOFF` (default 90%). No probabilities or a failed model call keep the article in the audit (stage `INCONCLUSIVE`). A close waits for step 4 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`. See "Relevance confidence and cutoff". |
 | 4. Related removals | Archive removal window (±14 days), same-subject model matching. | At least three confirmed related items across at least two publishers, or a related item already marked censored by a human auditor, raise `RELATED_REMOVALS`, keeping an otherwise low-interest item in scope. Without a pattern, a measured same-publisher partial copy holding at least 50% of the original text gives `LIKELY_MOVED`; otherwise a qualifying same-publisher rewrite gives `LIKELY_MOVED`, then a below-floor partial copy adds a relocation note to `LIKELY_LOW_PUBLIC_INTEREST`. Missing archive evidence does not manufacture a pattern. Strong key terms are lone acronyms (not all-caps header runs or labels) and two-word names (not company or legal-form pairs such as "Anonim Şirketi"); a name matches only from a word start. |
 | 5. Source | Original URL, article citations, source search. | A live original with measured text overlap ends as `NOT_REMOVED`. A cited-source 404/410 may supply `SOURCE_DEAD`; access blocks and fetch refusals cannot. A live cited page counts as the same story, and becomes a web-search lead, only when it holds at least 20% of the archived text (the sibling line); below that it is reported as not shown to be the same story. |
 | 6. Web search | Search queries, archive/source leads, fetched page evidence and structured model outputs. | Prompts preserve the first budgeted live pages and append the best rewrite if absent. Models identify candidate matches; measured grounding first applies the existing relocation rule, promoting a demoted rewrite only if no other same-publisher match qualifies. The deterministic decision function selects the verdict. All failed model attempts mean `AUDIT_FAILED`. |
@@ -263,13 +263,63 @@ so stopping mid-step retains already-emitted steps and cancels the pending delay
 The seed includes a separate cancelled example alongside the existing queued,
 running and service-interrupted examples.
 
+## Relevance confidence and cutoff
+
+The relevance step decides whether an article is in scope for an archive of removed
+journalism. A human "Discard" in the archive means "not relevant for the archive", not "of no
+public interest", so the step no longer asks for a public-affairs judgment. It asks the model
+three small factual questions (prompt `relevance`, fields in this order):
+
+- `domestic_powerful_party`: a Turkish or Azerbaijani party with real power or national fame
+  is at the centre of the article;
+- `exposes_powerful_party`: the article states an allegation, criticism, embarrassing fact or
+  private detail about that party;
+- `sensitive_subject`: the article is mainly about a subject that is restricted now (political
+  trials, security operations with a political side, protests, prisons, questioned deaths,
+  women's or LGBT rights, minorities, press freedom, military or intelligence matters).
+
+It also writes `subject`, `exposure` and its own `is_relevant`; that last answer is stored for
+reference and never decides. The call runs at temperature 0 with `logprobs` and 10
+`top_logprobs`. For each of the three booleans, P(true) is the share of "true" among the
+"true" and "false" alternatives at the token where its value starts. The decision is code:
+
+    P(in)  = 1 - (1 - P(party) x P(exposes)) x (1 - P(sensitive))
+    P(out) = 1 - P(in)
+
+The article closes as low interest only when P(out) >= `RELEVANCE_CLOSE_CUTOFF` (default
+0.90; valid range above 0.5 up to 1.0, other values stop startup). At 0.90 a close needs the
+model to be at least 90% sure the article is neither an exposure of a powerful party nor a
+restricted subject. Raising the cutoff closes fewer articles and sends more to the later
+steps; lowering it closes more and risks closing censored ones. Anything not closed continues
+as in scope. Fail closed: when the provider returns no token probabilities, when any of the
+three is missing, or when the call fails, the article stays in the audit and the stage is
+`INCONCLUSIVE` with a plain explanation; the run continues. A provider without logprobs
+therefore never closes anything here.
+
+Each run stores on the relevance step (`details`): the three answers with their P(true),
+`subject`, `exposure`, `model_is_relevant`, `p_out`, `cutoff`, `decision` (`closed`, `kept`,
+`kept_no_confidence`, `kept_model_failed`), `prompt_sha256` (matches the prompt version's
+SHA-256) and `method`. The cutoff is also part of the run's workflow snapshot.
+
+The actor and subject lists sit in one block, `workflow/relevance_lists.py`, from which
+`prompts.py` composes the prompt. They are hand-written from the 2026-12 measurement, to be
+maintained from the archive's own removal records later. Any edit to them or to the prompt
+changes what gets closed: re-measure before merging. The source default's SHA-256 is pinned in
+a test for that reason.
+
+Measured with the shipped prompt and this decision rule at the 0.90 cutoff: on 78 unseen
+archive cases (44 human discards, 34 censored) 29 discards closed and no censored article; on
+the 108-case iteration set (77 / 31) 47 discards closed and no censored article. Relevance cannot separate
+discards that themselves expose a powerful party or touch a restricted subject; those need
+removal evidence from the later steps.
+
 ## Exact review record
 
 Each step stores lean inputs by name, output, duration, model calls and evidence events.
 Article-reading steps record `article.ref: "run.input.removed_article"` with URL,
 title, publication date, content character count and SHA-256, without article text.
 Classification adds catalog topic/genre counts, serialized bytes and SHA-256;
-similarity adds archive availability; relevance adds the prose head length.
+similarity adds archive availability; relevance adds the prose head length, the cutoff and the prompt's SHA-256.
 Related removals adds the classification gist, relevance flag, text head lengths,
 the actual archive anchor/window when available, and the publish date its model prompt
 carried (the archive's date when its record was valid, otherwise the submitted one).
@@ -326,10 +376,10 @@ The five model-using steps (classification, relevance, related removals, source 
 
 `MODEL_RESPONSE_FORMAT=json_schema` preserves the existing schema request. `json_object` sends `{"type":"json_object"}` and appends this fixed instruction to the system prompt, separated by two newlines: `Return only a JSON object that conforms to the following JSON schema:` followed by a newline and the result type's JSON schema (sorted keys). Pydantic output validation and non-finite-number rejection remain identical. String-only calls retain their existing request without a response format.
 
-`auto` first tries `json_schema`. Only an SDK `BadRequestError`/`UnprocessableEntityError` with HTTP 400/422 triggers one retry of that call using `json_object`. The fallback is remembered by model name across runs for the lifetime of this single-process engine. Other errors and invalid model output never trigger this retry. Each attempt has its own trace, including the response mode actually used; rejected attempts retain only their exception type. Failure continues through the existing stage failure rules, including relevance failures ending as `AUDIT_FAILED`.
+`auto` first tries `json_schema`. Only an SDK `BadRequestError`/`UnprocessableEntityError` with HTTP 400/422 triggers one retry of that call using `json_object`. The fallback is remembered by model name across runs for the lifetime of this single-process engine. Other errors and invalid model output never trigger this retry. Each attempt has its own trace, including the response mode actually used; rejected attempts retain only their exception type. Failure continues through the existing stage failure rules; a failed relevance call keeps the article in the audit (see "Relevance confidence and cutoff").
 
 Format 3 definitions contain `models: {provider, response_format, default, steps}` with all five effective names. API assignments share the prompt activation lock and atomically save their workflow with the assignment. A run builds private agents from both its captured prompts and models. Returning to an earlier mapping restores its workflow ID when the rest of the definition matches. Assignment author/note/timestamp and API credentials do not affect the fingerprint. Existing installations receive a new workflow ID on restart because the format changes, even though defaults and verdict semantics are unchanged. Benchmark deliberate provider/model changes before relying on equivalence.
 
 ## Intentional rewrite differences
 
-LangGraph replaces the sequential orchestrator; a small OpenAI-compatible structured JSON adapter replaces pydantic-ai. Prompts, textual thresholds and the central verdict rules were retained at the migration, except that the relevance prompt's example headlines were replaced with fabricated equivalents before publishing. The relevance prompt has since been rewritten around public affairs instead of wrongdoing; its example headlines are invented and deliberately cover different subjects from the benchmark set. Model transport/schema behavior can still affect predictions; benchmark before trusting equivalence. Failure descriptions and skip explanations can differ. Old comment rendering, publishing jobs and apply ledgers are not part of this service. Input `similar_articles` remains accepted for structural compatibility, but archive similarity lookup supplies the step-2 candidates, as in the archived implementation.
+LangGraph replaces the sequential orchestrator; a small OpenAI-compatible structured JSON adapter replaces pydantic-ai. Prompts, textual thresholds and the central verdict rules were retained at the migration, except that the relevance prompt's example headlines were replaced with fabricated equivalents before publishing. The relevance prompt has since been rewritten twice: around public affairs, then as three small questions decided in code with a confidence cutoff; its example headlines are invented and deliberately cover different subjects from the benchmark set. Model transport/schema behavior can still affect predictions; benchmark before trusting equivalence. Failure descriptions and skip explanations can differ. Old comment rendering, publishing jobs and apply ledgers are not part of this service. Input `similar_articles` remains accepted for structural compatibility, but archive similarity lookup supplies the step-2 candidates, as in the archived implementation.

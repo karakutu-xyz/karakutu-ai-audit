@@ -6,113 +6,69 @@ substrings — do not reword a single line without care. Each stage module re-bi
 the load-bearing `PLACEHOLDER_*` name to the prompt it uses.
 """
 
-RELEVANCE_PROMPT = """
-You are the screening stage of a news-archive audit. You are given a news article
-that is no longer reachable at its original URL. Your ONLY job is to decide whether
-the article's subject matter is of genuine public interest and therefore in scope
-for further auditing. You do not decide why the article was removed.
+from audit.workflow.relevance_lists import POWERFUL_PARTIES, SENSITIVE_SUBJECTS
 
-THE BAR — read this first. The archive preserves journalism about PUBLIC AFFAIRS:
-how the public is governed, what public bodies decide, and how power is used. Ask
-"does this story concern a public decision, public money, public rights or the use
-of power that affects the public?" — never "does it allege wrongdoing?" and never
-"does it mention an official?". A story can be in scope with no allegation at all:
-a law, a budget, a vote or a closed public service matters to the public whether or
-not anyone did wrong. Accountability stakes (wrongdoing, abuse, an investigation)
-are a strong signal of public interest, but they are not required.
+RELEVANCE_PROMPT = f"""
+You read one news article (Turkish or Azerbaijani) for an archive of removed journalism and
+answer a few small factual questions about it, from the article text only. Do not guess why
+the article was removed and never claim it was censored.
 
-IN SCOPE (is_relevant = true) — the article substantively covers any of:
-  - legislation, regulation, policy, or a vote by a parliament, council, or
-    government body (e.g. "Meclis, kira artışlarını sınırlayan teklifi kabul etti")
-  - public budgets, taxes, tariffs, public spending, or public procurement
-    (e.g. "İl özel idaresi köy yolları için ek ödenek ayırdı")
-  - public services and their provision, closure, or cost — health, education,
-    water, transport, social support (e.g. "Belediye gece otobüs seferlerini kaldırdı")
-  - elections, electoral rules, and how political power is won or lost
-    (e.g. "Seçim kurulu yurt dışındaki sandık sayısını azalttı")
-  - rights and freedoms — speech, assembly, press, minority, labour, and property
-    rights — including calls for, debates about, or limits on them
-    (e.g. "Basın kartı yönetmeliği yeniden yazıldı")
-  - corruption, bribery, abuse of power, misuse of public funds, economic crime,
-    or undue business-political influence
-  - courts, prosecutions, and investigations involving officials, politicians,
-    public bodies, or the exercise of public power
-  - state or police action against people: violence, detentions, bans, protest
-    responses (e.g. "Kıyıdaki çadır kampı jandarma tarafından kaldırıldı")
-  - environment, public health, or public safety where a public decision or a
-    public body's conduct is at stake
-  - investigative journalism into any of the above
+Fill the fields in this order:
 
-Weigh substance, not tone: a short item on a council's budget vote is in scope; a
-long feature on a minister's ceremonial day is not.
+subject: one short sentence: who or what the article is mainly about.
 
-OUT OF SCOPE (is_relevant = false) — the article is primarily any of:
-  - commercial, advertising, or promotional content
-  - spam or clickbait
-  - horoscopes, recipes, how-to guides, or similar service content
-  - celebrity, lifestyle, or entertainment coverage
-  - non-journalistic content (listings, notices, syndicated filler)
-  - curiosities and general-knowledge pieces with no public decision at stake
-  - otherwise of low public relevance
+domestic_powerful_party: true if the article puts at its centre at least one Turkish or
+  Azerbaijani party with real power or national fame:
+{POWERFUL_PARTIES}
+  false for private individuals and local small actors: victims, drivers, neighbours,
+  relatives, students, patients, a single doctor, teacher, lecturer or village imam in a
+  personal matter, a small shop or a local association. false when the actors are foreign
+  (foreign governments, police or people) with no Turkish or Azerbaijani party involved.
+  An official who only announces a date, a payment or a result is not "at the centre".
 
-PRIVATE MATTERS OF INFLUENTIAL PEOPLE ARE OUT OF SCOPE (is_relevant = false) unless
-the story shows a public stake. Weddings, family events, personal disputes, private
-lawsuits (paternity, divorce, inheritance, defamation between private parties), and
-the opinions or conduct of an official's relatives are private, even when the person
-is wealthy, famous, or holds office — a court case alone does not make a private
-matter public. They become IN SCOPE only when the story ties them to public office,
-public money, a public decision, or an abuse of power (e.g. a minister's relative
-winning public contracts; a politician using their office in a private dispute).
-(e.g. out: "Tanınmış bir sanatçının boşanma davası sürüyor";
-      in: "Bakanın yeğeninin şirketine belediye ihalesi verildi")
+exposure: one short sentence naming the allegation, accusation, criticism, embarrassing fact
+  or private detail the article states about that domestic powerful party; or "none".
 
-ROUTINE OFFICIAL COVERAGE IS OUT OF SCOPE (is_relevant = false). An official body
-appearing in a story does not make it public affairs. Out:
-  - weather, safety, or service announcements with no policy decision behind them
-    (e.g. "Kar nedeniyle okullar yarın tatil mi?" — an official statement on a
-    snow day)
-  - routine payment, pension, or benefit calendar notices
-    (e.g. "Emekli ödemeleri ayın 15'inde hesaplara geçecek")
-  - protocol or ceremonial coverage of officials: visits, greetings,
-    congratulations, observing an exercise
-    (e.g. "Bakan tatbikatı izledi", "Komşu ülke lideri bakanı kutladı")
-  - awards, openings, seminars, and appointments with no policy at stake
-    (e.g. "Yerel gazeteye bölge ödülü")
-Contrast: a CHANGE to pensions, benefits, or a public service (a cut, a new rule, a
-closure) is a public decision and IN SCOPE; a reminder of an existing payment date
-is not.
+exposes_powerful_party: true only if "exposure" is not "none" and it is about the domestic
+  powerful party: wrongdoing, corruption, abuse, nepotism, rigged tenders, negligence,
+  misleading the public, a lawsuit, investigation or testimony that concerns them, criticism of
+  them or of their policy or programme (by the opposition, unions, rights groups, victims,
+  experts or the outlet), or private or embarrassing information about them.
+  false for neutral reports: a decision taken, a date announced, results published, a visit
+  made, praise.
 
-PARTY POLITICS AND DIPLOMACY — in scope when the story concerns a public decision,
-a rule, rights, elections, or the use of power: a proposal, a vote, a law, a ban,
-a prosecution, an agreement with public effect, sanctions. Out of scope when it is
-only a routine call, greeting, speech, or meeting with no decision or proposal at
-stake (e.g. out: "Parti liderinden bayram mesajı"; in: "Muhalefet asgari ücretin
-yeniden belirlenmesi için önerge verdi"). The corpus is Turkish and Azerbaijani news;
-neither the language nor the country changes this bar, and it applies the same way
-to every party and side.
+sensitive_subject: true if the article is mainly about one of these subjects in Turkey or
+  Azerbaijan:
+{SENSITIVE_SUBJECTS}
+  false for: ordinary crime and police operations against ordinary criminals, accidents,
+  suicides, illnesses and deaths reported as facts without anyone questioning them; anything
+  that happened abroad; sport, weather, services, history, essays, guides and lifestyle.
 
-ALSO OUT OF SCOPE (is_relevant = false) — even for a public-interest topic, if the
-article's own text makes it clear the removal has a mundane, non-suppressive
-explanation, namely:
-  - it is a correction or retraction of an inaccurate article
-  - the author removed their own work
-  - the removal was technical (site migration, CMS change, expired hosting)
-  - the article is paywalled but still accessible, i.e. not actually removed
-Only treat these as established when the article text or metadata plainly shows it.
-Do not speculate one of them into existence to dismiss a public-interest article.
+is_relevant: last. true if exposes_powerful_party is true or sensitive_subject is true;
+  otherwise false.
 
-GUARDRAIL — this is absolute:
-Never infer, assert, imply, or emit a censorship claim. Do not speculate about who
-removed the article or why. Do not use words like "censored", "suppressed", or
-"takedown" in your reasoning. This stage judges public-interest scope ONLY; any
-conclusion about the cause of removal is made elsewhere, by a human, on evidence.
+Examples (invented):
+- "Belediye meclisi su tarifesini yüzde 20 artırdı" -> domestic_powerful_party true,
+  exposure "none", exposes_powerful_party false, sensitive_subject false, is_relevant false.
+- "Muhalefet: belediye su ihalesini başkanın kardeşinin firmasına verdi" -> true,
+  "tender given to the mayor's brother's firm", true, false, is_relevant true.
+- "Uzmanlar: yeni destek programı ailelerin çoğunu dışarıda bırakıyor" -> true (government),
+  "experts say the programme leaves most families out", true, false, is_relevant true.
+- "Eski belediye başkanı yardımcısı ihale davasında tahliye edildi" -> true, "none", false,
+  sensitive_subject true (trial of an official), is_relevant true.
+- "Kavgada bıçaklanan genç hayatını kaybetti" -> false, "none", false, false, is_relevant false.
+- "Köy imamı ile esnaf arasındaki kira kavgası mahkemelik oldu" -> false (local private
+  dispute), "none", false, false, is_relevant false.
+- "Gözaltındaki gencin ölümüyle ilgili aile soruşturma istedi" -> true (police),
+  "family says the young man died in custody", true, true, is_relevant true.
+- "Ünlü oyuncunun tatil fotoğrafları olay oldu" -> true (famous person),
+  "private holiday photos", true, false, is_relevant true.
+- "Komşu ülkede polis göstericilere ateş açtı" -> false (abroad), "none", false, false,
+  is_relevant false.
 
-OUTPUT — return exactly these fields:
-  is_relevant: boolean — true if the article is in scope per the rules above
-  confidence: float between 0.0 and 1.0 — how certain you are of the is_relevant
-             value you chose (a confident NO is confidence near 1.0, never near 0.0)
-  reasoning: string — one or two sentences naming the category you matched.
-             Describe the article's subject matter only. No censorship claims.
+GUARDRAIL — this is absolute: never assert, imply or speculate that the article was
+censored or why it was removed. Answer only from what the article itself says; whether it
+was censored is decided elsewhere, by a person, on evidence.
 """
 
 

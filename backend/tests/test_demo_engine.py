@@ -118,9 +118,14 @@ async def test_accepts_captured_prompts_and_labels_per_step_models():
     by_name = {step["name"]: step for step in result["steps"]}
     if by_name["relevance"]["model_calls"]:
         assert by_name["relevance"]["model"] == "fabricated-screen"
-        assert by_name["relevance"]["model_calls"][0]["request"]["model"] == "fabricated-screen"
+        request = by_name["relevance"]["model_calls"][0]["request"]
+        assert request["model"] == "fabricated-screen"
+        assert request["messages"][0]["content"] == "Fabricated prompt"
+        assert request["response_format"]["json_schema"]["name"] == "RelevanceAnswer"
+        assert set(by_name["relevance"]["model_calls"][0]["parsed_output"]) == {
+            "subject", "domestic_powerful_party", "exposure", "exposes_powerful_party",
+            "sensitive_subject", "is_relevant"}
     assert by_name["similarity"]["model"] is None
-    assert "Fabricated prompt" not in json.dumps(result)
 
 
 async def test_a_few_fabricated_urls_produce_different_verdicts():
@@ -139,7 +144,7 @@ async def test_unseeded_article_uses_its_normalized_ref_for_the_demo_scenario():
     equivalent.removed_article.url = "HTTPS://EXAMPLE.INVALID/demo/5#fictional-fragment"
     equivalent.removed_article.title = "Another fictional title at the same article ref"
     equivalent.removed_article.content = "A revised fictional report."
-    repeated = await engine.run(equivalent)
+    repeated = await engine.run(equivalent, prompts={"relevance": "Fictional prompt"})
     assert original["response"] == repeated["response"]
     assert original["synthetic"] is True
     assert "simulated results, not real evidence" in original["response"]["findings"]

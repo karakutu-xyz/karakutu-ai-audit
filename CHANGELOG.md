@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Relevance now asks three small questions (powerful domestic party at the centre, exposes
+  it, restricted subject) at temperature 0 and decides in code from their token
+  probabilities. An article closes as low interest only when P(out) reaches
+  `RELEVANCE_CLOSE_CUTOFF` (default 0.90); everything else stays in the audit. Missing
+  probabilities or a failed relevance call now keep the article in the audit instead of
+  failing the run. Each run stores the three answers, P(out), the cutoff and the prompt's
+  SHA-256 on the step. The actor and subject lists sit in one reviewable block
+  (`workflow/relevance_lists.py`). This is a verdict change: more discards close as low
+  interest, and articles that used to fail on a relevance error now continue.
+
 - Enforce provider result-storage limits in fetch and step inputs, including
   full-evidence runs, and remember all API query failures for the rest of an audit. Treat Mojeek
   application errors as refusals. Share a three-query budget across cited-source

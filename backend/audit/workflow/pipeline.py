@@ -6,7 +6,7 @@
                           a measured republication ends the audit as MOVED (steps 3–6 skipped)
     3. relevance          out of scope? — may exit as LIKELY_LOW_PUBLIC_INTEREST or,
                           with a measured same-publisher partial copy holding ≥50% or a
-                          qualifying rewrite, LIKELY_MOVED …
+                          qualifying rewrite, LIKELY_MOVED; uncertainty or model failure keeps scope …
     4. related_removals   … unless other articles on the SAME subject vanished from the archive
                           within ±14 days: the RELATED_REMOVALS flag keeps the audit in scope
                           (operator's rule). Never fails the audit.
@@ -71,7 +71,7 @@ def _low_interest_response(
     """End an out-of-scope audit while retaining a partial relocation or rewrite."""
     candidate = _best_partial_relocation(sim)
     verdict = Verdict.LIKELY_LOW_PUBLIC_INTEREST
-    findings = f"Removed article judged not of public interest: {relevance.reasoning} "
+    findings = f"The relevance screen met the closing cutoff: {relevance.reasoning} "
     if candidate is not None and candidate.old_in_new >= LOW_INTEREST_RELOCATION_FLOOR:
         deciding_candidate = candidate
         rewrite = None
@@ -150,8 +150,9 @@ def _audit_failed(reason: str, *, stages: List[StageResult],
     """AUDIT_FAILED: the audit did NOT run. Not a result — the article must be re-run.
 
     Kept deliberately distinct from INCONCLUSIVE: a crashed audit filed as "we found nothing"
-    is a silent false negative. Any model-failure path (relevance or web-search) ends here
-    rather than as a 500 or a fabricated verdict.
+    is a silent false negative. A web-search model failure ends here rather than as a
+    500 or a fabricated verdict. Relevance model failure instead keeps the article
+    in scope and continues the audit.
     """
     return AuditResponse(
         verdict=Verdict.AUDIT_FAILED,

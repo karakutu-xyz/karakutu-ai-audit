@@ -112,12 +112,12 @@ def test_make_targets_take_their_own_project_names():
 
 def test_fake_model_answers_json_object_requests_from_the_prompt_schema():
     from audit.model import JSON_SCHEMA_INSTRUCTION
-    from audit.workflow.relevance import RelevanceResult
+    from audit.workflow.relevance import RelevanceAnswer
     from audit.workflow.web_search import WebSearchResult
 
     fake = load_fake_model()
     assert fake.SCHEMA_MARKER in JSON_SCHEMA_INSTRUCTION
-    for result_type in (RelevanceResult, WebSearchResult):
+    for result_type in (RelevanceAnswer, WebSearchResult):
         system = "Fictional instructions." + JSON_SCHEMA_INSTRUCTION + json.dumps(
             result_type.model_json_schema(), sort_keys=True)
         reply = fake.answer([{"role": "system", "content": system}, {"role": "user", "content": "x"}])
