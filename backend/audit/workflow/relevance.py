@@ -75,11 +75,15 @@ def _value_probability(token) -> float | None:
     "false"). Everything else (true variants, prefixes, syntax-bearing tokens, unlisted mass)
     counts as possibly true. P(in) rises with each P(true), so this can only keep more
     articles in the audit. The chosen token must be a whole boolean (whitespace aside) and
-    appear among its own alternatives with positive mass; any non-finite or positive log probability, or listed
-    mass above one, makes the field unavailable.
+    appear among its own alternatives with positive mass; any non-finite or positive log
+    probability (its own or an alternative's), or listed mass above one, makes the field
+    unavailable.
     """
     chosen = _get(token, "token", "") if token is not None else ""
     if chosen.strip() not in ("true", "false"):
+        return None
+    own = _get(token, "logprob")
+    if own is not None and (not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0):
         return None
     false_mass = other_mass = total = 0.0
     chosen_listed = False
