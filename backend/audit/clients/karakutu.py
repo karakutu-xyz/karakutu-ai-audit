@@ -38,8 +38,11 @@ class KarakutuClient:
             self.state = 'rejected'
         elif event['error_type']:
             status = event.get('retry_status') or event['status']
-            self.state = ('rejected' if event['error_type'] == 'HTTPStatusError'
-                          and status in (401, 403) else 'unreachable')
+            if event['error_type'] == 'HTTPStatusError' and status in (404, 410):
+                self.state = 'ok'
+            else:
+                self.state = ('rejected' if event['error_type'] == 'HTTPStatusError'
+                              and status in (401, 403) else 'unreachable')
         else:
             self.state = 'ok'
 

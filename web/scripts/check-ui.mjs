@@ -1607,6 +1607,7 @@ test("Settings waits for service and workflow content, or ends on either error",
     } }, ["On (up to 5 per poll)", "found 7, new 4, queued 2", "unreadable 3",
       "History could not be saved"]],
     ...["import_in_progress", "queue_paused", "archive_error",
+      "model_disabled", "model_unavailable",
       "archive_page_failed", "archive_page_malformed", "archive_page_cap",
       "poll_error"].map(
       (reason) => [{ ...pollingFixture, last: {
@@ -1616,6 +1617,7 @@ test("Settings waits for service and workflow content, or ends on either error",
       } }, ["skipped:", {
         import_in_progress: "Import in progress", queue_paused: "Queue paused",
         archive_error: "Archive read failed", poll_error: "Polling failed",
+        model_disabled: "Model disabled", model_unavailable: "Model not reachable",
         archive_page_failed: "Archive page read failed",
         archive_page_malformed: "Archive page malformed",
         archive_page_cap: "Archive page limit reached",

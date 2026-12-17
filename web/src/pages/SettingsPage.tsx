@@ -45,6 +45,8 @@ const pollReasons: Record<PollHistoryReason, string> = {
   poll_error: "Polling failed",
   import_in_progress: "Import in progress",
   queue_paused: "Queue paused",
+  model_disabled: "Model disabled",
+  model_unavailable: "Model not reachable",
 };
 
 const gapCauses: Record<PollGapCause, string> = {

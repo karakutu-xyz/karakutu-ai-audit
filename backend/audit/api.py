@@ -28,7 +28,7 @@ from audit.config import MODEL_STEPS, Settings, canonical_request_host
 from audit.db import ArticleStoreError, PromptStoreError, Store
 from audit.domain import AuditRequest, Verdict
 from audit.engine import AuditEngine
-from audit.poller import ARCHIVE_TEXT_RETRY_SECONDS, ArchivePoller, enable_cycle_log, store_in_thread
+from audit.poller import ArchivePoller, archive_text_failed, enable_cycle_log, store_in_thread
 from audit.record import RecordError, build_result
 from audit.provenance import build_base, models_from_config, with_prompts
 from audit.schemas import (
@@ -276,6 +276,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             app.state.article_import_lock = asyncio.Lock()
             # None marks a successful read; a deadline marks a retryable failure.
             app.state.article_fill_attempts = {}
+            app.state.article_fill_failures = {}
             app.state.article_fill_clock = time.monotonic
             store.interrupt_incomplete()
             if test_mode:
@@ -288,7 +289,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             app.state.workflow_base = build_base(audit_engine.public_config)
             app.state.workflow = store.save_workflow(with_prompts(app.state.workflow_base, active_texts(), current_models()))
             app.state.poller = ArchivePoller(
-                settings, app.state, archive_client(), fill_archive_text, submit)
+                settings, app.state, archive_client(), fill_archive_text, submit,
+                model_ready=model_ready)
             await app.state.poller.load_state()
             if app.state.poller.can_run:
                 enable_cycle_log()
@@ -394,6 +396,12 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         if not settings.model_enabled:
             return [], None
         return await app.state.audit_engine.available_models()
+
+    async def model_ready():
+        if not settings.model_enabled:
+            return "model_disabled"
+        _, error = await available_models()
+        return "model_unavailable" if error is not None else None
 
     @app.get("/api/models", response_model=ModelList)
     async def models_list():
@@ -765,8 +773,11 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                     pass
                 finally:
                     # Cancellation is retryable too, rather than poisoning this identity.
-                    attempts[identity] = (None if readable else
-                        app.state.article_fill_clock() + ARCHIVE_TEXT_RETRY_SECONDS)
+                    if readable:
+                        attempts[identity] = None
+                        app.state.article_fill_failures.pop(identity, None)
+                    else:
+                        archive_text_failed(app.state, identity)
                 if refresh and not stored:
                     return None
             result = article_or_404(ref)

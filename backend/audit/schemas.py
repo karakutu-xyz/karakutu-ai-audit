@@ -98,7 +98,8 @@ class SafeErrorResponse(BaseModel):
 
 PollReason = ArchiveState | Literal[
     "archive_page_failed", "archive_page_malformed", "archive_page_cap",
-    "archive_error", "poll_error", "import_in_progress", "queue_paused"]
+    "archive_error", "poll_error", "import_in_progress", "queue_paused",
+    "model_disabled", "model_unavailable"]
 
 # Only saved history accepts the retired label and the fallback for unknown labels.
 PollHistoryReason = PollReason | Literal["archive_incomplete", "unknown_reason"]

@@ -927,6 +927,37 @@ def test_stale_archive_fill_after_concurrent_url_change_is_dropped(tmp_path, dat
         assert client.get("/api/articles/ka-42").json()["content"] == FICTION
 
 
+@pytest.mark.parametrize("text", ["", " \t\n", "Invented updated prose."])
+@pytest.mark.parametrize("versions", [False, True])
+def test_refresh_preserves_saved_text_when_newest_is_blank(database_url, text, versions):
+    store = Store(database_url)
+    try:
+        url = "https://paper.example/fictional-refresh"
+        store.import_articles([{"article_id": 42, "url": url}])
+        identity = {"expected_url": url, "expected_archive_id": "42"}
+        record = ArticleRecord(id=42, url=url, news_text="Invented saved prose.")
+        assert store.fill_article("ka-42", record, **identity)
+        newest = {"title": "Invented newest title", "news_text": text, "check_date": 2}
+        record = ArticleRecord(id=42, url=url, title=newest["title"],
+            news_text="Ignored top-level prose." if versions else text,
+            versions=[{"news_text": "Ignored older prose.", "check_date": 1}, newest]
+            if versions else [], checks={"entries": [{"status": 404, "check_date": 2}]})
+        assert store.fill_article("ka-42", record, refresh=True, **identity)
+        refreshed = store.article("ka-42")
+        assert refreshed["content"] == (text if text.strip() else "Invented saved prose.")
+        assert refreshed["title"] == "Invented newest title"
+        assert refreshed["removed_at"] == "1970-01-01T00:00:02+00:00"
+        assert len(refreshed["snapshot"]["versions"]) == (2 if versions else 0)
+        # A first fill still saves the newest text as-is, including whitespace.
+        store.import_articles([{"article_id": 43, "url": url + "-first"}])
+        record.id = 43
+        assert store.fill_article("ka-43", record, expected_url=url + "-first",
+                                  expected_archive_id="43")
+        assert store.article("ka-43")["content"] == text
+    finally:
+        store.close()
+
+
 def test_fill_article_rejects_a_different_archive_record(tmp_path, database_url):
     store = Store(database_url)
     try:

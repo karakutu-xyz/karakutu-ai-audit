@@ -208,10 +208,12 @@ that backlog at most N. At most N new runs are submitted in one cycle even if
 older work finishes during it. Each cycle also allows at most N archive text reads
 and 2×N candidate attempts outside cooldown, including failed or empty reads.
 Candidates in cooldown consume neither a read nor an attempt, allowing later
-candidates to progress. When a sweep stops on the read or attempt limit, the next
-cycle resumes after the last candidate it tried and wraps around, so unreadable
+candidates to progress. When a sweep stops on the read or attempt limit or fills
+the queue budget (`batch_queued`), the next cycle resumes after the last candidate
+it tried and wraps around, so unreadable
 older articles cannot use up every cycle's reads. A run of N unreadable texts can
 therefore leave one cycle with nothing queued; the next cycle continues after them.
+Running out of candidates (`no_more_candidates`) resets that sweep position.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
 `reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
 `decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
@@ -220,17 +222,28 @@ filled), `batch_running` (earlier poll runs are still queued or running),
 `read_limit` (the read or attempt bound was reached), `no_more_candidates`,
 `auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
 or rejected stops the sweep with its fixed failure reason (the next sweep resumes
-after that article); metadata import counts
+after that article). An article read returning 404 or 410 means the archive
+answered: its client state remains `ok`, the article counts as unreadable, and
+the sweep continues without archive backoff. Metadata import counts
 and the successful import window remain saved. Queue pause allows metadata registration but skips
-automatic submissions (`queue_paused`). Each candidate refreshes the latest archive
+automatic submissions (`queue_paused`). After those queue checks and before budget
+or candidate reads, a disabled model skips queueing with `model_disabled`; a failed
+model discovery skips it with `model_unavailable`. Both are skipped cycles with
+matching `queue_stop` labels; metadata import and its position still advance,
+without archive backoff. Each candidate refreshes the latest archive
 version through `fill_archive_text`, including when text is already cached, updating
-changed title, text and version references without changing historical run inputs. It
-then re-checks the article and absence of any run under the shared article lock
+changed title, text and version references without changing historical run inputs.
+An empty or whitespace-only refresh never blanks saved non-empty text; metadata
+and version references may still update. The poller then re-checks the article
+and absence of any run under the shared article lock
 before submission with origin `poll`. A failed refresh or missing text creates no run
 and increments `unreadable`, even when stale text is cached. Failed reads share a
-ten-minute cooldown per ref/URL, including empty text, then become retryable. An
+cooldown per ref/URL, including empty text: ten minutes initially, doubling after
+each failure to a maximum of 24 hours. A readable result clears the failure count.
+Deadlines and counts live only in memory and reset on service restart. An
 article whose saved data cannot start a run (for example an unusable date) is
-counted as `unreadable` and cooled down the same way; the sweep moves on. Failed,
+counted as `unreadable` and cooled down the same way, including growing waits for
+repeated submit failures despite readable refreshes; the sweep moves on. Failed,
 stopped and interrupted runs are never retried automatically. Manual audits may
 still re-run articles. Automatic work uses the current workflow and normal engine,
 including real model/search calls when configured; it never writes to the archive.
@@ -622,7 +635,9 @@ breaking run links.
 
 Opening an empty `ka-*` article requests the archive article with checks and versions
 expanded. A successful lazy read happens once per ref/URL pair per service lifetime;
-a failed read becomes retryable after a ten-minute cooldown. A changed URL permits a fresh
+a failed read becomes retryable after a cooldown starting at ten minutes and
+doubling on repeated failures up to 24 hours. Readable results clear the failure
+count; a restart clears both counts and deadlines. A changed URL permits a fresh
 attempt during the same service lifetime. It stores the latest version's `news_text` (or
 top-level text when no versions exist), language, version title/check date/hash
 metadata and the first dead-check date after the last 200, using the shared archive
