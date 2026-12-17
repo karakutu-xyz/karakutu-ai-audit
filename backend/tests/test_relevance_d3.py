@@ -136,7 +136,8 @@ def test_valid_cutoff_reaches_engine_config(monkeypatch, tmp_path, value):
     assert config.relevance_close_cutoff == config.engine_config()["relevance_close_cutoff"] == value
 
 
-@pytest.mark.parametrize("mode", ["success", "no_logprobs", "model_error", "invalid_json"])
+@pytest.mark.parametrize("mode", [
+    "success", "no_logprobs", "model_error", "invalid_json", "probability_error"])
 async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
     requests = []
     prompt = DEFAULTS["relevance"] + "\nFictional active revision."
@@ -182,6 +183,11 @@ async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
     for module, fn in ((classification, cls), (similarity, sim), (related_removals, related),
                        (source, src), (web_search, web)):
         monkeypatch.setattr(module, "run", fn)
+    if mode == "probability_error":
+        # An exception escaping relevance.run reaches the engine's own fallback.
+        def broken(*args, **kwargs):
+            raise ValueError("Fictional unreadable probabilities")
+        monkeypatch.setattr(relevance, "field_probabilities", broken)
     engine.agents = SimpleNamespace(
         classification=None, relevance=relevance.build_agent(engine.model_descriptor("fictional"), prompt),
         related_removals=None, source=None, web_search=None)

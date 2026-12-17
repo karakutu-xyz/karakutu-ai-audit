@@ -118,8 +118,14 @@ def test_scenario_evidence_and_failure_shapes(seeded):
     call = failure["steps"][2]["model_calls"][0]
     assert call["error_type"] == "ValidationError" and call["parsed_output"] is None
     assert call["raw_completion"]["choices"][0]["message"]["content"] == "{invalid demo JSON"
-    assert bool(call["request"]["messages"][0]["content"] ==
-                store.prompt_version("relevance", 3)["text"])
+    reference = failure["steps"][2]["input"]["reference"]
+    assert failure["steps"][2]["output"]["details"]["reference"] == reference
+    assert call["request"]["messages"][0]["content"] == (
+        f"Reference: {reference}\n\n" + store.prompt_version("relevance", 3)["text"])
+    low_relevance = low["steps"][2]
+    assert low_relevance["output"]["details"]["reference"] == low_relevance["input"]["reference"]
+    assert low_relevance["model_calls"][0]["request"]["messages"][0]["content"].startswith(
+        f"Reference: {low_relevance['input']['reference']}\n\n")
     web_calls = store.run("run_demo_web_failure")["steps"][-1]["model_calls"]
     assert len(web_calls) == 3 and all(c["error_type"] for c in web_calls)
     assert len({c["request"]["messages"][1]["content"] for c in web_calls}) == 3
@@ -199,7 +205,10 @@ def test_prompt_history_and_exact_workflow_records(seeded):
                     model = expected_models[step["name"]]
                     assert call["request"]["model"] == call["response_model"] == call["raw_completion"]["model"] == model
                     name = ("classification_coarse" if index == 0 else "classification_fine") if step["name"] == "classification" else step["name"]
-                    assert bool(call["request"]["messages"][0]["content"] == expected_prompts[name])
+                    expected = expected_prompts[name]
+                    if name == "relevance":
+                        expected = f"Reference: {step['input']['reference']}\n\n{expected}"
+                    assert bool(call["request"]["messages"][0]["content"] == expected)
     before = _prompt_rows(store)
     assert seed(url) == counts
     assert _prompt_rows(store) == before

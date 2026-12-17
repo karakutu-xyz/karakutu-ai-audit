@@ -281,7 +281,8 @@ class AuditEngine:
                 out = await relevance.run(article, agent, cutoff=cutoff)
             except Exception:
                 out = relevance.decide(None, {}, cutoff=cutoff, system_prompt=getattr(
-                    agent, 'system_prompt', relevance.PLACEHOLDER_RELEVANCE_PROMPT))
+                    agent, 'system_prompt', relevance.PLACEHOLDER_RELEVANCE_PROMPT),
+                    reference=relevance.article_reference(article.url or ''))
             outcome = (StageOutcome.INCONCLUSIVE if out.confidence is None else
                        StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL)
             return StageResult(stage=stage, outcome=outcome, confidence=out.confidence,

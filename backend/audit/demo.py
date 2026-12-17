@@ -218,8 +218,8 @@ class _Trace:
         for name in NAMES[len(self.steps):]:
             self.add(pipeline._skipped(StageName(name), reason))
 
-    def call(self, prompt_name, result, *, failed=False, user=None, max_tokens=400):
-        return _model_call(self.prompts[prompt_name], user or f"DEMO article: {self.article.title}\n{self.article.content}",
+    def call(self, prompt_name, result, *, failed=False, user=None, max_tokens=400, system=None):
+        return _model_call(system or self.prompts[prompt_name], user or f"DEMO article: {self.article.title}\n{self.article.content}",
                            result, self.models[NAMES[len(self.steps)]], failed=failed, max_tokens=max_tokens)
 
 
@@ -298,14 +298,16 @@ def _relevance(t: _Trace, relevant: bool, *, failed=False):
         exposes_powerful_party=relevant, sensitive_subject=False, is_relevant=relevant)
     probabilities = dict(zip(relevance.PROBABILITY_FIELDS,
                              (0.99, 0.99, 0.01) if relevant else (0.01, 0.01, 0.01)))
+    reference = relevance.article_reference(t.article.url or "")
     out = relevance.decide(None if failed else answer, {} if failed else probabilities,
-                           system_prompt=t.prompts["relevance"])
+                           system_prompt=t.prompts["relevance"], reference=reference)
     result = StageResult(
         stage=StageName.RELEVANCE,
         outcome=StageOutcome.INCONCLUSIVE if failed else
                 StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL,
         confidence=out.confidence, explanation=out.reasoning, details=out.details)
-    call = t.call("relevance", answer, failed=failed)
+    call = t.call("relevance", answer, failed=failed,
+                  system=relevance.call_system_prompt(t.prompts["relevance"], reference))
     call["request"].update(logprobs=True, top_logprobs=10)
     if not failed:
         call["raw_completion"]["choices"][0]["logprobs"] = "omitted"
