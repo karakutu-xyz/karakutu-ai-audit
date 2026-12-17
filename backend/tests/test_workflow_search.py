@@ -70,9 +70,12 @@ async def test_query_failure_counts_and_explanations(monkeypatch, failures):
                         'searched. Only archive candidates (1) and cited-source leads (1) '
                         'were available. ')
     elif failures:
-        assert note == '1 of 3 search queries failed. '
+        assert note == ('Web search was degraded: 1 of 3 search queries failed, so part '
+                        'of the web was not searched. ')
+        assert 'could not be fully checked, not that it is absent' in findings
     else:
         assert not note
+        assert 'could not be fully checked' not in findings
     details = pipeline._web_details(evidence)
     for key in ('search_queries', 'search_queries_failed', 'web_hits',
                 'archive_candidates', 'cited_source_leads', 'hits_searched'):
@@ -151,6 +154,8 @@ def test_failure_prefix_also_precedes_positive_verdicts(evidence, verdict):
     actual, findings = pipeline._decide(web)
     assert actual == verdict
     assert findings.startswith(web_search.search_failure_note(web))
+    # Only an inconclusive result gets the could-not-check sentence.
+    assert ('could not be fully checked' in findings) == (verdict == Verdict.INCONCLUSIVE)
 
 
 async def test_model_failure_keeps_search_diagnostics(monkeypatch):

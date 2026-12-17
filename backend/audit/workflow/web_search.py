@@ -191,7 +191,8 @@ def search_failure_note(web: WebSearchEvidence) -> str:
             f"Only archive candidates ({web.archive_candidates}) and cited-source "
             f"leads ({web.cited_source_leads}) were available. "
         )
-    return f"{web.search_queries_failed} of {web.search_queries} search queries failed. "
+    return (f"Web search was degraded: {web.search_queries_failed} of {web.search_queries} "
+            "search queries failed, so part of the web was not searched. ")
 
 
 # --- agent builder -----------------------------------------------------------
