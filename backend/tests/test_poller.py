@@ -76,6 +76,31 @@ def runs(app):
         return list(session.scalars(select(Run).order_by(Run.created_at, Run.id)))
 
 
+@pytest.mark.parametrize("listed", [False, True])
+async def test_model_change_during_reads_is_checked_before_submit(tmp_path, listed):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        poller, probes = app.state.poller, []
+
+        async def available_models():
+            probes.append(dict(app.state.model_assignments))
+            return ["fabricated", *(["new-fabricated"] if listed else [])], None
+
+        app.state.audit_engine.available_models = available_models
+        read = poller.fill_archive_text
+
+        async def fill_and_reassign(*args, **kwargs):
+            # A person changes a step's model while the archive read is in flight.
+            app.state.model_assignments = {"relevance": "new-fabricated"}
+            return await read(*args, **kwargs)
+
+        poller.fill_archive_text = fill_and_reassign
+        cycle = await poller.run_cycle()
+        assert len(probes) == 2 and probes[1] == {"relevance": "new-fabricated"}
+        assert cycle["reason"] == (None if listed else "model_unavailable")
+        assert cycle["queued"] == len(runs(app)) == (1 if listed else 0)
+
+
 async def test_empty_newest_version_keeps_saved_text_as_audit_input(tmp_path):
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):

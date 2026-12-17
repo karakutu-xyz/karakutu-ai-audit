@@ -67,10 +67,13 @@ def sweep_key(ref):
 
 class ArchivePoller:
     def __init__(self, settings, state, client, fill_archive_text, submit, *,
-                 model_ready=None, clock=utc_now, sleep=asyncio.sleep, startup_delay=1):
+                 model_ready=None, model_signature=None, clock=utc_now, sleep=asyncio.sleep, startup_delay=1):
         self.settings, self.state, self.client = settings, state, client
         self.fill_archive_text, self.submit = fill_archive_text, submit
         self.model_ready = model_ready
+        # The current workflow's model assignments; readiness holds only for those.
+        self.model_signature = model_signature
+        self.checked_models = None
         self.clock, self.sleep, self.startup_delay = clock, sleep, startup_delay
         self.controls = PollControls(settings, state.store)
         self.controls_lock = asyncio.Lock()
@@ -172,6 +175,22 @@ class ArchivePoller:
         except Exception:
             # Keep the last known list if storage is temporarily unavailable.
             self.gaps_stale = True
+
+    async def model_reason(self):
+        """None when the current workflow's models can run audits, else a fixed label."""
+        if self.model_ready is None:
+            return None
+        signature = self.model_signature() if self.model_signature else None
+        try:
+            reason = await self.model_ready()
+        except Exception:
+            reason = "model_unavailable"
+        if (reason is None and self.model_signature is not None
+                and self.model_signature() != signature):
+            # Assignments changed while probing: the answer was for another workflow.
+            reason = "model_unavailable"
+        self.checked_models = signature
+        return reason
 
     def archive_failure(self, fallback="archive_error"):
         state = getattr(self.client, "state", None)
@@ -366,14 +385,10 @@ class ArchivePoller:
             return None
         if self.state.queue_paused:
             return "queue_paused"
-        if self.model_ready is not None:
-            try:
-                reason = await self.model_ready()
-            except Exception:
-                reason = "model_unavailable"
-            if reason is not None:
-                self.queue_stop = reason
-                return reason
+        reason = await self.model_reason()
+        if reason is not None:
+            self.queue_stop = reason
+            return reason
         store = self.state.store
         budget = values.auto_audit_max_per_poll - store.active_poll_runs()
         if budget <= 0:
@@ -444,6 +459,14 @@ class ArchivePoller:
                 if (article is None or article["category"] != "live"
                         or not article["content"].strip() or store.has_article_run(ref)):
                     continue
+                if (self.model_signature is not None
+                        and self.model_signature() != self.checked_models):
+                    # Model assignments changed during the reads: check them first. No
+                    # await follows the check, so the run uses the checked models.
+                    reason = await self.model_reason()
+                    if reason is not None:
+                        self.queue_stop = reason
+                        return reason
                 try:
                     self.submit(None, "live", "poll", article_ref=ref)
                 except Exception:

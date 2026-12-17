@@ -290,7 +290,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             app.state.workflow = store.save_workflow(with_prompts(app.state.workflow_base, active_texts(), current_models()))
             app.state.poller = ArchivePoller(
                 settings, app.state, archive_client(), fill_archive_text, submit,
-                model_ready=model_ready)
+                model_ready=model_ready,
+                model_signature=lambda: tuple(sorted(current_models()["steps"].items())))
             await app.state.poller.load_state()
             if app.state.poller.can_run:
                 enable_cycle_log()

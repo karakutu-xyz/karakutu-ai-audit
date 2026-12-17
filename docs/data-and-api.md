@@ -230,7 +230,9 @@ and the successful import window remain saved. Queue pause allows metadata regis
 automatic submissions (`queue_paused`). After those queue checks and before budget
 or candidate reads, a disabled model skips queueing with `model_disabled`; a failed
 model discovery, or one that does not list every model the current workflow
-uses (default and step overrides), skips it with `model_unavailable`. Both are skipped cycles with
+uses (default and step overrides), skips it with `model_unavailable`. If the
+model assignments change while the cycle reads archive text, the check runs again
+before the next submission. Both are skipped cycles with
 matching `queue_stop` labels; metadata import and its position still advance,
 without archive backoff. Each candidate refreshes the latest archive
 version through `fill_archive_text`, including when text is already cached, updating
