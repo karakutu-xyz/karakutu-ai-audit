@@ -176,8 +176,9 @@ cycle resumes after the last candidate it tried and wraps around, so unreadable
 older articles cannot use up every cycle's reads. A run of N unreadable texts can
 therefore leave one cycle with nothing queued; the next cycle continues after them.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
-`reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days` and
-`queue_stop`, which says why queueing ended: `batch_queued` (the budget was
+`reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
+`decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
+ended: `batch_queued` (the budget was
 filled), `batch_running` (earlier poll runs are still queued or running),
 `read_limit` (the read or attempt bound was reached), `no_more_candidates`,
 `auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
