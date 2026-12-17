@@ -138,7 +138,8 @@ no usable coverage reports `archive_page_cap` and also retains the position. Imp
 When the page budget is reached with usable coverage, polling imports all returned
 rows, advances the position and continues automatic audits. The cycle remains
 `ok` with a null reason. Its `gap` records the uncovered interval as
-`{from, to, causes}` with cause `page_cap`. A saved position older than the
+`{from, to, causes}` with cause `page_cap`; it starts no earlier than the saved
+position, because the resume overlap before it was read already. A saved position older than the
 lookback start records the interval from that position to the lookback start
 with cause `lookback`; a lookback shorter than the resume overlap only trims the
 overlap and opens no gap; contiguous intervals

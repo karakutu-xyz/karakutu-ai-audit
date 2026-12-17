@@ -330,12 +330,14 @@ class ArchivePoller:
                 return self.archive_failure("archive_page_failed")
             if listing_reason == "archive_page_cap" and covered_from is not None:
                 covered = datetime.fromtimestamp(covered_from, timezone.utc)
-                if covered > start:
+                # The resume overlap before the saved position was read already.
+                unread = max(start, self.last_success) if self.last_success else start
+                if covered > unread:
                     if gap:
                         gap["to"] = covered.isoformat()
                         gap["causes"].append("page_cap")
                     else:
-                        gap = {"from": start.isoformat(), "to": covered.isoformat(),
+                        gap = {"from": unread.isoformat(), "to": covered.isoformat(),
                                "causes": ["page_cap"]}
             self.archive_skips = 0
             cycle["found"] = len(items)

@@ -1624,10 +1624,13 @@ async def test_capped_cycles_advance_import_and_record_gap_then_reload(tmp_path)
         poller.clock = lambda: stamp
         archive.listing_reason = "archive_page_cap"
         for days in (0, 3):
+            previous = poller.last_success
             stamp += timedelta(days=days)
             archive.listing_covered_from = (stamp - timedelta(days=1)).timestamp()
             cycle = await poller.run_cycle()
-            gap = {"from": datetime.fromtimestamp(archive.windows[-1][0], timezone.utc).isoformat(),
+            # The first sync has no position; later gaps start at the saved position.
+            unread = previous or datetime.fromtimestamp(archive.windows[-1][0], timezone.utc)
+            gap = {"from": unread.isoformat(),
                    "to": (stamp - timedelta(days=1)).isoformat(), "causes": ["page_cap"]}
             assert cycle["outcome"] == "ok" and cycle["reason"] is None
             assert cycle["found"] == 8 and cycle["gap"] == gap
@@ -1639,6 +1642,30 @@ async def test_capped_cycles_advance_import_and_record_gap_then_reload(tmp_path)
     async with service(tmp_path) as (app, _, _):
         assert len(app.state.poller.status()["gaps"]) == 2
         assert app.state.poller.status()["gaps"] == app.state.store.poll_status()["gaps"]
+
+
+async def test_capped_listing_inside_the_resume_overlap_opens_no_gap(tmp_path):
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        synced = datetime(2026, 11, 19, 23, 55, tzinfo=timezone.utc)
+        poller.clock = lambda: synced
+        assert (await poller.run_cycle())["gap"] is None
+        now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: now
+        archive.listing_reason = "archive_page_cap"
+        # Covered from the day before: everything after the saved position is covered.
+        archive.listing_covered_from = (now - timedelta(days=1)).timestamp()
+        assert (await poller.run_cycle())["gap"] is None
+        assert app.state.store.poll_status()["gaps"] == []
+        # Coverage that stops short of the saved position leaves only that part unread.
+        later = now + timedelta(hours=1)
+        poller.clock = lambda: later
+        archive.listing_covered_from = (now + timedelta(minutes=30)).timestamp()
+        gap = {"from": now.isoformat(),
+               "to": (now + timedelta(minutes=30)).isoformat(), "causes": ["page_cap"]}
+        assert (await poller.run_cycle())["gap"] == gap
+        assert app.state.store.poll_status()["gaps"] == [
+            {**gap, "detected_at": later.isoformat()}]
 
 
 @pytest.mark.parametrize("capped", [False, True])
