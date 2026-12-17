@@ -445,6 +445,14 @@ class ArchivePoller:
                     return self.archive_failure()
                 continue
             async with self.state.article_lock:
+                if (self.model_signature is not None
+                        and self.model_signature() != self.checked_models):
+                    # Model assignments changed during the reads: check them again. This
+                    # is the last await before submission, so every check below holds.
+                    reason = await self.model_reason()
+                    if reason is not None:
+                        self.queue_stop = reason
+                        return reason
                 # Manual audits may win while the archive read is in flight. Even a
                 # completed/failed/stopped manual run prevents an automatic retry.
                 if not self.auto_queue_enabled:
@@ -459,14 +467,6 @@ class ArchivePoller:
                 if (article is None or article["category"] != "live"
                         or not article["content"].strip() or store.has_article_run(ref)):
                     continue
-                if (self.model_signature is not None
-                        and self.model_signature() != self.checked_models):
-                    # Model assignments changed during the reads: check them first. No
-                    # await follows the check, so the run uses the checked models.
-                    reason = await self.model_reason()
-                    if reason is not None:
-                        self.queue_stop = reason
-                        return reason
                 try:
                     self.submit(None, "live", "poll", article_ref=ref)
                 except Exception:

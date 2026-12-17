@@ -76,15 +76,20 @@ def runs(app):
         return list(session.scalars(select(Run).order_by(Run.created_at, Run.id)))
 
 
-@pytest.mark.parametrize("listed", [False, True])
-async def test_model_change_during_reads_is_checked_before_submit(tmp_path, listed):
+@pytest.mark.parametrize("change", ["unlisted", "listed", "auto_audit_off", "paused"])
+async def test_model_change_during_reads_is_checked_before_submit(tmp_path, change):
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         poller, probes = app.state.poller, []
 
         async def available_models():
             probes.append(dict(app.state.model_assignments))
-            return ["fabricated", *(["new-fabricated"] if listed else [])], None
+            if len(probes) == 2 and change == "auto_audit_off":
+                # Controls change while the second probe is in flight.
+                await poller.update_controls({"auto_audit_enabled": False})
+            if len(probes) == 2 and change == "paused":
+                app.state.queue_paused = True
+            return ["fabricated", *([] if change == "unlisted" else ["new-fabricated"])], None
 
         app.state.audit_engine.available_models = available_models
         read = poller.fill_archive_text
@@ -97,8 +102,9 @@ async def test_model_change_during_reads_is_checked_before_submit(tmp_path, list
         poller.fill_archive_text = fill_and_reassign
         cycle = await poller.run_cycle()
         assert len(probes) == 2 and probes[1] == {"relevance": "new-fabricated"}
-        assert cycle["reason"] == (None if listed else "model_unavailable")
-        assert cycle["queued"] == len(runs(app)) == (1 if listed else 0)
+        assert cycle["reason"] == {"unlisted": "model_unavailable", "listed": None,
+                                   "auto_audit_off": None, "paused": "queue_paused"}[change]
+        assert cycle["queued"] == len(runs(app)) == (1 if change == "listed" else 0)
 
 
 async def test_empty_newest_version_keeps_saved_text_as_audit_input(tmp_path):
