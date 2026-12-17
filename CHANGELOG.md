@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Keep the archive's own human decision for each article (censored, discard, historical
+  record, relocated or undecided) with a history of its changes. Polling fills it from the
+  listing and re-reads undecided audited articles at a slow, sequential pace (at most ten
+  reads a cycle, each article at most once a day). A private, read-only script
+  (`scripts/decision_agreement.py`) compares those decisions with our live results per week:
+  closes the archive later marked censored, with a 95% upper bound, and alerts it discarded.
+  Nothing is shown in the UI or written to the archive.
+
 - Every audit result now says it is experimental (`experimental: true`, with the workflow
   ID that produced it) and whether a person must check the article (`needs_human_check`):
   true for `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag, false otherwise. The result

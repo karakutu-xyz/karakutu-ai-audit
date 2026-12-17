@@ -16,9 +16,48 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `prompt_versions` | Append-only prompt name/version, exact text, UTF-8 SHA-256, origin (`default` or `api`), author, note and timestamp; unique name/version. |
 | `model_assignments` | Append-only step, nullable model override, author, note and timestamp. Newest insertion per step wins. |
 | `poll_state`, `poll_cycles` | Successful sync position and the last 20 metadata polling cycles. |
+| `archive_decision_changes` | Append-only archive human decision observations: article reference, audit ID, previous/new decision, archive update and local observation times, and listing/refresh source. |
 | `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
 | `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
+
+Articles also hold nullable `archive_audit_id`, `archive_decision` (unbounded
+text) and `archive_decision_checked_at` (ISO UTC, up to 40 characters). The
+archive's `decision` is its human judgement: `censored`, `not_preserved`
+(discard), `preservation` (historical record), `relocated`, or null (undecided).
+Its numeric workflow `status` never supplies a decision. Every listing row that
+matches or creates an archive article and carries a decision key fills these
+fields, even when the article's own metadata is unchanged; rows skipped for
+identity, duplicate or invalid input, and older callers without that key, leave
+them unchanged. Decisions are stripped non-empty
+strings; other values become null. Each read or failed refresh stamps the check
+time without changing the article's `updated_at` or import classification.
+A changed value appends an `archive_decision_changes` row; repeated values and a
+first null do not. Rows include UUID `id`, portable append `seq`, indexed
+`article_ref`, nullable `audit_id`, `previous`, `decision` and
+`archive_updated_at`, plus `observed_at` and `source` (`listing` or `refresh`).
+
+After a successful listing, paced GET-only refreshes cover undecided archive
+articles with a succeeded live run, including articles outside the listing
+window. At most ten reads run sequentially, one second apart; checks and failed
+reads wait at least 24 hours before another attempt. Archive failures stop that
+refresh without changing the listing outcome or retry backoff. Auto-audit may
+remain off. No decision is written back to the archive.
+
+The private, read-only `uv run python scripts/decision_agreement.py --weeks 8`
+report compares current archive decisions with each article's latest succeeded
+live run within each UTC Monday-to-Monday week, newest first, plus an all-time
+total. Add `--json` for machine-readable aggregates. It uses `Settings` and
+`DATABASE_URL`, refuses a schema version mismatch (restart the service first),
+and never migrates or writes the database. It exposes no UI or API. Output holds
+counts and rates only, with one-sided 95% exact binomial upper bounds; undecided
+articles are excluded from rate denominators. Alerts follow the result's
+`needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other
+succeeded results count as closes. A censorship
+decision after a close uses the first local observation of a change to
+`censored`; archive update times remain available in the private history.
+Weekly totals can include the same article in different weeks; the all-time
+total counts it once. These aggregate comparisons do not make a finding of censorship or excuse a removal.
 
 `benchmark` and `live` are separate categories in the same local database. Routes assign the category; a caller-supplied category is rejected. A benchmark may exercise real LM Studio and search without becoming live data. Manual audits use `POST /api/articles/{ref}/audit` (origin `article`), which keeps the article's category. Opt-in archive auto-audits use origin `poll` and category `live`. Historical runs with origin `api` or `webhook` remain readable and filterable. Export does not reclassify data. Karakutu intake uses background polling; manual archive import remains available.
 
@@ -164,8 +203,9 @@ manual selection and Run audit.
 
 `db.py` maintains ordered `MIGRATIONS`: SQLite stores the version in `PRAGMA user_version`;
 PostgreSQL uses a singleton `schema_version` table. Version 1 marks the original schema; version 2 adds prompt tables; version 3 adds `model_assignments`; version 4 adds `articles`, `runs.article_ref` and the article/activity indexes, then backfills existing runs. Migration 3 was already allocated, so articles use 4 without changing applied migrations. Version 5 adds nullable, unused `seq` columns to existing SQLite append-only activation
-and assignment tables and widens unbounded archive metadata on PostgreSQL. Fresh
-PostgreSQL tables generate `seq` with `Identity()`. A fresh database creates all tables at the latest version. Existing databases (including unversioned databases at version 0) apply each pending migration and version bump in one transaction, then create any new tables. Failures roll back that migration, including transactional DDL on either backend, and leave the last successful version. Databases newer than the code are refused.
+and assignment tables and widens unbounded archive metadata on PostgreSQL.
+Version 9 adds the article decision fields and append-only
+`archive_decision_changes` table. Fresh PostgreSQL tables generate `seq` with `Identity()`. A fresh database creates all tables at the latest version. Existing databases (including unversioned databases at version 0) apply each pending migration and version bump in one transaction, then create any new tables. Failures roll back that migration, including transactional DDL on either backend, and leave the last successful version. Databases newer than the code are refused.
 
 Every migration runs under the global transaction writer lock: `begin_write` uses
 SQLite `BEGIN IMMEDIATE` or PostgreSQL `pg_advisory_xact_lock` with one fixed application

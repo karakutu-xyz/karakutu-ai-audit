@@ -613,17 +613,17 @@ async def test_large_import_releases_connection_and_writer_between_batches(
         assert not task.done()
         assert store.articles()["total"] == IMPORT_BATCH_SIZE
         foreground = [{"article_id": 4000, "url": "https://paper.example/foreground"}]
-        assert store.import_articles(foreground) == {"imported": 1, "updated": 0, "skipped": 0}
+        assert store.import_articles(foreground) == {"imported": 1, "updated": 0, "skipped": 0, "decisions_changed": 0}
         assert store.article("ka-4000") is not None
         release.set()
-        assert await task == {"imported": 3000, "updated": 0, "skipped": 2}
+        assert await task == {"imported": 3000, "updated": 0, "skipped": 2, "decisions_changed": 0}
         assert max(batches) == IMPORT_BATCH_SIZE
         assert sum(batches) == len(items) + 1
         assert len(batches) == 32  # 31 import transactions, plus the foreground write.
         assert store.articles()["total"] == 3001
-        assert store.import_articles(items) == {"imported": 0, "updated": 0, "skipped": 3002}
+        assert store.import_articles(items) == {"imported": 0, "updated": 0, "skipped": 3002, "decisions_changed": 0}
         changed = [{**item, "title": "Invented updated title"} for item in items]
-        assert store.import_articles(changed) == {"imported": 0, "updated": 3000, "skipped": 2}
+        assert store.import_articles(changed) == {"imported": 0, "updated": 3000, "skipped": 2, "decisions_changed": 0}
     finally:
         release.set()
         await task
@@ -1277,3 +1277,113 @@ async def test_unsaved_cycle_survives_a_later_state_load(tmp_path, monkeypatch):
         assert [cycle["history_error"] for cycle in poller.history[:2]] == [False, True]
         assert poller.history[1]["started_at"] == unsaved["started_at"]
         assert len(poller.history) == 3
+
+
+async def decision_candidates(app, archive, count=12):
+    """Saved successful runs, without executing a model or archive text read."""
+    store = app.state.store
+    archive.items = [{"article_id": i, "url": f"https://news.example/a{i}",
+                      "title": "Invented report"} for i in range(1, count + 1)]
+    store.import_articles(archive.items)
+    with Session(store.engine) as session, session.begin():
+        for row in session.scalars(select(ArticleRow)):
+            row.content = "Invented report prose."
+    for i in range(1, count + 1):
+        run = store.create_run(workflow_id=app.state.workflow["id"], category="live",
+                               origin="article", input={}, article_ref=f"ka-{i}")
+        store.complete_run(run["id"], {"response": {"verdict": "MOVED"}})
+
+
+async def test_decision_refresh_paced_bounded_and_auto_audit_off(tmp_path, caplog):
+    async with service(tmp_path) as (app, archive, _):
+        await decision_candidates(app, archive)
+        poller, events = app.state.poller, []
+        active = 0
+
+        async def read(article_id):
+            nonlocal active
+            assert not app.state.article_import_lock.locked()
+            active += 1
+            assert active == 1
+            events.append(("read", article_id))
+            await asyncio.sleep(0)
+            active -= 1
+            return {"id": int(article_id) + 10, "article": {"id": article_id},
+                    "decision": "censored"}
+
+        async def sleep(seconds):
+            events.append(("sleep", seconds))
+
+        archive.audit_for_article = read
+        poller.sleep = sleep
+        caplog.set_level("INFO", logger="audit.poller")
+        cycle = await poller.run_cycle()
+        assert cycle["outcome"] == "ok" and cycle["queued"] == 0
+        expected = sorted(str(i) for i in range(1, 13))[:10]
+        assert events == [entry for i, key in enumerate(expected)
+                          for entry in (([("sleep", 1.0)] if i else []) + [("read", key)])]
+        assert "decisions_checked=10 decisions_changed=10" in caplog.text
+        assert "decisions_checked" not in cycle
+        events.clear()
+        await poller.run_cycle()
+        assert [x for x in events if x[0] == "read"] == [("read", "8"), ("read", "9")]
+        assert not archive.reads
+
+
+@pytest.mark.parametrize("failure", ["state", "exception", "store"])
+async def test_decision_refresh_failure_keeps_success_and_backoff(tmp_path, monkeypatch, failure):
+    async with service(tmp_path) as (app, archive, _):
+        await decision_candidates(app, archive, count=3)
+        poller, reads = app.state.poller, []
+
+        async def read(article_id):
+            reads.append(article_id)
+            if failure == "exception":
+                raise RuntimeError("PRIVATE invented upstream detail")
+            archive.state = "unreachable"
+            return None
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("PRIVATE invented database detail")
+
+        archive.audit_for_article = read
+        if failure == "store":
+            monkeypatch.setattr(app.state.store, "decision_refresh_candidates", fail)
+        poller.archive_skips = 3
+        cycle = await poller.run_cycle()
+        assert cycle["outcome"] == "ok" and cycle["reason"] is None
+        assert poller.archive_skips == 0 and poller.next_wait == 300
+        assert reads == ([] if failure == "store" else ["1"])
+        if failure == "state":
+            with Session(app.state.store.engine) as session:
+                assert session.get(ArticleRow, "ka-1").archive_decision_checked_at
+                assert session.get(ArticleRow, "ka-2").archive_decision_checked_at is None
+
+
+async def test_decision_refresh_null_checks_rotate_daily_and_cancellation(tmp_path):
+    async with service(tmp_path) as (app, archive, _):
+        await decision_candidates(app, archive, count=2)
+        poller, reads = app.state.poller, []
+
+        async def read(article_id):
+            reads.append(article_id)
+            return None
+
+        async def sleep(seconds):
+            pass
+
+        archive.audit_for_article = read
+        poller.sleep = sleep
+        poller.clock = lambda: datetime.now(timezone.utc)
+        await poller.run_cycle()
+        await poller.run_cycle()
+        assert reads == ["1", "2"]
+        current = poller.clock()
+        poller.clock = lambda: current + timedelta(days=2)
+
+        async def cancel(article_id):
+            raise asyncio.CancelledError
+
+        archive.audit_for_article = cancel
+        with pytest.raises(asyncio.CancelledError):
+            await poller.run_cycle()

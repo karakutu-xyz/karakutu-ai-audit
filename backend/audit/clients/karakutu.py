@@ -126,6 +126,20 @@ class KarakutuClient:
         except Exception:
             return None
 
+    async def audit_for_article(self, article_id):
+        try:
+            requested = int(article_id)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        # Do not silently truncate fractional numeric identifiers.
+        if isinstance(article_id, float) and article_id != requested:
+            return None
+        body = await self._get(f'/audits/by-article/{requested}')
+        if isinstance(body, dict) and isinstance(body.get('article'), dict):
+            if str(body['article'].get('id')) == str(requested):
+                return body
+        return None
+
     async def audits_created_between(self, date_from, date_to, statuses=(0, 1, 2, 3, 4),
                                     *, require_complete=False):
         """Keep partial results for interactive Import; polling requires every page."""
@@ -167,6 +181,7 @@ class KarakutuClient:
                         'status': item.get('status', status),
                         'decision': item.get('decision'),
                         'created_at': item.get('created_at'),
+                        'updated_at': item.get('updated_at'),
                         'publish_date': art.get('publish_date'),
                     })
                 if len(items) < 100:

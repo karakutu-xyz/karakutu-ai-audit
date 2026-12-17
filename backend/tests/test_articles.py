@@ -632,7 +632,8 @@ def test_import_updates_metadata_and_keeps_existing_run_identity(tmp_path, datab
     run = store.create_run(workflow_id="wf_test", category="benchmark", origin="benchmark", input=BODY)
     original = store.article(run["article_ref"])
     items = [{"article_id": 52, "url": BODY["removed_article"]["url"], "title": "Fictional archive title", "newspaper": "Fictional Wire"}]
-    assert store.import_articles(items) == {"imported": 0, "updated": 1, "skipped": 0}
+    assert store.import_articles(items) == {
+        "imported": 0, "updated": 1, "skipped": 0, "decisions_changed": 0}
     article = store.article(run["article_ref"])
     assert article["ref"] == original["ref"] and article["category"] == "benchmark"
     assert article["content"] == original["content"] and article["title"] == original["title"]
@@ -736,7 +737,7 @@ def test_archive_identity_merges_url_article_and_refills_after_url_change(tmp_pa
         old_input = store.run(archived_run["id"])["input"]
         assert store.import_articles([{"article_id": 42, "url": new_url,
             "title": "Fictional refreshed title", "newspaper": "Fictional Wire"}]) == {
-                "imported": 0, "updated": 1, "skipped": 0}
+                "imported": 0, "updated": 1, "skipped": 0, "decisions_changed": 0}
         article = store.article("ka-42")
         assert article["url"] == new_url and article["run_count"] == 2
         assert article["content"] == "" and article["snapshot"] is None

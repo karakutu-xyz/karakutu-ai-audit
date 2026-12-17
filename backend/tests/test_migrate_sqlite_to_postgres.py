@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 from sqlalchemy import inspect, select
 
-from audit.db import Base, ModelAssignment, PromptActivation, Store, insertion_order
+from audit.db import (
+    ArchiveDecisionChange, Base, ModelAssignment, PromptActivation, Store, insertion_order,
+)
 from test_db import create, workflow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +32,9 @@ def source_url(tmp_path):
     store.activate_prompt("relevance", version["version"], "activate", "Reviewer", "", lambda texts: {"id": "wf_next"})
     store.assign_model("relevance", "invented-first", "Reviewer", "", lambda: {"id": "wf_first"})
     store.assign_model("relevance", None, "Reviewer", "", lambda: {"id": "wf_last"})
+    store.import_articles([{"article_id": 1, "audit_id": 10,
+                            "url": "https://news.example/a1", "decision": "censored"}])
+    store.record_decision("ka-1", {"id": 10, "decision": "relocated"})
     store.close()
     return url
 
@@ -48,7 +53,7 @@ def test_copy_counts_hashes_selection_and_nonempty_rerun(source_url, database_ur
                 columns = [c for c in table.c if c.name != "seq"]
                 assert copy._digest(left, table, columns) == copy._digest(right, table, columns)
                 assert copy._digest(right, table, columns)[0] == counts[table.name]
-            for model in (PromptActivation, ModelAssignment):
+            for model in (PromptActivation, ModelAssignment, ArchiveDecisionChange):
                 query = select(model.id).order_by(insertion_order(model))
                 assert left.scalars(query).all() == right.scalars(query).all()
         assert source.active_prompts() == target.active_prompts()
