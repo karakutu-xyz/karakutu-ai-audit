@@ -65,7 +65,7 @@ def _utc(value: datetime) -> datetime:
 def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     """Count each article's latest succeeded live run within [since, until).
 
-    Compare against current archive decisions. Late censorship uses the first
+    Compare against current archive decisions. Late censorship uses the latest
     local observation of a change to censored.
     No article identity or content is returned or loaded.
     """
@@ -76,15 +76,17 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     ).where(Run.status == "succeeded", Run.category == "live",
             Run.finished_at >= _utc(since).isoformat(),
             Run.finished_at < _utc(until).isoformat()).subquery()
-    first_censored = select(
+    last_censored = select(
         ArchiveDecisionChange.article_ref,
-        func.min(ArchiveDecisionChange.observed_at).label("censored_at"),
+        # The latest change to censored: one after the run is a late censorship even
+        # when an earlier censored decision was withdrawn before it.
+        func.max(ArchiveDecisionChange.observed_at).label("censored_at"),
     ).where(ArchiveDecisionChange.decision == "censored").group_by(
         ArchiveDecisionChange.article_ref).subquery()
     query = select(latest.c.verdict, latest.c.flags, latest.c.finished_at,
-                   ArticleRow.archive_decision, first_censored.c.censored_at).join(
+                   ArticleRow.archive_decision, last_censored.c.censored_at).join(
         ArticleRow, ArticleRow.ref == latest.c.article_ref).outerjoin(
-        first_censored, first_censored.c.article_ref == latest.c.article_ref).where(
+        last_censored, last_censored.c.article_ref == latest.c.article_ref).where(
             latest.c.position == 1)
     matrix, by_check = {}, {"alert": {}, "close": {}}
     articles = late = 0

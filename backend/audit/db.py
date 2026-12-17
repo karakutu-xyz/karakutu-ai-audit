@@ -145,6 +145,7 @@ class ArticleRow(Base):
     archive_audit_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     archive_decision: Mapped[str | None] = mapped_column(Text, nullable=True)
     archive_decision_checked_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    archive_decision_updated_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     language: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str] = mapped_column(Text)
     snapshot: Mapped[dict | None] = mapped_column(JSON_VALUE, nullable=True)
@@ -444,7 +445,8 @@ def _archive_decisions(connection: Connection):
     ArchiveDecisionChange.__table__.create(connection, checkfirst=True)
     columns = {column["name"] for column in inspect(connection).get_columns("articles")}
     for name, kind in (("archive_audit_id", "TEXT"), ("archive_decision", "TEXT"),
-                       ("archive_decision_checked_at", "VARCHAR(40)")):
+                       ("archive_decision_checked_at", "VARCHAR(40)"),
+                       ("archive_decision_updated_at", "VARCHAR(40)")):
         if name not in columns:
             connection.exec_driver_sql(f"ALTER TABLE articles ADD COLUMN {name} {kind}")
 
@@ -857,18 +859,16 @@ class Store:
             row.archive_audit_id = without_nul(str(audit_id))
         stamp = now()
         row.archive_decision_checked_at = stamp
-        if decision == previous and not (first_observation and decision is not None):
-            return False
         updated = archive_detection_time(archive_updated_at)
         if updated is not None:
-            # Listings and refreshes can finish out of order: an answer from an older
-            # archive revision never replaces the decision of a newer one.
-            latest = session.scalar(select(ArchiveDecisionChange.archive_updated_at).where(
-                ArchiveDecisionChange.article_ref == row.ref,
-                ArchiveDecisionChange.archive_updated_at.is_not(None)).order_by(
-                    insertion_order(ArchiveDecisionChange).desc()).limit(1))
-            if latest and datetime.fromisoformat(latest) > datetime.fromisoformat(updated):
+            # Listings and refreshes can finish out of order: keep the newest archive
+            # revision seen, changed or not, and never let an older one replace it.
+            newest = row.archive_decision_updated_at
+            if newest and datetime.fromisoformat(newest) > datetime.fromisoformat(updated):
                 return False
+            row.archive_decision_updated_at = updated
+        if decision == previous and not (first_observation and decision is not None):
+            return False
         row.archive_decision = decision
         session.add(ArchiveDecisionChange(
             id=uuid4().hex, article_ref=row.ref, audit_id=row.archive_audit_id,

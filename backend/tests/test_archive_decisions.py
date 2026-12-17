@@ -36,7 +36,8 @@ def test_migration_from_eight(tmp_path):
     store.close()
     with sqlite3.connect(path) as connection:
         connection.execute("DROP TABLE archive_decision_changes")
-        for column in ("archive_audit_id", "archive_decision", "archive_decision_checked_at"):
+        for column in ("archive_audit_id", "archive_decision", "archive_decision_checked_at",
+                       "archive_decision_updated_at"):
             connection.execute(f"ALTER TABLE articles DROP COLUMN {column}")
         connection.execute("PRAGMA user_version=8")
     for _ in range(2):
@@ -186,6 +187,24 @@ def test_older_archive_revision_never_replaces_a_newer_decision(database_url):
                                            updated_at="2026-12-03T00:00:00Z")])[
             "decisions_changed"] == 1
         assert [c.decision for c in changes(store)] == ["censored", "relocated"]
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("decision", ["censored", None])
+def test_unchanged_newer_revision_still_blocks_an_older_one(database_url, decision):
+    store = Store(database_url)
+    try:
+        store.import_articles([item(audit_id=11, decision=decision,
+                                    updated_at="2026-12-01T00:00:00Z")])
+        # The same decision again at a newer revision records no change, but the revision.
+        store.import_articles([item(audit_id=11, decision=decision,
+                                    updated_at="2026-12-03T00:00:00Z")])
+        assert article(store).archive_decision_updated_at == "2026-12-03T00:00:00+00:00"
+        assert not store.record_decision("ka-1", {"id": 11, "decision": "preservation",
+                                                  "updated_at": "2026-12-02T00:00:00Z"})
+        assert article(store).archive_decision == decision
+        assert article(store).archive_decision_updated_at == "2026-12-03T00:00:00+00:00"
     finally:
         store.close()
 

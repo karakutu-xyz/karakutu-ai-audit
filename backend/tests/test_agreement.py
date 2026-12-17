@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from audit.agreement import _alert, agreement_summary, upper_bound_95, weekly
-from audit.db import ArchiveDecisionChange, ArticleRow, Store
+from audit.db import ArchiveDecisionChange, ArticleRow, Store, insertion_order
 from test_archive_decisions import item
 from test_db import workflow
 
@@ -104,6 +104,20 @@ def test_unknown_decisions_are_bucketed_and_not_decided(store):
     assert result["by_check"]["close"] == {"unknown": 1, "preservation": 1}
     assert result["missed"]["decided_closes"] == 1 and result["missed"]["closes"] == 2
     assert "Invented free text" not in json.dumps(result)
+
+
+def test_censorship_withdrawn_then_given_again_after_the_run_is_late(store):
+    saved(store, 1, 3, "MOVED")
+    store.record_decision("ka-1", {"decision": None})
+    store.record_decision("ka-1", {"decision": "censored"})
+    with Session(store.engine) as session, session.begin():
+        times = iter(["2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00",
+                      "2026-12-04T00:00:00+00:00"])
+        for change in session.query(ArchiveDecisionChange).filter_by(
+                article_ref="ka-1").order_by(insertion_order(ArchiveDecisionChange)):
+            change.observed_at = next(times)
+    result = agreement_summary(store.engine, since=stamp("2026-12-01"), until=stamp("2026-12-08"))
+    assert result["missed"]["censored"] == 1 and result["missed"]["censored_after_run"] == 1
 
 
 def test_any_flag_makes_a_close_verdict_an_alert(store):

@@ -22,7 +22,8 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
 
 Articles also hold nullable `archive_audit_id`, `archive_decision` (unbounded
-text) and `archive_decision_checked_at` (ISO UTC, up to 40 characters). The
+text), `archive_decision_checked_at` and `archive_decision_updated_at` (ISO UTC, up
+to 40 characters; the newest archive revision seen, changed or not). The
 archive's `decision` is its human judgement: `censored`, `not_preserved`
 (discard), `preservation` (historical record), `relocated`, or null (undecided).
 Its numeric workflow `status` never supplies a decision. Every listing row that
@@ -43,7 +44,7 @@ linked by URL) with a succeeded live run, including articles outside the listing
 window; a stored value outside the four known decisions also stays eligible. A
 refresh read is dropped if the article was observed again (for example by an import)
 while it was in flight, and an observation whose archive `updated_at` is older than the
-last recorded change's never replaces it, so an older answer never wins. At most ten reads run sequentially, one second apart; checks and failed
+newest revision already seen is ignored, so an older answer never wins. At most ten reads run sequentially, one second apart; checks and failed
 reads wait at least 24 hours before another attempt. Archive failures stop that
 refresh without changing the listing outcome or retry backoff. Auto-audit may
 remain off. No decision is written back to the archive.
@@ -59,8 +60,9 @@ decision outside the four known values is counted as `unknown`, never printed;
 undecided and unknown articles are excluded from rate denominators. Alerts follow the result's
 `needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other
 succeeded results count as closes. A censorship
-decision after a close uses the first local observation of a change to
-`censored`; archive update times remain available in the private history.
+decision after a close uses the latest local observation of a change to
+`censored`, so a decision withdrawn and given again after the run still counts as
+late; archive update times remain available in the private history.
 Weekly totals can include the same article in different weeks; the all-time
 total counts it once. These aggregate comparisons do not make a finding of censorship or excuse a removal.
 
