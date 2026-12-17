@@ -41,10 +41,12 @@ first null do not. Rows include UUID `id`, portable append `seq`, indexed
 After a successful listing, paced GET-only refreshes cover undecided
 archive-linked articles (any article with an archive id, including run-owned ones
 linked by URL) with a succeeded live run, including articles outside the listing
-window; a stored value outside the four known decisions also stays eligible. A
-refresh read is dropped if the article was observed again (for example by an import)
-while it was in flight, and an observation whose archive `updated_at` is older than the
-newest revision already seen is ignored, so an older answer never wins. At most ten reads run sequentially, one second apart; checks and failed
+window; a stored value outside the four known decisions also stays eligible. An
+observation whose archive `updated_at` is older than the newest revision already
+seen, or that has no usable `updated_at` once one is known, is ignored; an undated
+refresh answer is also dropped if the article was observed again (for example by an
+import) while it was in flight. An older answer never wins. At most ten reads run
+sequentially, one second apart; checks and failed
 reads wait at least 24 hours before another attempt. Archive failures stop that
 refresh without changing the listing outcome or retry backoff. Auto-audit may
 remain off. No decision is written back to the archive.

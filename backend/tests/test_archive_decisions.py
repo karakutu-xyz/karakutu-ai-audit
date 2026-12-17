@@ -84,7 +84,8 @@ def test_listing_observations_and_unchanged_metadata(database_url, monkeypatch):
         # input observe nothing.
         monkeypatch.setattr(db, "now", lambda: "2026-12-03T00:00:00+00:00")
         counts = store.import_articles([
-            item(title="Invented third", decision="censored"), item(decision="preservation"),
+            item(title="Invented third", decision="censored",
+                 updated_at="2026-12-03T00:00:00Z"), item(decision="preservation"),
             item(2, url="invalid", decision="censored")])
         assert counts == {"imported": 0, "updated": 0, "skipped": 3, "decisions_changed": 1}
         assert article(store).archive_decision == "censored"
@@ -205,6 +206,43 @@ def test_unchanged_newer_revision_still_blocks_an_older_one(database_url, decisi
                                                   "updated_at": "2026-12-02T00:00:00Z"})
         assert article(store).archive_decision == decision
         assert article(store).archive_decision_updated_at == "2026-12-03T00:00:00+00:00"
+    finally:
+        store.close()
+
+
+def test_undated_answer_never_replaces_a_dated_decision(database_url):
+    store = Store(database_url)
+    try:
+        store.import_articles([item(audit_id=11, decision="censored",
+                                    updated_at="2026-12-03T00:00:00Z")])
+        assert store.import_articles([item(audit_id=11, decision="preservation")])[
+            "decisions_changed"] == 0
+        assert not store.record_decision("ka-1", {"id": 11, "decision": "preservation",
+                                                  "updated_at": "not a date"})
+        assert article(store).archive_decision == "censored"
+    finally:
+        store.close()
+
+
+def test_newer_dated_refresh_wins_over_an_import_made_while_in_flight(database_url,
+                                                                      monkeypatch):
+    store = Store(database_url)
+    try:
+        monkeypatch.setattr(db, "now", lambda: "2026-12-01T00:00:00+00:00")
+        store.import_articles([item(audit_id=11, decision=None)])
+        picked = article(store).archive_decision_checked_at
+        monkeypatch.setattr(db, "now", lambda: "2026-12-02T00:00:00+00:00")
+        store.import_articles([item(audit_id=11, decision="preservation",
+                                    updated_at="2026-12-02T00:00:00Z")])
+        assert store.record_decision("ka-1", {"id": 11, "decision": "censored",
+                                              "updated_at": "2026-12-03T00:00:00Z"},
+                                     checked_at=picked)
+        assert article(store).archive_decision == "censored"
+        # An older dated answer picked before the import still loses to it.
+        assert not store.record_decision("ka-1", {"id": 11, "decision": "relocated",
+                                                  "updated_at": "2026-12-01T00:00:00Z"},
+                                         checked_at=picked)
+        assert article(store).archive_decision == "censored"
     finally:
         store.close()
 

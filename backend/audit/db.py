@@ -859,13 +859,17 @@ class Store:
             row.archive_audit_id = without_nul(str(audit_id))
         stamp = now()
         row.archive_decision_checked_at = stamp
+        # Listings and refreshes can finish out of order: keep the newest archive revision
+        # seen, changed or not. Once one is known, an older or undated answer never
+        # replaces its decision.
         updated = archive_detection_time(archive_updated_at)
-        if updated is not None:
-            # Listings and refreshes can finish out of order: keep the newest archive
-            # revision seen, changed or not, and never let an older one replace it.
-            newest = row.archive_decision_updated_at
-            if newest and datetime.fromisoformat(newest) > datetime.fromisoformat(updated):
+        newest = row.archive_decision_updated_at
+        if updated is None:
+            if newest:
                 return False
+        elif newest and datetime.fromisoformat(newest) > datetime.fromisoformat(updated):
+            return False
+        else:
             row.archive_decision_updated_at = updated
         if decision == previous and not (first_observation and decision is not None):
             return False
@@ -897,15 +901,19 @@ class Store:
 
     def record_decision(self, ref: str, audit: dict | None, *, source="refresh",
                         checked_at=UNCHECKED) -> bool:
-        """Apply a refresh read. Given the check time the article had when it was picked,
-        drop the read if another observation (an import) came in meanwhile: an older
-        response must never replace a newer decision."""
+        """Apply a refresh read. A dated answer goes through the revision order of
+        `_observe_decision`. An undated one, given the check time the article had when it
+        was picked, is dropped if another observation (an import) came in meanwhile."""
         with Session(self.engine) as session, session.begin():
             begin_write(session.connection())
             row = session.get(ArticleRow, ref)
             if row is None:
                 return False
-            if checked_at is not UNCHECKED and row.archive_decision_checked_at != checked_at:
+            # A dated answer is ordered by its archive revision; only an undated one falls
+            # back to "nothing was observed while it was in flight".
+            dated = audit is not None and archive_detection_time(audit.get("updated_at"))
+            if (checked_at is not UNCHECKED and not dated
+                    and row.archive_decision_checked_at != checked_at):
                 return False
             if audit is None:
                 row.archive_decision_checked_at = now()
