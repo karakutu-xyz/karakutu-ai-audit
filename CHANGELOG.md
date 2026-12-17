@@ -46,6 +46,7 @@
   monthly quotas. API result storage follows provider limits; search stays disabled
   by default and optional SearXNG now uses mwmbl only. Verdict rules are unchanged.
 
+- The poll cycle log line now also gives the unreadable count and why queueing ended (batch filled, batch still running, read limit, no more candidates, auto-audit off or the skip reason), so a cycle that queues nothing explains itself. When some search queries fail, the findings say plainly that web search was degraded, and an inconclusive result adds that it may only mean the story could not be fully checked. Verdicts do not change.
 - Preserve specific archive outage reasons and real sync outcomes when history cannot be saved. Retry waits never shorten the configured interval, successful listings reset outage backoff, and older sync history remains readable.
 
 - Keep polling settings usable during a slow Poll now request, including pause and auto-audit off. Explain the disabled schedule toggle when polling is unavailable, and disable Reset all when there are no saved UI overrides.

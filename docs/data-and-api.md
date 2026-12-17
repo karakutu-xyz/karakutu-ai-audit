@@ -173,7 +173,15 @@ and 2×N candidate attempts outside cooldown, including failed or empty reads.
 Candidates in cooldown consume neither a read nor an attempt, allowing later
 candidates to progress. When a sweep stops on the read or attempt limit, the next
 cycle resumes after the last candidate it tried and wraps around, so unreadable
-older articles cannot use up every cycle's reads. The first failed read leaving the archive client unavailable
+older articles cannot use up every cycle's reads. A run of N unreadable texts can
+therefore leave one cycle with nothing queued; the next cycle continues after them.
+The API log has one line per cycle with fixed labels and counts only: `outcome`,
+`reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
+`decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
+ended: `batch_queued` (the budget was
+filled), `batch_running` (earlier poll runs are still queued or running),
+`read_limit` (the read or attempt bound was reached), `no_more_candidates`,
+`auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
 or rejected stops the sweep with its fixed failure reason (the next sweep resumes
 after that article); metadata import counts
 and the successful import window remain saved. Queue pause allows metadata registration but skips
@@ -531,8 +539,11 @@ Demo counts describe simulated queries, never real network calls.
 
 Step and verdict explanations prefix total failure with "Web search failed: all
 3 search queries failed, so the web was not searched. Only archive candidates (2)
-and cited-source leads (0) were available." Partial failure says "1 of 3 search
-queries failed." Page counts distinguish archive candidates, cited-source leads
+and cited-source leads (0) were available." Partial failure says "Web search was
+degraded: 1 of 3 search queries failed, so part of the web was not searched." When
+any query failed, an INCONCLUSIVE verdict adds "With search degraded, this
+inconclusive result may only mean the story could not be fully checked, not that it
+is absent." The verdict itself does not change. Page counts distinguish archive candidates, cited-source leads
 and search hits. When the web-search model then fails as well, the step stays failed
 and the audit `AUDIT_FAILED`, but the step keeps these counts and both explanations
 still carry the search note. A search answer without a `results` list counts as a

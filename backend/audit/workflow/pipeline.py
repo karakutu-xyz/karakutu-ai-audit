@@ -247,7 +247,12 @@ def _decide(web) -> tuple[Verdict, str]:
             f"page(s) on the same topic measured as a DIFFERENT article, not a "
             f"republication of the removed one, and were set aside: {urls}."
         )
-    return verdict, search_failure_note(web) + findings
+    note = search_failure_note(web)
+    if note and verdict == Verdict.INCONCLUSIVE:
+        # Say what a degraded search means for this result; the verdict stays as decided.
+        note += ("With search degraded, this inconclusive result may only mean the story "
+                 "could not be fully checked, not that it is absent. ")
+    return verdict, note + findings
 
 
 def _decide_verdict(web) -> tuple[Verdict, str]:

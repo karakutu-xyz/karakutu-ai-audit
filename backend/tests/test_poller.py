@@ -1387,3 +1387,95 @@ async def test_decision_refresh_null_checks_rotate_daily_and_cancellation(tmp_pa
         archive.audit_for_article = cancel
         with pytest.raises(asyncio.CancelledError):
             await poller.run_cycle()
+
+
+async def test_trial_pattern_empty_cycle_is_the_read_bound_and_is_logged(tmp_path, caplog):
+    # The auto-audit trial: a first batch queued and finished, the next poll queued
+    # nothing, the one after queued again. Reproduced with fabricated archive answers:
+    # the five next candidates have no text, the read bound stops that cycle, and the
+    # following cycle resumes after them. Finished runs never use up the budget.
+    caplog.set_level("INFO", logger="audit.poller")
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=5) as (app, archive, _):
+        archive.items = [{"article_id": i, "url": f"https://paper.example/fiction-{i}"}
+                         for i in range(1, 16)]
+        original = archive.get_article
+
+        async def get_article(article_id):
+            record = await original(article_id)
+            if 6 <= int(article_id) <= 10:
+                record.versions[-1].news_text = ""
+            return record
+
+        archive.get_article = get_article
+        store, poller = app.state.store, app.state.poller
+        first = await poller.run_cycle()
+        assert first["queued"] == 5 and poller.queue_stop == "batch_queued"
+        # While the first batch is still queued or running, the budget is used.
+        assert (await poller.run_cycle())["queued"] == 0
+        assert poller.queue_stop == "batch_running"
+        for run in runs(app):
+            store.complete_run(run.id, {"response": {"verdict": "INCONCLUSIVE"}})
+        assert store.active_poll_runs() == 0
+        second = await poller.run_cycle()
+        assert (second["outcome"], second["queued"], second["unreadable"]) == ("ok", 0, 5)
+        assert poller.queue_stop == "read_limit"
+        third = await poller.run_cycle()
+        assert third["queued"] == 5 and poller.queue_stop == "batch_queued"
+        assert [r.article_ref for r in runs(app)][-5:] == [f"ka-{i}" for i in range(11, 16)]
+        lines = [r.message for r in caplog.records]
+        assert any("queued=0 unreadable=5 queue_stop=read_limit" in line for line in lines)
+        assert any("queued=0 unreadable=0 queue_stop=batch_running" in line for line in lines)
+        assert "Invented" not in caplog.text and "https://" not in caplog.text
+
+
+async def test_cycle_log_names_skips_and_auto_audit_off(tmp_path, caplog):
+    caplog.set_level("INFO", logger="audit.poller")
+    async with service(tmp_path) as (app, archive, _):
+        await app.state.poller.run_cycle()
+        archive.failure = "exception"
+        await app.state.poller.run_cycle()
+    first, second = (r.message for r in caplog.records)
+    assert "outcome=ok" in first and "queue_stop=auto_audit_off" in first
+    assert "outcome=skipped" in second and "queue_stop=" in second
+    assert "queue_stop=None" not in second and "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("case", ["last_fills", "none_left", "paused", "auto_off", "error"])
+async def test_queue_stop_label_matches_each_exit(tmp_path, caplog, case):
+    caplog.set_level("INFO", logger="audit.poller")
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=5) as (app, archive, _):
+        count = 5 if case == "last_fills" else 3
+        archive.items = [{"article_id": i, "url": f"https://paper.example/fiction-{i}"}
+                         for i in range(1, count + 1)]
+        poller = app.state.poller
+        original = archive.get_article
+
+        async def get_article(article_id):
+            # Stop the sweep while the second candidate is being read.
+            if int(article_id) == 2:
+                if case == "paused":
+                    # As the pause endpoint does: close the queue, then flag it.
+                    app.state.queue_open.clear()
+                    app.state.queue_paused = True
+                elif case == "auto_off":
+                    # In memory only: a saved-settings write here would wait on the store.
+                    poller.controls.apply({"auto_audit_enabled": False}, None)
+                elif case == "error":
+                    raise RuntimeError("PRIVATE upstream text must never escape")
+            return await original(article_id)
+
+        archive.get_article = get_article
+        cycle = await poller.run_cycle()
+        # Unpause so shutdown does not wait on the run left in the paused queue.
+        app.state.queue_paused = False
+        app.state.queue_open.set()
+        expected = {"last_fills": "batch_queued", "none_left": "no_more_candidates",
+                    "paused": "queue_paused", "auto_off": "auto_audit_off",
+                    "error": "no_more_candidates"}[case]
+        line = caplog.records[-1].message
+        assert f"queue_stop={expected} " in line
+        assert cycle["queued"] == {"last_fills": 5, "none_left": 3, "paused": 1,
+                                   "auto_off": 1, "error": 2}[case]
+        assert "PRIVATE" not in caplog.text and "https://" not in caplog.text

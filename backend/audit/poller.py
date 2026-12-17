@@ -75,6 +75,7 @@ class ArchivePoller:
         self.archive_skips = 0
         self.window_days = 0
         self.decisions_checked = self.decisions_changed = 0
+        self.queue_stop = None
         # Where the last read-bounded sweep stopped; the next sweep resumes after it so
         # unreadable older articles cannot use up every cycle's reads.
         self.sweep_after = None
@@ -204,6 +205,8 @@ class ArchivePoller:
                          "history_error": False}
                 self.window_days = 0
                 self.decisions_checked = self.decisions_changed = 0
+                # Why the queue step queued what it did (a fixed label for the cycle log).
+                self.queue_stop = None
                 try:
                     if not self.loaded and not await self.load_state():
                         raise RuntimeError("poll_error")
@@ -237,9 +240,12 @@ class ArchivePoller:
                     self.next_wait = base
                 logger.info(
                     "poll outcome=%s reason=%s found=%d new=%d updated=%d queued=%d "
-                    "window_days=%.3f decisions_checked=%d decisions_changed=%d",
+                    "unreadable=%d queue_stop=%s window_days=%.3f "
+                    "decisions_checked=%d decisions_changed=%d",
                     cycle["outcome"], cycle["reason"], cycle["found"], cycle["new"],
-                    cycle["updated"], cycle["queued"], self.window_days,
+                    cycle["updated"], cycle["queued"], cycle["unreadable"],
+                    # A skip reason wins over a queue label set before the cycle stopped.
+                    cycle["reason"] or self.queue_stop, self.window_days,
                     self.decisions_checked, self.decisions_changed)
                 # Keep the original last-cycle contract; history adds update counts.
                 self.last = {key: value for key, value in cycle.items() if key != "updated"}
@@ -310,12 +316,15 @@ class ArchivePoller:
             self.last_success = end
         await self._refresh_decisions()
         if not self.auto_queue_enabled:
+            self.queue_stop = "auto_audit_off"
             return None
         if self.state.queue_paused:
             return "queue_paused"
         store = self.state.store
         budget = values.auto_audit_max_per_poll - store.active_poll_runs()
         if budget <= 0:
+            # Only queued or running poll runs count; finished runs free the budget.
+            self.queue_stop = "batch_running"
             return None
         attempts, reads = 0, 0
         read_limit = values.auto_audit_max_per_poll
@@ -327,13 +336,18 @@ class ArchivePoller:
                           + [ref for ref in candidates if sweep_key(ref) <= after])
         self.sweep_after = None
         last_tried = None
+        # Reads per cycle are bounded by the batch size: a run of unreadable texts can leave
+        # a cycle with nothing queued, and the next cycle resumes after them.
         for ref in candidates:
             if cycle["queued"] >= budget:
+                self.queue_stop = "batch_queued"
                 break
             if reads >= read_limit or attempts >= 2 * read_limit:
                 self.sweep_after = last_tried
+                self.queue_stop = "read_limit"
                 break
             if not self.auto_queue_enabled:
+                self.queue_stop = "auto_audit_off"
                 return None
             if self.state.queue_paused:
                 return "queue_paused"
@@ -362,10 +376,12 @@ class ArchivePoller:
                 # Manual audits may win while the archive read is in flight. Even a
                 # completed/failed/stopped manual run prevents an automatic retry.
                 if not self.auto_queue_enabled:
+                    self.queue_stop = "auto_audit_off"
                     return None
                 if self.state.queue_paused:
                     return "queue_paused"
                 if store.active_poll_runs() >= values.auto_audit_max_per_poll:
+                    self.queue_stop = "batch_running"
                     break
                 article = store.article(ref)
                 if (article is None or article["category"] != "live"
@@ -382,4 +398,8 @@ class ArchivePoller:
                         self.state.article_fill_clock() + ARCHIVE_TEXT_RETRY_SECONDS)
                     continue
                 cycle["queued"] += 1
+        if self.queue_stop is None:
+            # The loop ran out: either the last candidate filled the budget or none remain.
+            self.queue_stop = ("batch_queued" if cycle["queued"] >= budget
+                               else "no_more_candidates")
         return None
