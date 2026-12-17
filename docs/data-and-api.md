@@ -222,19 +222,22 @@ filled), `batch_running` (earlier poll runs are still queued or running),
 `read_limit` (the read or attempt bound was reached), `no_more_candidates`,
 `auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
 or rejected stops the sweep with its fixed failure reason (the next sweep resumes
-after that article). An article read returning 404 or 410 means the archive
-answered: its client state remains `ok`, the article counts as unreadable, and
+after that article). An article read (`/articles/{id}`) returning 404 or 410 means the archive
+answered (a 404 from the listing or another endpoint stays a failure): its client state remains `ok`, the article counts as unreadable, and
 the sweep continues without archive backoff. Metadata import counts
 and the successful import window remain saved. Queue pause allows metadata registration but skips
 automatic submissions (`queue_paused`). After those queue checks and before budget
 or candidate reads, a disabled model skips queueing with `model_disabled`; a failed
-model discovery skips it with `model_unavailable`. Both are skipped cycles with
+model discovery, or one that lists no usable model, skips it with
+`model_unavailable`. Both are skipped cycles with
 matching `queue_stop` labels; metadata import and its position still advance,
 without archive backoff. Each candidate refreshes the latest archive
 version through `fill_archive_text`, including when text is already cached, updating
 changed title, text and version references without changing historical run inputs.
 An empty or whitespace-only refresh never blanks saved non-empty text; metadata
-and version references may still update. The poller then re-checks the article
+and version references may still update. The saved text, the article's last
+non-empty body, stays the audit input: an empty newest snapshot usually marks the
+removal itself, which is what an audit checks. The poller then re-checks the article
 and absence of any run under the shared article lock
 before submission with origin `poll`. A failed refresh or missing text creates no run
 and increments `unreadable`, even when stale text is cached. Failed reads share a

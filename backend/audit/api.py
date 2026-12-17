@@ -400,8 +400,9 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
     async def model_ready():
         if not settings.model_enabled:
             return "model_disabled"
-        _, error = await available_models()
-        return "model_unavailable" if error is not None else None
+        # A server that answers but lists no usable model cannot run an audit either.
+        available, error = await available_models()
+        return "model_unavailable" if error is not None or not available else None
 
     @app.get("/api/models", response_model=ModelList)
     async def models_list():

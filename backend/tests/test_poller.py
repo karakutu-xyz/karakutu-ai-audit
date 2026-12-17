@@ -76,7 +76,27 @@ def runs(app):
         return list(session.scalars(select(Run).order_by(Run.created_at, Run.id)))
 
 
-@pytest.mark.parametrize("model", ["disabled", "unavailable", "exception", "ready"])
+async def test_empty_newest_version_keeps_saved_text_as_audit_input(tmp_path):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        store = app.state.store
+        store.import_articles(archive.items)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            # A first read saves the body; then the archive's newest snapshot is empty.
+            assert (await client.get("/api/articles/ka-1")).json()["content"] == (
+                "Invented prose version 1.")
+        archive.empty, archive.version = True, 2
+        cycle = await app.state.poller.run_cycle()
+        assert (cycle["queued"], cycle["unreadable"]) == (1, 0)
+        assert [run.article_ref for run in runs(app)] == ["ka-1"]
+        article = store.article("ka-1")
+        assert article["content"] == "Invented prose version 1."
+        assert article["snapshot"]["versions"][-1]["content_hash"] == "fiction-2"
+
+
+@pytest.mark.parametrize("model", ["disabled", "unavailable", "exception", "empty", "ready"])
 async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, model):
     caplog.set_level("INFO", logger="audit.poller")
     async with service(tmp_path, auto_audit_enabled=True,
@@ -87,6 +107,8 @@ async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, mo
             calls.append(True)
             if model == "exception":
                 raise RuntimeError("PRIVATE model failure")
+            if model == "empty":
+                return [], None
             return ["fabricated"], "unreachable" if model == "unavailable" else None
 
         app.state.audit_engine.available_models = available_models
@@ -928,6 +950,8 @@ async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_pa
     reads = []
 
     def handle(request):
+        if request.url.path == "/audits" and request.url.params["status"] == "9":
+            return httpx.Response(404)
         if request.url.path == "/audits":
             return httpx.Response(200, json={"items": [{"article": {
                 "id": i, "link": f"https://paper.example/fiction-{i}"}}
@@ -958,6 +982,10 @@ async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_pa
                 transport=httpx.ASGITransport(app), base_url="http://testserver",
             ) as client:
                 assert (await client.get("/api/status")).json()["archive"] == state
+            if status == 404:
+                # A missing listing endpoint is a failure, not a missing article.
+                assert await archive.audits_created_between(0, 1, statuses=(9,)) is None
+                assert archive.state == "unreachable"
     finally:
         await archive.close()
 

@@ -38,7 +38,10 @@ class KarakutuClient:
             self.state = 'rejected'
         elif event['error_type']:
             status = event.get('retry_status') or event['status']
-            if event['error_type'] == 'HTTPStatusError' and status in (404, 410):
+            if (event['error_type'] == 'HTTPStatusError' and status in (404, 410)
+                    and event['path'].startswith('/articles/')):
+                # One missing article: the archive answered. A missing listing or
+                # other endpoint stays a failure.
                 self.state = 'ok'
             else:
                 self.state = ('rejected' if event['error_type'] == 'HTTPStatusError'
