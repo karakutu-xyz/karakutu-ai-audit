@@ -1,5 +1,6 @@
 """Offline demo contracts, including the API queue, with fabricated inline inputs."""
 import asyncio
+import hashlib
 import json
 import socket
 import time
@@ -113,14 +114,23 @@ async def test_accepts_captured_prompts_and_labels_per_step_models():
     engine = DemoEngine(step_delay=0)
     models = {"provider": "lmstudio", "response_format": "json_schema", "default": "demo-model (offline)",
               "steps": {"classification": "demo-model (offline)", "relevance": "fabricated-screen"}}
-    result = await engine.run(request_for(0), prompts={"relevance": "Fabricated prompt"}, models=models)
+    article_request = request_for(0)
+    result = await engine.run(
+        article_request, prompts={"relevance": "Fabricated prompt"}, models=models)
     assert await engine.available_models() == ([], None)
     by_name = {step["name"]: step for step in result["steps"]}
     if by_name["relevance"]["model_calls"]:
         assert by_name["relevance"]["model"] == "fabricated-screen"
         request = by_name["relevance"]["model_calls"][0]["request"]
         assert request["model"] == "fabricated-screen"
-        assert request["messages"][0]["content"] == "Fabricated prompt"
+        reference = hashlib.sha256(
+            article_request.removed_article.url.encode("utf-8")).hexdigest()[:16]
+        assert request["messages"][0]["content"] == f"Reference: {reference}\n\nFabricated prompt"
+        assert by_name["relevance"]["input"]["reference"] == reference
+        assert by_name["relevance"]["output"]["details"]["reference"] == reference
+        template_hash = hashlib.sha256(b"Fabricated prompt").hexdigest()
+        assert by_name["relevance"]["input"]["prompt_sha256"] == template_hash
+        assert by_name["relevance"]["output"]["details"]["prompt_sha256"] == template_hash
         assert request["response_format"]["json_schema"]["name"] == "RelevanceAnswer"
         assert set(by_name["relevance"]["model_calls"][0]["parsed_output"]) == {
             "subject", "domestic_powerful_party", "exposure", "exposes_powerful_party",
@@ -145,6 +155,11 @@ async def test_unseeded_article_uses_its_normalized_ref_for_the_demo_scenario():
     equivalent.removed_article.title = "Another fictional title at the same article ref"
     equivalent.removed_article.content = "A revised fictional report."
     repeated = await engine.run(equivalent, prompts={"relevance": "Fictional prompt"})
+    # Scenario selection normalizes URLs; the relevance reference hashes the submitted URL.
+    for stage in original["response"]["stages"]:
+        if stage["stage"] == "relevance" and not stage["skipped"]:
+            stage["details"]["reference"] = hashlib.sha256(
+                equivalent.removed_article.url.encode("utf-8")).hexdigest()[:16]
     assert original["response"] == repeated["response"]
     assert original["synthetic"] is True
     assert "simulated results, not real evidence" in original["response"]["findings"]

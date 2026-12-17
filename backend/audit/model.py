@@ -21,7 +21,7 @@ class Agent:
     def __init__(self, model, *, result_type, system_prompt):
         self.model, self.result_type, self.system_prompt = model, result_type, system_prompt
 
-    async def run(self, prompt, model_settings=None):
+    async def run(self, prompt, model_settings=None, *, system_prompt=None):
         mode = getattr(self.model, "response_format", "json_schema")
         fallback_models = getattr(self.model, "fallback_models", None)
         if fallback_models is None:
@@ -29,18 +29,18 @@ class Agent:
         if mode == "auto":
             mode = "json_object" if self.model.name in fallback_models else "json_schema"
         try:
-            return await self._attempt(prompt, model_settings, mode)
+            return await self._attempt(prompt, model_settings, mode, system_prompt)
         except (BadRequestError, UnprocessableEntityError) as exc:
             if (getattr(self.model, "response_format", "json_schema") != "auto"
                     or mode != "json_schema" or self.result_type is str
                     or exc.status_code not in {400, 422}):
                 raise
             fallback_models.add(self.model.name)
-            return await self._attempt(prompt, model_settings, "json_object")
+            return await self._attempt(prompt, model_settings, "json_object", system_prompt)
 
-    async def _attempt(self, prompt, model_settings, mode):
+    async def _attempt(self, prompt, model_settings, mode, system_prompt):
         settings = model_settings or {}
-        system = self.system_prompt
+        system = self.system_prompt if system_prompt is None else system_prompt
         if self.result_type is not str and mode == "json_object":
             system += JSON_SCHEMA_INSTRUCTION + json.dumps(self.result_type.model_json_schema(), sort_keys=True)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]

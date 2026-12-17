@@ -39,6 +39,7 @@ def relevance(state, engine):
     return {'article': article_ref(article),
             'prose_head_chars': len(prose[:relevance_step.MAX_RELEVANCE_CHARS]),
             'cutoff': engine.public_config['relevance_close_cutoff'],
+            'reference': relevance_step.article_reference(article.url or ''),
             'prompt_sha256': relevance_step.prompt_sha256(getattr(
                 state['agents'].relevance, 'system_prompt', relevance_step.PLACEHOLDER_RELEVANCE_PROMPT))}
 

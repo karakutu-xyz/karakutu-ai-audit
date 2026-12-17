@@ -308,7 +308,18 @@ therefore never closes anything here.
 Each run stores on the relevance step (`details`): the three answers with their P(true),
 `subject`, `exposure`, `model_is_relevant`, `p_out`, `cutoff`, `decision` (`closed`, `kept`,
 `kept_no_confidence`, `kept_model_failed`), `prompt_sha256` (matches the prompt version's
-SHA-256) and `method`. The cutoff is also part of the run's workflow snapshot.
+SHA-256), `reference` and `method`. The cutoff is also part of the run's workflow snapshot.
+
+The relevance call's system message starts with one line naming the article,
+`Reference: <first 16 hex characters of the URL's SHA-256>`, followed by a blank line and the
+prompt. Local model servers such as LM Studio reuse the longest prompt prefix they already
+hold, even when asked not to, and that reuse shifts the numbers at temperature 0: one censored
+article moved from P(out) 0.77 to 0.94 depending on which article ran before it. With a line
+that differs per article, no other article's cached prompt matches, so P(out) no longer depends
+on run order. `prompt_sha256` stays the hash of the prompt itself; the step's `reference` and
+its input record the line. The cost is a full prompt evaluation on every call (about 5 s more
+per article on the local test machine). A re-audit of the same article can still reuse its own
+cached prompt; measured drift there stayed within 0.002.
 
 The actor and subject lists sit in one block, `workflow/relevance_lists.py`, from which
 `prompts.py` composes the prompt. They are hand-written from the 2026-12 measurement, to be
@@ -316,9 +327,10 @@ maintained from the archive's own removal records later. Any edit to them or to 
 changes what gets closed: re-measure before merging. The source default's SHA-256 is pinned in
 a test for that reason.
 
-Measured with the shipped prompt and this decision rule at the 0.90 cutoff: on 78 unseen
-archive cases (44 human discards, 34 censored) 29 discards closed and no censored article; on
-the 108-case iteration set (77 / 31) 47 discards closed and no censored article. Relevance cannot separate
+Measured with the shipped prompt, the reference line and this decision rule at the 0.90
+cutoff, identical in forward and reverse run order: on 78 unseen archive cases (44 human
+discards, 34 censored) 30 discards closed and no censored article; on the 108-case iteration
+set (77 / 31) 46 discards closed and no censored article. Relevance cannot separate
 discards that themselves expose a powerful party or touch a restricted subject; those need
 removal evidence from the later steps.
 

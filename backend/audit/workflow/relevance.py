@@ -1,7 +1,8 @@
 """Stage 3 — measured d3 screening; uncertainty keeps the article in the audit.
 
 Step details record answers (each answer and normalized p_true), subject, exposure,
-model_is_relevant (reference only), p_out, cutoff, decision, prompt_sha256 and method.
+model_is_relevant (reference only), p_out, cutoff, decision, prompt_sha256, reference
+and method.
 Missing answers after model failure are null, never invented booleans. Token logprobs
 are used transiently; only the computed field probabilities belong in step details.
 """
@@ -23,6 +24,7 @@ PLACEHOLDER_RELEVANCE_PROMPT = prompts.RELEVANCE_PROMPT
 MAX_RELEVANCE_CHARS = 2000
 # Keep looping or malformed answers within the existing per-call output budget.
 RELEVANCE_MAX_TOKENS = 400
+ARTICLE_REFERENCE_LENGTH = 16
 PROBABILITY_FIELDS = (
     "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject",
 )
@@ -51,6 +53,16 @@ class RelevanceResult(BaseModel):
 
 def prompt_sha256(system_prompt: str) -> str:
     return hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+
+
+def article_reference(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()[:ARTICLE_REFERENCE_LENGTH]
+
+
+def call_system_prompt(system_prompt: str, reference: str) -> str:
+    # Local servers ignore cache_prompt: false; prefix reuse shifts temperature-0
+    # probabilities. An article-specific system prefix prevents cross-article reuse.
+    return f"Reference: {reference}\n\n{system_prompt}"
 
 
 def build_agent(
@@ -163,6 +175,7 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
 def decide(
     answer: RelevanceAnswer | None, probabilities: dict, *, cutoff: float = 0.90,
     system_prompt: str = PLACEHOLDER_RELEVANCE_PROMPT,
+    reference: str | None = None,
 ) -> RelevanceResult:
     """Only a complete set of measured probabilities can close the article."""
     p_out = None
@@ -206,7 +219,7 @@ def decide(
         "exposure": answer.exposure if answer else None,
         "model_is_relevant": answer.is_relevant if answer else None,
         "p_out": p_out, "cutoff": cutoff, "decision": decision,
-        "prompt_sha256": prompt_sha256(system_prompt), "method": METHOD,
+        "prompt_sha256": prompt_sha256(system_prompt), "reference": reference, "method": METHOD,
     }
     return RelevanceResult(is_relevant=decision != "closed", confidence=confidence,
                            reasoning=explanation, details=details)
@@ -215,6 +228,7 @@ def decide(
 async def run(
     article: Article, agent: Agent[None, RelevanceAnswer], *, cutoff: float = 0.90,
 ) -> RelevanceResult:
+    reference = article_reference(article.url or "")
     content = article.content or ""
     prose = prose_of(content) or content
     user_prompt = (
@@ -225,8 +239,9 @@ async def run(
         result = await agent.run(user_prompt, model_settings={
             "temperature": 0, "logprobs": True, "top_logprobs": 10,
             "max_tokens": RELEVANCE_MAX_TOKENS,
-        })
+        }, system_prompt=call_system_prompt(agent.system_prompt, reference))
     except Exception:
-        return decide(None, {}, cutoff=cutoff, system_prompt=agent.system_prompt)
+        return decide(None, {}, cutoff=cutoff, system_prompt=agent.system_prompt,
+                      reference=reference)
     return decide(result.data, field_probabilities(getattr(result, "logprobs", None), result.data),
-                  cutoff=cutoff, system_prompt=agent.system_prompt)
+                  cutoff=cutoff, system_prompt=agent.system_prompt, reference=reference)
