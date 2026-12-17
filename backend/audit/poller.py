@@ -71,6 +71,8 @@ class ArchivePoller:
         self.last_success = None
         self.history = []
         self.gaps = []
+        # A failed reload after a saved gap or an Import retries on later cycles.
+        self.gaps_stale = False
         self.loaded = False
         self.next_wait = self.controls.effective.interval_minutes * 60
         self.archive_skips = 0
@@ -156,9 +158,10 @@ class ArchivePoller:
         try:
             saved = await store_in_thread(self.state.store.poll_status)
             self.gaps = saved["gaps"]
+            self.gaps_stale = False
         except Exception:
             # Keep the last known list if storage is temporarily unavailable.
-            pass
+            self.gaps_stale = True
 
     def archive_failure(self, fallback="archive_error"):
         state = getattr(self.client, "state", None)
@@ -306,8 +309,11 @@ class ArchivePoller:
             resume = (min(self.last_success - timedelta(days=1), end - timedelta(days=2))
                       if self.last_success else oldest)
             start = max(oldest, resume)
-            gap = ({"from": resume.isoformat(), "to": oldest.isoformat(),
-                    "causes": ["lookback"]} if resume < oldest else None)
+            # Only time after the saved position counts as skipped; a short lookback
+            # merely trims the resume overlap, which never opens a gap.
+            gap = ({"from": self.last_success.isoformat(), "to": oldest.isoformat(),
+                    "causes": ["lookback"]}
+                   if self.last_success and self.last_success < oldest else None)
             self.window_days = (end - start).total_seconds() / 86400
             try:
                 items = await self.client.audits_created_between(
@@ -340,7 +346,7 @@ class ArchivePoller:
             await store_in_thread(self.state.store.save_poll_position, end.isoformat(), gap)
             self.last_success = end
             cycle["gap"] = gap
-            if gap:
+            if gap or self.gaps_stale:
                 await self.refresh_gaps()
         await self._refresh_decisions()
         if not self.auto_queue_enabled:

@@ -1546,7 +1546,7 @@ async def test_listing_continuation_budget_per_status_and_coverage():
         await archive.close()
 
 
-@pytest.mark.parametrize("created_at", [100, None, "unusable", "2026-11-20"])
+@pytest.mark.parametrize("created_at", [None, "unusable", "2026-11-20"])
 async def test_listing_continuation_without_usable_progress_fails_closed(created_at):
     archive = KarakutuClient("https://archive.example")
     await archive.http.aclose()
@@ -1559,6 +1559,35 @@ async def test_listing_continuation_without_usable_progress_fails_closed(created
             0, 1000, statuses=(0,), require_complete=True, continue_past_cap=True) is None
         assert archive.listing_reason == "archive_page_cap"
         assert archive.listing_covered_from is None
+    finally:
+        await archive.close()
+
+
+async def test_listing_stall_after_progress_keeps_earlier_coverage():
+    top, stalled = 1_000_000, 997_000
+
+    archive_dates = []
+
+    def handle(request):
+        params = request.url.params
+        archive_dates.append(params["date_to"])
+        upper, page = int(params["date_to"]), int(params["page"])
+        return httpx.Response(200, json={"items": [
+            {"id": f"{upper}-{page}-{i}",
+             "created_at": top - (page - 1) * 100 - i - 1 if upper == top else stalled,
+             "article": {}} for i in range(100)]})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        rows = await archive.audits_created_between(
+            0, top, statuses=(0,), require_complete=True, continue_past_cap=True)
+        assert all(float(param) == int(param) for param in archive_dates)
+        # The first chunk proves everything from one second after its oldest row.
+        assert rows is not None and len(rows) == 6000
+        assert archive.listing_reason == "archive_page_cap"
+        assert archive.listing_covered_from == stalled + 1
     finally:
         await archive.close()
 
@@ -1630,7 +1659,7 @@ async def test_lookback_gap_only_saved_on_success_and_merged_with_cap(tmp_path, 
             archive.listing_reason = "archive_page_cap"
             archive.listing_covered_from = (stamp - timedelta(days=2)).timestamp()
         cycle = await poller.run_cycle()
-        gap = {"from": (position - timedelta(days=1)).isoformat(),
+        gap = {"from": position.isoformat(),
                "to": (stamp - timedelta(days=2 if capped else 7)).isoformat(),
                "causes": ["lookback", "page_cap"] if capped else ["lookback"]}
         assert cycle["gap"] == gap
@@ -1639,6 +1668,36 @@ async def test_lookback_gap_only_saved_on_success_and_merged_with_cap(tmp_path, 
         assert archive.windows[0] == archive.windows[1]
         next_cycle = await poller.run_cycle()
         assert next_cycle["gap"] is None  # Coverage begins exactly at the resumed start.
+
+
+async def test_short_lookback_overlap_never_opens_a_gap(tmp_path):
+    async with service(tmp_path, poll_lookback_days=1) as (app, archive, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        for minutes in (0, 5, 10):
+            poller.clock = lambda minutes=minutes: stamp + timedelta(minutes=minutes)
+            assert (await poller.run_cycle())["gap"] is None
+        assert app.state.store.poll_status()["gaps"] == [] and poller.gaps == []
+
+
+async def test_failed_gap_reload_retries_on_later_cycles(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, archive, _):
+        poller, store = app.state.poller, app.state.store
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        store.save_poll_position((stamp - timedelta(days=30)).isoformat())
+        await poller.load_state()
+        saved_status = store.poll_status
+
+        def fail():
+            raise RuntimeError("PRIVATE persistence failure")
+
+        monkeypatch.setattr(store, "poll_status", fail)
+        assert (await poller.run_cycle())["gap"] is not None
+        assert poller.gaps == [] and poller.gaps_stale
+        monkeypatch.setattr(store, "poll_status", saved_status)
+        assert (await poller.run_cycle())["gap"] is None
+        assert len(poller.gaps) == 1 and not poller.gaps_stale
 
 
 async def test_import_fills_gaps_and_refresh_failure_keeps_memory(tmp_path, monkeypatch):

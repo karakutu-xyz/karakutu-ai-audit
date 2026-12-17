@@ -130,14 +130,18 @@ or malformed listings register nothing, queue nothing and retain the sync
 position. Failed reads report a fixed client state (such as `unreachable`,
 `rejected` or `wallet_missing`); `archive_page_failed` is the fallback when the
 client state is `ok` or `unchecked`. `archive_page_malformed` means a malformed
-body or item. A cap with no usable coverage reports `archive_page_cap` and also
-retains the position. Import keeps readable partial rows on these failures.
+body or item. A chunk that cannot move its upper bound (no usable creation
+times, or a full chunk within one second) keeps the coverage earlier chunks
+proved; when the first chunk cannot move, there is no usable coverage. A cap with
+no usable coverage reports `archive_page_cap` and also retains the position. Import keeps readable partial rows on these failures.
 
 When the page budget is reached with usable coverage, polling imports all returned
 rows, advances the position and continues automatic audits. The cycle remains
 `ok` with a null reason. Its `gap` records the uncovered interval as
 `{from, to, causes}` with cause `page_cap`. A saved position older than the
-lookback records the skipped interval with cause `lookback`; contiguous intervals
+lookback start records the interval from that position to the lookback start
+with cause `lookback`; a lookback shorter than the resume overlap only trims the
+overlap and opens no gap; contiguous intervals
 from the same cycle merge with both causes. Gaps are saved atomically with the
 position only after listing and import succeed. New cycles always include `gap`
 (null when absent); older saved cycles default to null. Unknown saved cause labels
@@ -149,7 +153,8 @@ gaps only after its metadata import succeeds: a complete listing covers its whol
 requested range, while a capped listing covers only its known covered suffix.
 Covered gaps are deleted; partial coverage trims a boundary. If the imported range
 lies strictly inside a gap, the older remainder is retained. The status view
-refreshes after Import. Raising the lookback while a position is saved does not
+refreshes after Import and after a cycle saves a gap; a failed refresh keeps the
+last known list and retries on each later successful listing. Raising the lookback while a position is saved does not
 backfill earlier time; use Import with the required `days` range to backfill.
 
 After each archive skip the next wait doubles: twice the interval after the first skip, four

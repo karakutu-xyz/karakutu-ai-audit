@@ -205,10 +205,12 @@ class KarakutuClient:
                         reason = reason or 'archive_page_cap'
                         break
                 elif page == 30:
-                    boundary = min(chunk_times) + 1 if chunk_times else None
+                    # The archive filters on whole Unix seconds.
+                    boundary = math.floor(min(chunk_times)) + 1 if chunk_times else None
                     if boundary is None or boundary >= upper:
-                        # A stalled boundary cannot establish usable coverage.
-                        capped.append(None)
+                        # A stalled chunk proves nothing new; earlier chunks still
+                        # cover every time from their boundary. A first chunk does not.
+                        capped.append(upper if upper < date_to else None)
                         break
                     if total_page == 300:
                         capped.append(boundary)
