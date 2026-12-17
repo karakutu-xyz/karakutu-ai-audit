@@ -44,6 +44,8 @@ from audit.schemas import (
 from audit.workflow.prompt_registry import DEFAULTS, REGISTRY, validation_codes
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
+MODEL_DISCOVERY_RETRY_SECONDS = 10
+MODEL_DISCOVERY_MAX_RETRY_SECONDS = 300
 
 
 def unified_prompt_diff(before: str, after: str, fromfile: str, tofile: str) -> str:
@@ -284,10 +286,9 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 seed_demo_data(settings.database_url)
             await audit_engine.start()
             app.state.model_assignments = store.model_assignments()
-            app.state.model_defaults = models_from_config({**audit_engine.public_config,
-                "model_provider": settings.model_provider, "response_format": settings.response_format})
-            app.state.workflow_base = build_base(audit_engine.public_config)
-            app.state.workflow = store.save_workflow(with_prompts(app.state.workflow_base, active_texts(), current_models()))
+            refresh_workflow()
+            if getattr(audit_engine, "model_pending", False):
+                app.state.tasks.add(asyncio.create_task(retry_model_discovery()))
             app.state.poller = ArchivePoller(
                 settings, app.state, archive_client(), fill_archive_text, submit,
                 model_ready=model_ready,
@@ -315,6 +316,27 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     def active_texts():
         return {name: value["text"] for name, value in app.state.store.active_prompts().items()}
+
+    def refresh_workflow():
+        app.state.model_defaults = models_from_config({**app.state.audit_engine.public_config,
+            "model_provider": settings.model_provider, "response_format": settings.response_format})
+        app.state.workflow_base = build_base(app.state.audit_engine.public_config)
+        app.state.workflow = app.state.store.save_workflow(with_prompts(
+            app.state.workflow_base, active_texts(), current_models()))
+
+    async def retry_model_discovery():
+        delay = MODEL_DISCOVERY_RETRY_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            try:
+                if await app.state.audit_engine.discover():
+                    async with app.state.prompt_lock:
+                        refresh_workflow()
+                    return
+            except Exception:
+                # Keep retrying; never log raw exception text (it may hold endpoints or data).
+                pass
+            delay = min(delay * 2, MODEL_DISCOVERY_MAX_RETRY_SECONDS)
 
     @app.exception_handler(PromptStoreError)
     async def prompt_store_error(_request: Request, exc: PromptStoreError):
@@ -353,7 +375,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     @app.get("/api/status", response_model=ServiceStatus)
     async def status():
+        readiness = await model_ready()
         return {"service": "karakutu-ai-audit", "mode": settings.mode, "model_enabled": settings.model_enabled,
+                "model_state": {"model_disabled": "disabled", "model_unavailable": "unavailable",
+                                None: "ready"}[readiness],
                 "model_name": app.state.audit_engine.public_config.get("model_name", settings.model_name),
                 "model_provider": settings.model_provider, "response_format": settings.response_format,
                 "search_provider": settings.search_provider,
@@ -394,16 +419,21 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 for step, model in current_overrides(assignments).items()}}
 
     async def available_models():
-        if not settings.model_enabled:
+        if test_mode or not settings.model_enabled:
             return [], None
         return await app.state.audit_engine.available_models()
 
     async def model_ready():
-        if not settings.model_enabled:
+        if test_mode or not settings.model_enabled:
             return "model_disabled"
+        if getattr(app.state.audit_engine, "model_pending", False):
+            return "model_unavailable"
         # Every model the current workflow uses must be listed; an answering server
         # without them cannot run an audit either.
-        available, error = await available_models()
+        try:
+            available, error = await available_models()
+        except Exception:
+            return "model_unavailable"
         needed = set(current_models()["steps"].values())
         if error is not None or not available or not needed <= set(available):
             return "model_unavailable"
@@ -798,10 +828,12 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return result
 
     @app.post("/api/articles/{ref}/audit", status_code=202, response_model=AuditResult,
-             responses=result_responses)
+             responses={**result_responses, 503: {"model": SafeErrorResponse}})
     async def article_audit(ref: str):
         # RequestGuards applies access rules before the route reads missing archive text.
         article = article_or_404(ref)
+        if await model_ready() == "model_unavailable":
+            return JSONResponse(status_code=503, content={"error": {"code": "model_unavailable"}})
         await fill_archive_text(ref, article)
         async with app.state.article_lock:
             article = article_or_404(ref)
@@ -809,8 +841,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             return submit(None, article["category"], "article", article_ref=ref)
 
     @app.post("/api/benchmarks/runs", status_code=202, response_model=AuditResult,
-             responses=result_responses)
+             responses={**result_responses, 503: {"model": SafeErrorResponse}})
     async def benchmark(body: RunInput):
+        if await model_ready() == "model_unavailable":
+            return JSONResponse(status_code=503, content={"error": {"code": "model_unavailable"}})
         return submit(body, "benchmark", "benchmark")
 
     @app.post("/api/runs/{run_id}/reactions", status_code=201, response_model=Reaction)

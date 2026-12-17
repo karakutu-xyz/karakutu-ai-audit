@@ -104,6 +104,7 @@ class AuditEngine:
                  search_store=None):
         self.config = dict(config)
         self.synthetic = not bool(config.get('model_enabled', False))
+        self.model_pending = not self.synthetic and config.get('model_name', 'auto') == 'auto'
         self.model = None
         self.client = client
         self.fallback_models = set()
@@ -140,25 +141,30 @@ class AuditEngine:
         self.graph = graph.compile()
 
     async def start(self):
-        if not self.synthetic:
-            self.client = self.client or AsyncOpenAI(base_url=self.config.get('model_base_url') or 'http://localhost:1234/v1', api_key=self.config.get('model_api_key') or 'not-needed', timeout=self.config.get('model_timeout', 120), max_retries=0)
-            name = self.config.get('model_name', 'auto')
-            if name == 'auto':
-                candidates, error = await self.available_models()
-                if error:
-                    raise RuntimeError('Model discovery failed')
-                if not candidates:
-                    raise RuntimeError('No chat model is loaded')
-                name = candidates[0]
-            self.model = self.model_descriptor(name)
-            self.public_config['model_name'] = name
-            self.models = {step: self.model_descriptor(self.public_config['model_steps'][step] or name) for step in MODEL_STEPS}
-            self.agents = build_stage_agents(self.models)
+        await self.discover()
         if self.archive.enabled:
             topics = await self.archive.list_concepts('iptc_mediatopic')
             genres = await self.archive.list_concepts('iptc_genre') if topics else []
             if topics and genres:
                 self.catalog = ConceptCatalog(topics, genres)
+
+    async def discover(self) -> bool:
+        """Resolve the model independently of archive startup; retry auto later if unavailable."""
+        if not self.synthetic:
+            self.client = self.client or AsyncOpenAI(base_url=self.config.get('model_base_url') or 'http://localhost:1234/v1', api_key=self.config.get('model_api_key') or 'not-needed', timeout=self.config.get('model_timeout', 120), max_retries=0)
+            name = self.config.get('model_name', 'auto')
+            if name == 'auto':
+                candidates, error = await self.available_models()
+                if error or not candidates:
+                    self.model_pending = True
+                    return False
+                name = candidates[0]
+            self.model = self.model_descriptor(name)
+            self.public_config['model_name'] = name
+            self.models = {step: self.model_descriptor(self.public_config['model_steps'][step] or name) for step in MODEL_STEPS}
+            self.agents = build_stage_agents(self.models)
+        self.model_pending = False
+        return True
 
     def model_descriptor(self, name, *, provider=None, response_format=None):
         return SimpleNamespace(client=self.client, name=name,
@@ -173,7 +179,7 @@ class AuditEngine:
         if self.synthetic or self.client is None:
             return [], None
         try:
-            models = await self.client.models.list()
+            models = await self.client.models.list(timeout=10)
             return [item.id for item in models.data if not any(
                 term in item.id.lower() for term in ('embed', 'rerank'))], None
         except Exception:

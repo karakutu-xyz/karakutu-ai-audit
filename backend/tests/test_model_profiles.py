@@ -1,5 +1,7 @@
 """Mock Chat Completions transport; all article inputs and model IDs are invented."""
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import httpx
 from openai import AsyncOpenAI, InternalServerError, AuthenticationError
@@ -201,14 +203,66 @@ async def test_model_discovery_errors_are_safe_and_disabled_mode_does_not_call_p
     engine = AuditEngine(Settings(model_enabled=True, model_name="fabricated").engine_config(), client=client_for(handler))
     await engine.start()
     try:
+        assert not engine.model_pending and await engine.discover() is True
         assert await engine.available_models() == ([], 'models_unavailable')
         assert len(requests) == 1
     finally:
         await engine.close()
+
     engine = AuditEngine(Settings().engine_config(), client=client_for(handler))
     await engine.start()
     try:
+        assert not engine.model_pending and await engine.discover() is True
         assert await engine.available_models() == ([], None)
         assert len(requests) == 1
+    finally:
+        await engine.close()
+
+
+@pytest.mark.parametrize("failure", ["error", "empty", "embedding_only"])
+async def test_auto_discovery_can_recover_after_startup(failure):
+    ready = False
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        assert set(request.extensions["timeout"].values()) == {10}
+        if not ready and failure == "error":
+            raise httpx.ConnectError("PRIVATE provider error", request=request)
+        names = (["fabricated-chat"] if ready else
+                 ["embed-fabricated", "rerank-fabricated"] if failure == "embedding_only"
+                 else [])
+        return httpx.Response(200, json={"data": [{"id": name} for name in names]})
+
+    engine = AuditEngine(Settings(model_enabled=True).engine_config(), client=client_for(handler))
+    try:
+        await engine.start()
+        assert engine.model_pending
+        assert engine.model is None and engine.public_config["model_name"] == "auto"
+        assert await engine.discover() is False
+        ready = True
+        assert await engine.discover() is True
+        assert not engine.model_pending
+        assert engine.model.name == engine.public_config["model_name"] == "fabricated-chat"
+        assert {model.name for model in engine.models.values()} == {"fabricated-chat"}
+        assert engine.agents.relevance.model.name == "fabricated-chat"
+        assert len(calls) == 3
+    finally:
+        await engine.close()
+
+
+async def test_pending_model_does_not_skip_archive_concept_startup():
+    engine = AuditEngine(Settings(model_enabled=True).engine_config(), client=client_for(
+        lambda request: httpx.Response(200, json={"data": []})))
+    archive = SimpleNamespace(enabled=True, close=AsyncMock(), list_concepts=AsyncMock(
+        side_effect=[[SimpleNamespace(notation="medtop:fiction", parent_notation=None)],
+                     [SimpleNamespace(notation="genre:fiction")]]))
+    await engine.archive.close()
+    engine.archive = archive
+    try:
+        await engine.start()
+        assert engine.model_pending
+        assert engine.catalog.topic_count == engine.catalog.genre_count == 1
+        assert archive.list_concepts.await_args_list == [call("iptc_mediatopic"), call("iptc_genre")]
     finally:
         await engine.close()

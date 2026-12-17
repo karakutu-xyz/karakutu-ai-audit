@@ -171,6 +171,8 @@ async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, mo
         ) as client:
             status = (await client.get("/api/status")).json()
         assert status["polling"]["last"]["reason"] == reason
+        assert status["model_state"] == {None: "ready", "model_disabled": "disabled",
+                                         "model_unavailable": "unavailable"}[reason]
 
 
 async def test_register_only_and_status_and_windows(tmp_path):

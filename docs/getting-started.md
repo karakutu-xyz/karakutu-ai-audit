@@ -49,10 +49,12 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    `make dev` instead uses `MODEL_BASE_URL`, which defaults to
    `http://127.0.0.1:1234/v1`. For another OpenAI-compatible server use
    `MODEL_PROVIDER=openai_compatible`; see [Hosted model providers](#hosted-model-providers).
-   After startup, `GET /api/status` reports `model_enabled` and `model_name`;
-   this reports configuration, not ongoing model reachability.
+   After startup, `GET /api/status` reports `model_enabled`, `model_name` and
+   current readiness in `model_state` (see [Data and API](data-and-api.md#api)).
 
-3. **Configure and start live mode.** Create settings if needed:
+3. **Configure and start live mode.** Build the live stack from a permanent
+   checkout, never a temporary folder: search reads `./searxng` at run time, so
+   cleaning that folder breaks it after a restart. Create settings if needed:
 
    ```sh
    make env
