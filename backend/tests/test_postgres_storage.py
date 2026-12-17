@@ -9,7 +9,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from audit.config import Settings
 from audit.db import (
-    ArticleRow, Base, MIGRATIONS, ModelAssignment, PollCycleRow, PromptActivation, Run,
+    ArticleRow, Base, MIGRATIONS, ModelAssignment, PollCycleRow, PollGap, PromptActivation, Run,
     SCHEMA_VERSION, Store, begin_write, get_version, insertion_order, set_version,
 )
 
@@ -82,7 +82,7 @@ def test_postgres_ddl_and_ordering_compile_offline():
             assert "IDENTITY NULL" not in ddl
     index = next(index for index in ArticleRow.__table__.indexes if index.name == "uq_articles_archive_id")
     assert "WHERE archive_id IS NOT NULL" in str(CreateIndex(index).compile(dialect=dialect))
-    for table in (PromptActivation, ModelAssignment, PollCycleRow, Run):
+    for table in (PromptActivation, ModelAssignment, PollCycleRow, PollGap, Run):
         query = select(table.id).order_by(insertion_order(table))
         assert ".rowid" in str(query.compile(dialect=sqlite.dialect()))
         expected = ".id" if table is Run else ".seq"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Continue archive sync beyond 30-page chunks with a 300-page budget per status,
+  so large windows can advance. Record lookback and page-cap gaps in polling
+  status; successful manual imports clear or trim covered gaps.
+
 - Keep the archive's own human decision for each article (censored, discard, historical
   record, relocated or undecided) with a history of its changes. Polling fills it from the
   listing and re-reads undecided audited articles at a slow, sequential pace (at most ten

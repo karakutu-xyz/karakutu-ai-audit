@@ -335,7 +335,7 @@ def test_version_two_migrates_assignments_without_changing_existing_data(tmp_pat
         assert store.active_prompts() == prompts
         assert store.model_assignments() == {}
         with store.engine.connect() as connection:
-            assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == SCHEMA_VERSION == 9
+            assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == SCHEMA_VERSION == 10
         store.close()
 
 
@@ -441,9 +441,9 @@ def test_sync_migration_preserves_existing_articles(tmp_path):
     for _ in range(2):
         store = Store(f"sqlite:///{path}")
         with store.engine.connect() as connection:
-            assert get_version(connection) == 9
+            assert get_version(connection) == 10
         assert store.article("ka-1")["title"] == "Invented retained report"
-        assert store.poll_status() == {"history": [], "last_success_at": None}
+        assert store.poll_status() == {"history": [], "last_success_at": None, "gaps": []}
         with Session(store.engine) as session:
             assert session.get(ArticleRow, "ka-1").detected_at is None
         store.close()
@@ -472,3 +472,60 @@ def test_article_order_uses_detection_then_registration_not_runs(database_url):
                                    "created_at": "2026-11-21T00:00:00Z"}])["updated"] == 1
     assert store.articles()["items"][0]["ref"] == "ka-2"
     store.close()
+
+
+def test_poll_gaps_migrate_from_nine_and_reopen(tmp_path):
+    from audit.db import get_version
+    path = tmp_path / "old-gaps.sqlite3"
+    store = Store(f"sqlite:///{path}")
+    stamp = "2026-11-20T00:00:00+00:00"
+    store.save_poll_position(stamp)
+    store.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE poll_gaps")
+        connection.execute("PRAGMA user_version=9")
+    for _ in range(2):
+        store = Store(f"sqlite:///{path}")
+        assert store.poll_status() == {"last_success_at": stamp, "history": [], "gaps": []}
+        with store.engine.connect() as connection:
+            assert get_version(connection) == 10
+        store.close()
+
+
+def test_poll_gaps_bound_insertion_order_and_atomic_position(database_url):
+    from sqlalchemy.exc import StatementError
+    store = Store(database_url)
+    stamp = "2026-11-30T00:00:00+00:00"
+    gap = {"from": "2026-11-01T00:00:00+00:00", "to": stamp, "causes": ["page_cap"]}
+    try:
+        for day in range(1, 23):
+            store.save_poll_position(stamp, {**gap, "from": f"2026-11-{day:02}T00:00:00+00:00"})
+        saved = store.poll_status()
+        assert len(saved["gaps"]) == 20
+        assert [row["from"][8:10] for row in saved["gaps"]] == [
+            f"{day:02}" for day in range(22, 2, -1)]
+        with pytest.raises(StatementError):
+            store.save_poll_position("2026-11-21T00:00:00+00:00", {**gap, "causes": {"bad"}})
+        assert store.poll_status() == saved
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("start,end,remaining", [
+    (1, 10, []), (1, 5, [(5, 9)]), (5, 10, [(2, 5)]),
+    (4, 6, [(2, 4)]), (10, 11, [(2, 9)]), (1, 2, [(2, 9)]),
+    (9, 10, [(2, 9)]),
+])
+def test_fill_poll_gaps_partial_ranges(database_url, start, end, remaining):
+    def iso(day):
+        return f"2026-11-{day:02}T00:00:00+00:00"
+
+    store = Store(database_url)
+    try:
+        store.save_poll_position(iso(20), {"from": iso(2), "to": iso(9),
+                                            "causes": ["lookback"]})
+        store.fill_poll_gaps(iso(start), iso(end))
+        assert [(row["from"], row["to"]) for row in store.poll_status()["gaps"]] == [
+            (iso(lower), iso(upper)) for lower, upper in remaining]
+    finally:
+        store.close()

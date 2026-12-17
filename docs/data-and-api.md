@@ -17,6 +17,7 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `model_assignments` | Append-only step, nullable model override, author, note and timestamp. Newest insertion per step wins. |
 | `poll_state`, `poll_cycles` | Successful sync position and the last 20 metadata polling cycles. |
 | `archive_decision_changes` | Append-only archive human decision observations: article reference, audit ID, previous/new decision, archive update and local observation times, and listing/refresh source. |
+| `poll_gaps` | At most 20 open sync gaps, newest first by insertion order. |
 | `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
 | `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
@@ -116,16 +117,42 @@ Each cycle uses the same Unix-second archive audit listing and metadata-only
 listing/import end, at least two days back but never beyond the lookback. A one-day
 lookback caps that overlap at one day. Restarts resume from the database position.
 Manual Import keeps its own `days` parameter. An overlapping manual import skips
-the cycle with `import_in_progress`. Polling requires every status and page to
-succeed and reach the end before the 30-page cap. Each page must be an object
-with an `items` list of objects. A failed page read retries that exact page once.
-Incomplete listings register nothing, queue nothing and retain the sync position:
-Failed page reads report the client's fixed failure state (such as `unreachable`,
+the cycle with `import_in_progress`. Polling and Import continue beyond each
+30-page chunk (100 rows per page), restarting page 1 with an upper date bound one
+second after the chunk's oldest creation time. The overlap handles uncertain
+archive date edges; audit IDs are deduplicated within each status. Each status has
+a total budget of 300 pages. Related-removal workflow listings retain their
+original 30-page behavior.
+
+Polling requires every page read to succeed. Each page must be an object with an
+`items` list of objects; a failed page read retries that exact page once. Failed
+or malformed listings register nothing, queue nothing and retain the sync
+position. Failed reads report a fixed client state (such as `unreachable`,
 `rejected` or `wallet_missing`); `archive_page_failed` is the fallback when the
-client state is `ok` or `unchecked`. `archive_page_malformed` means
-a malformed body or item; `archive_page_cap` means the cap was reached. Manual
-Import still keeps readable partial rows with its existing read behavior. After
-each archive skip the next wait doubles: twice the interval after the first skip, four
+client state is `ok` or `unchecked`. `archive_page_malformed` means a malformed
+body or item. A cap with no usable coverage reports `archive_page_cap` and also
+retains the position. Import keeps readable partial rows on these failures.
+
+When the page budget is reached with usable coverage, polling imports all returned
+rows, advances the position and continues automatic audits. The cycle remains
+`ok` with a null reason. Its `gap` records the uncovered interval as
+`{from, to, causes}` with cause `page_cap`. A saved position older than the
+lookback records the skipped interval with cause `lookback`; contiguous intervals
+from the same cycle merge with both causes. Gaps are saved atomically with the
+position only after listing and import succeed. New cycles always include `gap`
+(null when absent); older saved cycles default to null. Unknown saved cause labels
+are omitted on read while their interval remains visible.
+
+`polling.gaps` holds at most 20 open gaps, newest first, with `from`, `to`, `causes`
+and `detected_at`. Retention drops the oldest inserted gap. Manual Import fills
+gaps only after its metadata import succeeds: a complete listing covers its whole
+requested range, while a capped listing covers only its known covered suffix.
+Covered gaps are deleted; partial coverage trims a boundary. If the imported range
+lies strictly inside a gap, the older remainder is retained. The status view
+refreshes after Import. Raising the lookback while a position is saved does not
+backfill earlier time; use Import with the required `days` range to backfill.
+
+After each archive skip the next wait doubles: twice the interval after the first skip, four
 times after the second, up to one hour but never below the configured interval.
 A successful listing resets the archive skip count, even if automatic audits are
 then skipped because the queue is paused. Paused polling does not add archive skips.
@@ -139,7 +166,7 @@ newly registered articles; `updated` counts changed metadata rows.
 `polling.last_success_at` (ISO timestamp or null) and `polling.history`. History
 holds at most 20 recent cycles, newest first: `started_at`, `finished_at`,
 `outcome` (`ok` or `skipped`), fixed `reason` or null, `found`, `new`, `updated`,
-`queued`, `unreadable` and `history_error`. A failed history write sets
+`queued`, `unreadable`, `gap` and `history_error`. A failed history write sets
 `history_error: true` on the cycle in `polling.last` and in-memory history without
 changing its outcome or reason; that cycle is lost on restart. Older saved rows
 default this flag to false. History still accepts the legacy `archive_incomplete`
@@ -233,6 +260,10 @@ commit or rollback. It does not coordinate the in-process execution queue across
 and assignment selection, so timestamps and random IDs never select the newest row.
 
 For every schema change, add a numbered migration; never edit an applied one. Test upgrades with retained rows, repeat startup, and failure rollback. JSON fields allow evidence formats to evolve without routine column migrations. Back up data before upgrading. Use a consistent SQLite backup (the SQLite backup API, or stop the service first); copying only a live `.sqlite3` file can omit WAL data.
+
+Migration 10 adds `poll_gaps`, with UUID identity, portable insertion order,
+interval bounds, JSON causes and detection time. Position and gap writes share
+one transaction; Import trims gaps under the same writer lock.
 
 Migration 7 adds `poll_setting_overrides` with a setting-name primary key and a
 JSON scalar value. Updates and resets use the existing transaction writer lock;

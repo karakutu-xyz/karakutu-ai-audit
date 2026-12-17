@@ -398,7 +398,7 @@ class FakeArchive:
     def __init__(self, fail=False):
         self.fail, self.calls = fail, []
 
-    async def audits_created_between(self, start, end):
+    async def audits_created_between(self, start, end, **kwargs):
         self.calls.append(("list", start, end))
         item = {"article_id": 42, "url": "https://paper.example/archived", "title": "Fictional archive story",
                 "newspaper": {"display_name": "Fictional Wire"}, "publish_date": "2026-11-03T00:00:00Z"}
@@ -945,7 +945,7 @@ def test_archive_nul_characters_are_dropped_before_any_write(tmp_path, database_
     # PostgreSQL rejects NUL in text and JSON; one bad archive item must not roll back the
     # whole import or leave an article without text. Both backends store the same values.
     class NulArchive(FakeArchive):
-        async def audits_created_between(self, start, end):
+        async def audits_created_between(self, start, end, **kwargs):
             item = {"article_id": 42, "url": "https://paper.example/archived",
                     "title": "Fictional\x00 archive story", "newspaper": {"display_name": "Fictional\x00 Wire"},
                     "publish_date": "2026-11-03T00:00:00Z"}
@@ -1064,7 +1064,7 @@ def test_only_one_archive_import_runs_at_a_time(tmp_path, database_url):
     started, release = threading.Event(), threading.Event()
 
     class SlowArchive(FakeArchive):
-        async def audits_created_between(self, start, end):
+        async def audits_created_between(self, start, end, **kwargs):
             started.set()
             while not release.is_set():
                 await asyncio.sleep(0.01)

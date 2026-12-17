@@ -104,6 +104,30 @@ PollReason = ArchiveState | Literal[
 PollHistoryReason = PollReason | Literal["archive_incomplete", "unknown_reason"]
 
 
+PollGapCause = Literal["lookback", "page_cap"]
+
+
+class PollCycleGap(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+    from_: str = Field(alias="from", json_schema_extra={"format": "date-time"})
+    to: str = Field(json_schema_extra={"format": "date-time"})
+    causes: list[PollGapCause] = Field(min_length=1)
+
+
+class PollGap(PollCycleGap):
+    detected_at: str = Field(json_schema_extra={"format": "date-time"})
+
+
+class PollHistoryGap(PollCycleGap):
+    # A saved gap remains visible even if every saved cause has been retired.
+    causes: list[PollGapCause]
+
+    @field_validator("causes", mode="before")
+    @classmethod
+    def saved_causes(cls, value):
+        return [cause for cause in value if cause in ("lookback", "page_cap")]
+
+
 class PollCycle(BaseModel):
     started_at: str = Field(json_schema_extra={"format": "date-time"})
     finished_at: str = Field(json_schema_extra={"format": "date-time"})
@@ -114,9 +138,11 @@ class PollCycle(BaseModel):
     queued: int = Field(ge=0)
     unreadable: int = Field(ge=0)
     history_error: bool = False
+    gap: PollCycleGap | None = None
 
 
 class PollHistoryCycle(PollCycle):
+    gap: PollHistoryGap | None = None
     updated: int = Field(ge=0)
     reason: PollHistoryReason | None = Field(description=(
         "Saved reason; archive_incomplete is legacy, unknown labels read as unknown_reason."))
@@ -192,6 +218,7 @@ class PollingStatus(BaseModel):
     last: PollCycle | None
     lookback_days: int = Field(ge=1, le=30)
     history: list[PollHistoryCycle] = Field(max_length=20)
+    gaps: list[PollGap] = Field(max_length=20)
     last_success_at: str | None = Field(json_schema_extra={"format": "date-time"})
 
 

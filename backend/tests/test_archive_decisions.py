@@ -43,7 +43,7 @@ def test_migration_from_eight(tmp_path):
     for _ in range(2):
         store = Store(url)
         with store.engine.connect() as connection:
-            assert db.get_version(connection) == 9
+            assert db.get_version(connection) == db.SCHEMA_VERSION
         assert "archive_decision_changes" in inspect(store.engine).get_table_names()
         assert article(store).archive_decision is None
         assert article(store).title == "Invented report"
