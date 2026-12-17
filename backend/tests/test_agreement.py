@@ -95,6 +95,17 @@ def test_matrix_latest_runs_denominators_and_late_censorship(store):
                              until=stamp("2026-12-08"))["missed"]["censored_after_run"] == 0
 
 
+def test_unknown_decisions_are_bucketed_and_not_decided(store):
+    with Session(store.engine) as session, session.begin():
+        session.get(ArticleRow, "ka-4").archive_decision = "Invented free text"
+    saved(store, 4, 2, "MOVED")
+    saved(store, 5, 2, "LIKELY_LOW_PUBLIC_INTEREST")
+    result = agreement_summary(store.engine, since=stamp("2026-12-01"), until=stamp("2026-12-08"))
+    assert result["by_check"]["close"] == {"unknown": 1, "preservation": 1}
+    assert result["missed"]["decided_closes"] == 1 and result["missed"]["closes"] == 2
+    assert "Invented free text" not in json.dumps(result)
+
+
 def test_any_flag_makes_a_close_verdict_an_alert(store):
     saved(store, 4, 2, "MOVED", flags=["SOURCE_DEAD"])
     saved(store, 5, 2, "LIKELY_LOW_PUBLIC_INTEREST", flags=[])

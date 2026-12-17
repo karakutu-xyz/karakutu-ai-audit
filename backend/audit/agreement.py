@@ -10,6 +10,17 @@ from audit.db import ArchiveDecisionChange, ArticleRow, Run
 from audit.domain import needs_human_check
 
 
+# The archive's known human decisions. Anything else is reported as "unknown", never
+# verbatim, and is left out of decided denominators like "undecided".
+DECISIONS = frozenset({"censored", "not_preserved", "preservation", "relocated"})
+
+
+def _decision_label(decision) -> str:
+    if decision is None:
+        return "undecided"
+    return decision if decision in DECISIONS else "unknown"
+
+
 def _alert(verdict, flags) -> bool:
     """The shared result rule; an unknown saved verdict fails closed as an alert."""
     try:
@@ -81,7 +92,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     with context as connection:
         for verdict, flags, finished, decision, censored_at in connection.execute(query):
             articles += 1
-            label = decision or "undecided"
+            label = _decision_label(decision)
             counts = matrix.setdefault(verdict, {})
             counts[label] = counts.get(label, 0) + 1
             group = "alert" if _alert(verdict, flags) else "close"
@@ -93,7 +104,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     closes, alerts = by_check["close"], by_check["alert"]
 
     def rates(counts, target):
-        decided = sum(counts.values()) - counts.get("undecided", 0)
+        decided = sum(value for key, value in counts.items() if key in DECISIONS)
         count = counts.get(target, 0)
         return decided, count, count / decided if decided else None, upper_bound_95(count, decided)
 

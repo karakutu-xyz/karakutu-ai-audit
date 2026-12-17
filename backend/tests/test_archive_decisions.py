@@ -150,16 +150,41 @@ def test_refresh_candidate_eligibility_and_order(database_url):
             session.get(ArticleRow, "ka-8").archive_id = None
         cutoff = "2026-12-03T00:00:00+00:00"
         assert store.decision_refresh_candidates(older_than=cutoff, limit=10) == [
-            {"ref": "ka-2", "archive_id": "2", "archive_audit_id": "12"},
-            {"ref": "ka-1", "archive_id": "1", "archive_audit_id": "11"}]
+            {"ref": "ka-2", "archive_id": "2", "archive_audit_id": "12", "checked_at": None},
+            {"ref": "ka-1", "archive_id": "1", "archive_audit_id": "11",
+             "checked_at": "2026-12-01T00:00:00+00:00"}]
         assert len(store.decision_refresh_candidates(older_than=cutoff, limit=1)) == 1
-        # A successful run on a run-owned article is excluded even if archive-linked.
+        # A run-owned article linked to the archive by URL stays eligible.
         with Session(store.engine) as session, session.begin():
             session.get(ArticleRow, "ka-2").ref = "u-invented"
             session.execute(db.update(Run).where(Run.article_ref == "ka-2").values(
                 article_ref="u-invented"))
         assert [x["ref"] for x in store.decision_refresh_candidates(
-            older_than=cutoff, limit=10)] == ["ka-1"]
+            older_than=cutoff, limit=10)] == ["u-invented", "ka-1"]
+    finally:
+        store.close()
+
+
+def test_stale_refresh_never_replaces_a_newer_observation(database_url, monkeypatch):
+    store = Store(database_url)
+    try:
+        monkeypatch.setattr(db, "now", lambda: "2026-12-01T00:00:00+00:00")
+        store.import_articles([item(audit_id=11, decision=None)])
+        picked = article(store).archive_decision_checked_at
+        # An import observes a newer decision while the refresh read is in flight.
+        monkeypatch.setattr(db, "now", lambda: "2026-12-02T00:00:00+00:00")
+        store.import_articles([item(audit_id=11, decision="censored")])
+        assert not store.record_decision("ka-1", {"id": 11, "decision": "preservation"},
+                                         checked_at=picked)
+        assert not store.record_decision("ka-1", None, checked_at=picked)
+        row = article(store)
+        assert row.archive_decision == "censored"
+        assert row.archive_decision_checked_at == "2026-12-02T00:00:00+00:00"
+        assert [change.decision for change in changes(store)] == ["censored"]
+        # With an unchanged check time the read applies.
+        assert store.record_decision("ka-1", {"id": 11, "decision": "relocated"},
+                                     checked_at="2026-12-02T00:00:00+00:00")
+        assert article(store).archive_decision == "relocated"
     finally:
         store.close()
 

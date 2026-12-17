@@ -267,7 +267,8 @@ class ArchivePoller:
                 audit = await self.client.audit_for_article(candidate["archive_id"])
                 self.decisions_checked += 1
                 self.decisions_changed += await store_in_thread(
-                    store.record_decision, candidate["ref"], audit)
+                    store.record_decision, candidate["ref"], audit,
+                    checked_at=candidate["checked_at"])
                 if audit is None and self.client.state in ARCHIVE_FAILURES:
                     break
         except asyncio.CancelledError:

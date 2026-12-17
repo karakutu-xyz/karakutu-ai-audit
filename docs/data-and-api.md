@@ -37,9 +37,11 @@ first null do not. Rows include UUID `id`, portable append `seq`, indexed
 `article_ref`, nullable `audit_id`, `previous`, `decision` and
 `archive_updated_at`, plus `observed_at` and `source` (`listing` or `refresh`).
 
-After a successful listing, paced GET-only refreshes cover undecided archive
-articles with a succeeded live run, including articles outside the listing
-window. At most ten reads run sequentially, one second apart; checks and failed
+After a successful listing, paced GET-only refreshes cover undecided
+archive-linked articles (any article with an archive id, including run-owned ones
+linked by URL) with a succeeded live run, including articles outside the listing
+window. A refresh read is dropped if the article was observed again (for example by
+an import) while it was in flight, so an older answer never replaces a newer one. At most ten reads run sequentially, one second apart; checks and failed
 reads wait at least 24 hours before another attempt. Archive failures stop that
 refresh without changing the listing outcome or retry backoff. Auto-audit may
 remain off. No decision is written back to the archive.
@@ -50,8 +52,9 @@ live run within each UTC Monday-to-Monday week, newest first, plus an all-time
 total. Add `--json` for machine-readable aggregates. It uses `Settings` and
 `DATABASE_URL`, refuses a schema version mismatch (restart the service first),
 and never migrates or writes the database. It exposes no UI or API. Output holds
-counts and rates only, with one-sided 95% exact binomial upper bounds; undecided
-articles are excluded from rate denominators. Alerts follow the result's
+counts and rates only, with one-sided 95% exact binomial upper bounds. A stored
+decision outside the four known values is counted as `unknown`, never printed;
+undecided and unknown articles are excluded from rate denominators. Alerts follow the result's
 `needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other
 succeeded results count as closes. A censorship
 decision after a close uses the first local observation of a change to

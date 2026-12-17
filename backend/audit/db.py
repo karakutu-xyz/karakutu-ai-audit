@@ -37,6 +37,7 @@ def now() -> str:
 JSON_VALUE = JSON()
 WRITER_LOCK = 684219705
 IMPORT_BATCH_SIZE = 100
+UNCHECKED = object()
 
 
 def begin_write(connection: Connection):
@@ -865,9 +866,12 @@ class Store:
 
     def decision_refresh_candidates(self, *, older_than: str, limit: int) -> list[dict]:
         with Session(self.engine) as session:
+            # Any archive-linked article qualifies: import also links a run-owned ("u-")
+            # article to its archive id by URL, and the read checks the embedded id.
             return [dict(row) for row in session.execute(select(
-                ArticleRow.ref, ArticleRow.archive_id, ArticleRow.archive_audit_id).where(
-                    ArticleRow.ref.like("ka-%"), ArticleRow.archive_id.is_not(None),
+                ArticleRow.ref, ArticleRow.archive_id, ArticleRow.archive_audit_id,
+                ArticleRow.archive_decision_checked_at.label("checked_at")).where(
+                    ArticleRow.archive_id.is_not(None),
                     ArticleRow.archive_decision.is_(None),
                     or_(ArticleRow.archive_decision_checked_at.is_(None),
                         ArticleRow.archive_decision_checked_at < older_than),
@@ -877,11 +881,17 @@ class Store:
                 ).order_by(ArticleRow.archive_decision_checked_at.asc().nulls_first(),
                            ArticleRow.ref).limit(limit)).mappings()]
 
-    def record_decision(self, ref: str, audit: dict | None, *, source="refresh") -> bool:
+    def record_decision(self, ref: str, audit: dict | None, *, source="refresh",
+                        checked_at=UNCHECKED) -> bool:
+        """Apply a refresh read. Given the check time the article had when it was picked,
+        drop the read if another observation (an import) came in meanwhile: an older
+        response must never replace a newer decision."""
         with Session(self.engine) as session, session.begin():
             begin_write(session.connection())
             row = session.get(ArticleRow, ref)
             if row is None:
+                return False
+            if checked_at is not UNCHECKED and row.archive_decision_checked_at != checked_at:
                 return False
             if audit is None:
                 row.archive_decision_checked_at = now()
