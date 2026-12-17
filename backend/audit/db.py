@@ -38,6 +38,9 @@ JSON_VALUE = JSON()
 WRITER_LOCK = 684219705
 IMPORT_BATCH_SIZE = 100
 UNCHECKED = object()
+# The archive's known human decisions; null means undecided. Any other stored value stays
+# eligible for refresh and is reported as unknown.
+ARCHIVE_DECISIONS = frozenset({"censored", "not_preserved", "preservation", "relocated"})
 
 
 def begin_write(connection: Connection):
@@ -856,11 +859,21 @@ class Store:
         row.archive_decision_checked_at = stamp
         if decision == previous and not (first_observation and decision is not None):
             return False
+        updated = archive_detection_time(archive_updated_at)
+        if updated is not None:
+            # Listings and refreshes can finish out of order: an answer from an older
+            # archive revision never replaces the decision of a newer one.
+            latest = session.scalar(select(ArchiveDecisionChange.archive_updated_at).where(
+                ArchiveDecisionChange.article_ref == row.ref,
+                ArchiveDecisionChange.archive_updated_at.is_not(None)).order_by(
+                    insertion_order(ArchiveDecisionChange).desc()).limit(1))
+            if latest and datetime.fromisoformat(latest) > datetime.fromisoformat(updated):
+                return False
         row.archive_decision = decision
         session.add(ArchiveDecisionChange(
             id=uuid4().hex, article_ref=row.ref, audit_id=row.archive_audit_id,
             previous=previous, decision=decision,
-            archive_updated_at=archive_detection_time(archive_updated_at),
+            archive_updated_at=updated,
             observed_at=stamp, source=source))
         return True
 
@@ -872,7 +885,8 @@ class Store:
                 ArticleRow.ref, ArticleRow.archive_id, ArticleRow.archive_audit_id,
                 ArticleRow.archive_decision_checked_at.label("checked_at")).where(
                     ArticleRow.archive_id.is_not(None),
-                    ArticleRow.archive_decision.is_(None),
+                    or_(ArticleRow.archive_decision.is_(None),
+                        ArticleRow.archive_decision.not_in(sorted(ARCHIVE_DECISIONS))),
                     or_(ArticleRow.archive_decision_checked_at.is_(None),
                         ArticleRow.archive_decision_checked_at < older_than),
                     select(Run.id).where(Run.article_ref == ArticleRow.ref,

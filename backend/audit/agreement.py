@@ -6,13 +6,13 @@ import math
 from sqlalchemy import func, select
 from sqlalchemy.engine import Connection
 
-from audit.db import ArchiveDecisionChange, ArticleRow, Run
+from audit.db import ARCHIVE_DECISIONS, ArchiveDecisionChange, ArticleRow, Run
 from audit.domain import needs_human_check
 
 
 # The archive's known human decisions. Anything else is reported as "unknown", never
 # verbatim, and is left out of decided denominators like "undecided".
-DECISIONS = frozenset({"censored", "not_preserved", "preservation", "relocated"})
+DECISIONS = ARCHIVE_DECISIONS
 
 
 def _decision_label(decision) -> str:

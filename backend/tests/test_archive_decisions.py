@@ -148,6 +148,8 @@ def test_refresh_candidate_eligibility_and_order(database_url):
             session.get(ArticleRow, "ka-3").archive_decision = "relocated"
             session.get(ArticleRow, "ka-4").archive_decision_checked_at = "2026-12-03T00:00:00+00:00"
             session.get(ArticleRow, "ka-8").archive_id = None
+            # An unexpected stored value is not a decision: it stays eligible.
+            session.get(ArticleRow, "ka-2").archive_decision = "Invented odd value"
         cutoff = "2026-12-03T00:00:00+00:00"
         assert store.decision_refresh_candidates(older_than=cutoff, limit=10) == [
             {"ref": "ka-2", "archive_id": "2", "archive_audit_id": "12", "checked_at": None},
@@ -161,6 +163,29 @@ def test_refresh_candidate_eligibility_and_order(database_url):
                 article_ref="u-invented"))
         assert [x["ref"] for x in store.decision_refresh_candidates(
             older_than=cutoff, limit=10)] == ["u-invented", "ka-1"]
+    finally:
+        store.close()
+
+
+def test_older_archive_revision_never_replaces_a_newer_decision(database_url):
+    store = Store(database_url)
+    try:
+        store.import_articles([item(audit_id=11, decision=None)])
+        # A refresh saw the newer revision first; a delayed listing then carries an older one.
+        assert store.record_decision("ka-1", {"id": 11, "decision": "censored",
+                                              "updated_at": "2026-12-02T00:00:00Z"})
+        assert store.import_articles([item(audit_id=11, decision="preservation",
+                                           updated_at="2026-12-01T00:00:00Z")])[
+            "decisions_changed"] == 0
+        assert article(store).archive_decision == "censored"
+        assert not store.record_decision("ka-1", {"id": 11, "decision": "relocated",
+                                                  "updated_at": 1796083200})
+        assert article(store).archive_decision == "censored"
+        # A newer revision applies.
+        assert store.import_articles([item(audit_id=11, decision="relocated",
+                                           updated_at="2026-12-03T00:00:00Z")])[
+            "decisions_changed"] == 1
+        assert [c.decision for c in changes(store)] == ["censored", "relocated"]
     finally:
         store.close()
 
