@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 import pytest
 from relevance_helpers import AnswerAgent, answer, logprobs_for
 
@@ -14,7 +14,7 @@ from audit.config import Settings
 from audit.db import Store
 from audit.domain import Article, AuditRequest
 from audit.engine import AuditEngine
-from audit.model import trace
+from audit.model import JSON_SCHEMA_INSTRUCTION, trace
 from audit.provenance import build_workflow
 from audit.workflow import classification, relevance, related_removals, similarity, source, web_search
 from audit.workflow.prompt_registry import DEFAULTS, REGISTRY, validation_codes
@@ -24,7 +24,7 @@ ARTICLE = Article(url="https://fictional.example/story", title="Fictional counci
                   content="A fabricated council's spending report.")
 PROMPT_SHA256 = "f6285b9277988b0c5c00e9028bf25c774e70eadeafa1f17b9d685867f2293f43"
 DETAIL_KEYS = {"answers", "subject", "exposure", "model_is_relevant", "p_out", "cutoff",
-               "decision", "prompt_sha256", "method"}
+               "decision", "prompt_sha256", "reference", "method"}
 
 
 def test_prompt_bytes_and_single_reviewable_lists():
@@ -68,6 +68,7 @@ async def test_cutoff_boundary_and_model_answer_is_reference_only(p_out, decisio
     assert set(result.details) == DETAIL_KEYS
     assert result.details["method"] == "d3-code-rule-v1"
     assert result.details["prompt_sha256"] == PROMPT_SHA256
+    assert result.details["reference"] == relevance.article_reference(ARTICLE.url)
     assert all(set(row) == {"answer", "p_true"} for row in result.details["answers"].values())
 
 
@@ -197,9 +198,13 @@ async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
     assert details["prompt_sha256"] == relevance.prompt_sha256(prompt)
     assert details["cutoff"] == step["input"]["cutoff"] == 0.75
     assert step["input"]["prompt_sha256"] == details["prompt_sha256"]
+    reference = hashlib.sha256(ARTICLE.url.encode("utf-8")).hexdigest()[:16]
+    assert details["reference"] == step["input"]["reference"] == reference
     workflow = build_workflow(engine.public_config)
     assert workflow["definition"]["settings"]["relevance_close_cutoff"] == 0.75
     body = requests[0]
+    assert body["messages"][0] == {
+        "role": "system", "content": f"Reference: {reference}\n\n{prompt}"}
     assert (body["temperature"], body["logprobs"], body["top_logprobs"], body["max_tokens"]) == (
         0, True, 10, relevance.RELEVANCE_MAX_TOKENS)
     schema = body["response_format"]["json_schema"]
@@ -223,6 +228,46 @@ async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
     if mode in {"success", "invalid_json"}:
         assert step["model_calls"][0]["raw_completion"]["choices"][0]["logprobs"] == "omitted"
     assert "top_logprobs" not in str(step["model_calls"][0]["raw_completion"])
+
+
+@pytest.mark.parametrize("mode", ["json_schema", "json_object", "auto"])
+@pytest.mark.parametrize("override", [None, "", "Reference: fabricated\n\nPer-call rules"])
+async def test_adapter_system_override_is_call_local_and_survives_fallback(mode, override):
+    calls = []
+    data = answer()
+    response = SimpleNamespace(
+        model="fictional", usage=None,
+        choices=[SimpleNamespace(message=SimpleNamespace(content=data.model_dump_json()))],
+        model_dump=lambda **kw: {})
+
+    async def create(**kwargs):
+        calls.append(kwargs)
+        if mode == "auto" and len(calls) == 1:
+            rejected = httpx.Response(
+                400, request=httpx.Request("POST", "https://model.example/v1"))
+            raise BadRequestError("Unsupported schema", response=rejected, body=None)
+        return response
+
+    model = SimpleNamespace(
+        name="fictional", max_tokens=1000, temperature=1, thinking_control="none",
+        response_format=mode, client=SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+    agent = relevance.build_agent(model, "Template rules")
+    kwargs = {} if override is None else {"system_prompt": override}
+    await agent.run("Fictional article", **kwargs)
+    system = "Template rules" if override is None else override
+    instruction = JSON_SCHEMA_INSTRUCTION + json.dumps(
+        relevance.RelevanceAnswer.model_json_schema(), sort_keys=True)
+    assert len(calls) == (2 if mode == "auto" else 1)
+    for call in calls:
+        suffix = instruction if call["response_format"]["type"] == "json_object" else ""
+        assert call["messages"] == [
+            {"role": "system", "content": system + suffix},
+            {"role": "user", "content": "Fictional article"}]
+    await agent.run("Next fictional article")
+    suffix = instruction if mode in {"json_object", "auto"} else ""
+    assert calls[-1]["messages"][0]["content"] == "Template rules" + suffix
+    assert agent.system_prompt == "Template rules"
 
 
 async def test_adapter_returns_logprobs_without_retaining_them_in_trace():

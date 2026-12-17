@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Relevance results no longer depend on which article the local model server handled
+  before. The relevance call's system message now starts with a reference line derived from
+  the article's URL, so a server that reuses cached prompt prefixes (LM Studio does, even when
+  asked not to) evaluates every article fresh. The step stores the reference next to the
+  prompt's SHA-256. This is a verdict change: on the measured archive cases one fewer
+  iteration-set discard and one more unseen discard close as low interest, still with no
+  censored article closed, and each relevance call takes about 5 s longer locally.
+
 - Relevance now asks three small questions (powerful domestic party at the centre, exposes
   it, restricted subject) at temperature 0 and decides in code from their token
   probabilities. An article closes as low interest only when P(out) reaches

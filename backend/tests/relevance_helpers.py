@@ -45,7 +45,7 @@ class AnswerAgent:
         self.data = data
         self.logprobs = logprobs_for(data, probabilities)
 
-    async def run(self, prompt, model_settings=None):
+    async def run(self, prompt, model_settings=None, *, system_prompt=None):
         return SimpleNamespace(data=self.data, logprobs=self.logprobs)
 
 

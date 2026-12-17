@@ -86,7 +86,10 @@ class DemoEngine:
             if name == "relevance" and not stopped:
                 prompt = (prompts or {}).get("relevance", relevance.PLACEHOLDER_RELEVANCE_PROMPT)
                 result.details["prompt_sha256"] = relevance.prompt_sha256(prompt)
-                inp.update(cutoff=0.90, prompt_sha256=result.details["prompt_sha256"])
+                result.details["reference"] = relevance.article_reference(
+                    request.removed_article.url or "")
+                inp.update(cutoff=0.90, prompt_sha256=result.details["prompt_sha256"],
+                           reference=result.details["reference"])
             output = result.model_dump(mode="json")
             calls_model = not result.skipped and name in {"classification", "relevance", "source", "web_search"}
             model_name = step_models.get(name) or MODEL_NAME
@@ -97,7 +100,9 @@ class DemoEngine:
                 "input": inp,
                 "output": output,
                 "model_calls": [self._model_call(
-                    output, model_name, prompt if name == "relevance" else None)] if calls_model else [],
+                    output, model_name,
+                    relevance.call_system_prompt(prompt, result.details["reference"])
+                    if name == "relevance" else None)] if calls_model else [],
                 "evidence": self._evidence(name, verdict) if not result.skipped else [],
                 "duration_ms": round((time.monotonic() - started) * 1000),
             }
