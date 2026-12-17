@@ -244,7 +244,8 @@ class ArchivePoller:
                     "decisions_checked=%d decisions_changed=%d",
                     cycle["outcome"], cycle["reason"], cycle["found"], cycle["new"],
                     cycle["updated"], cycle["queued"], cycle["unreadable"],
-                    self.queue_stop or cycle["reason"], self.window_days,
+                    # A skip reason wins over a queue label set before the cycle stopped.
+                    cycle["reason"] or self.queue_stop, self.window_days,
                     self.decisions_checked, self.decisions_changed)
                 # Keep the original last-cycle contract; history adds update counts.
                 self.last = {key: value for key, value in cycle.items() if key != "updated"}
@@ -337,7 +338,6 @@ class ArchivePoller:
         last_tried = None
         # Reads per cycle are bounded by the batch size: a run of unreadable texts can leave
         # a cycle with nothing queued, and the next cycle resumes after them.
-        self.queue_stop = "no_more_candidates"
         for ref in candidates:
             if cycle["queued"] >= budget:
                 self.queue_stop = "batch_queued"
@@ -347,6 +347,7 @@ class ArchivePoller:
                 self.queue_stop = "read_limit"
                 break
             if not self.auto_queue_enabled:
+                self.queue_stop = "auto_audit_off"
                 return None
             if self.state.queue_paused:
                 return "queue_paused"
@@ -375,6 +376,7 @@ class ArchivePoller:
                 # Manual audits may win while the archive read is in flight. Even a
                 # completed/failed/stopped manual run prevents an automatic retry.
                 if not self.auto_queue_enabled:
+                    self.queue_stop = "auto_audit_off"
                     return None
                 if self.state.queue_paused:
                     return "queue_paused"
@@ -396,4 +398,8 @@ class ArchivePoller:
                         self.state.article_fill_clock() + ARCHIVE_TEXT_RETRY_SECONDS)
                     continue
                 cycle["queued"] += 1
+        if self.queue_stop is None:
+            # The loop ran out: either the last candidate filled the budget or none remain.
+            self.queue_stop = ("batch_queued" if cycle["queued"] >= budget
+                               else "no_more_candidates")
         return None

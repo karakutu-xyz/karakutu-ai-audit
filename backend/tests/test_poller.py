@@ -1439,3 +1439,43 @@ async def test_cycle_log_names_skips_and_auto_audit_off(tmp_path, caplog):
     assert "outcome=ok" in first and "queue_stop=auto_audit_off" in first
     assert "outcome=skipped" in second and "queue_stop=" in second
     assert "queue_stop=None" not in second and "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("case", ["last_fills", "none_left", "paused", "auto_off", "error"])
+async def test_queue_stop_label_matches_each_exit(tmp_path, caplog, case):
+    caplog.set_level("INFO", logger="audit.poller")
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=5) as (app, archive, _):
+        count = 5 if case == "last_fills" else 3
+        archive.items = [{"article_id": i, "url": f"https://paper.example/fiction-{i}"}
+                         for i in range(1, count + 1)]
+        poller = app.state.poller
+        original = archive.get_article
+
+        async def get_article(article_id):
+            # Stop the sweep while the second candidate is being read.
+            if int(article_id) == 2:
+                if case == "paused":
+                    # As the pause endpoint does: close the queue, then flag it.
+                    app.state.queue_open.clear()
+                    app.state.queue_paused = True
+                elif case == "auto_off":
+                    # In memory only: a saved-settings write here would wait on the store.
+                    poller.controls.apply({"auto_audit_enabled": False}, None)
+                elif case == "error":
+                    raise RuntimeError("PRIVATE upstream text must never escape")
+            return await original(article_id)
+
+        archive.get_article = get_article
+        cycle = await poller.run_cycle()
+        # Unpause so shutdown does not wait on the run left in the paused queue.
+        app.state.queue_paused = False
+        app.state.queue_open.set()
+        expected = {"last_fills": "batch_queued", "none_left": "no_more_candidates",
+                    "paused": "queue_paused", "auto_off": "auto_audit_off",
+                    "error": "no_more_candidates"}[case]
+        line = caplog.records[-1].message
+        assert f"queue_stop={expected} " in line
+        assert cycle["queued"] == {"last_fills": 5, "none_left": 3, "paused": 1,
+                                   "auto_off": 1, "error": 2}[case]
+        assert "PRIVATE" not in caplog.text and "https://" not in caplog.text
