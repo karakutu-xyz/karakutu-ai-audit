@@ -406,7 +406,7 @@ export interface ResultEvidence {
 
 export interface AuditResult {
   schema: "karakutu-ai-audit/audit-result";
-  schema_version: "2.0";
+  schema_version: "2.1";
   record_id: string | null;
   lineage: ResultLineage | null;
   article: { ref: string | null; archive_id: string | null;
@@ -415,6 +415,8 @@ export interface AuditResult {
     created_at: string; finished_at: string | null; workflow_id: string };
   verdict: Verdict | null;
   flags: AuditFlag[];
+  experimental: true;
+  needs_human_check: boolean;
   findings: string | null;
   classification: ResultClassification | null;
   stages: { stage: StageName; outcome: "pass" | "fail" | "inconclusive";

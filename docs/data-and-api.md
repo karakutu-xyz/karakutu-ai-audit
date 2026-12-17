@@ -343,6 +343,12 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 
 Run submission accepts `removed_article: {url, title, content, published_at?}`, `similar_articles` (up to five), optional `label`, and optional `expected_verdict`. Poll `GET /api/runs/{id}` using the returned `run.id` until `run.status` is `succeeded`, `failed` or `cancelled`. `AUDIT_FAILED` is a failed execution, not a substantive finding.
 
+Every `AuditResult` carries `experimental: true` (results go live marked experimental;
+`run.workflow_id` names the producing workflow) and `needs_human_check`, true for
+`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag and otherwise false; false is not a
+clearance. See
+[the audit result contract](audit-record-schema.md#experimental-results-and-alerts).
+
 ### Run and queue controls
 
 Runs move from `queued` to `running`, then `succeeded` or `failed`. An operator

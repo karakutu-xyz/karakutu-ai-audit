@@ -1,4 +1,5 @@
 """Domain request, evidence and verdict shapes shared by the graph and API."""
+from collections.abc import Iterable
 from datetime import datetime
 from enum import Enum
 from typing import Optional, List
@@ -68,6 +69,22 @@ class AuditFlag(str, Enum):
     # own topic would not show. Keeps an otherwise out-of-scope article in the audit.
     # A pointer for a human: related removals can also be a publisher pruning a section.
     RELATED_REMOVALS = "RELATED_REMOVALS"
+
+
+# Verdicts that alert a person to check the article. INCONCLUSIVE is an alert just like
+# POSSIBLE_CENSORSHIP; every flag is a pointer for a human, so any flag alerts too.
+ALERT_VERDICTS = frozenset({Verdict.POSSIBLE_CENSORSHIP, Verdict.INCONCLUSIVE})
+
+
+def needs_human_check(
+    verdict: Verdict | str | None, flags: Iterable[AuditFlag | str] | None,
+) -> bool:
+    """False is never a clearance or a finding. AUDIT_FAILED and a null verdict mean
+    there is no audit result; the run's status and error say why (queued or running,
+    cancelled or interrupted, or failed and to be re-run).
+    """
+    verdict = Verdict(verdict) if verdict is not None else None
+    return verdict in ALERT_VERDICTS or any(True for _ in (flags or ()))
 
 
 class StageOutcome(str, Enum):

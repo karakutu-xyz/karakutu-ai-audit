@@ -514,6 +514,11 @@
         }
       ]
     },
+    "experimental": {
+      "const": true,
+      "title": "Experimental",
+      "type": "boolean"
+    },
     "findings": {
       "anyOf": [
         {
@@ -554,6 +559,10 @@
         }
       ]
     },
+    "needs_human_check": {
+      "title": "Needs Human Check",
+      "type": "boolean"
+    },
     "notice": {
       "const": "Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, is a finding of censorship; a person decides on independent evidence.",
       "title": "Notice",
@@ -572,7 +581,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "2.0",
+      "const": "2.1",
       "title": "Schema Version",
       "type": "string"
     },
@@ -604,6 +613,8 @@
     "run",
     "verdict",
     "flags",
+    "experimental",
+    "needs_human_check",
     "findings",
     "classification",
     "stages",

@@ -494,6 +494,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Evidence'
           - type: "null"
+        experimental:
+          const: true
+          title: Experimental
+          type: boolean
         findings:
           anyOf:
           - maxLength: 2000
@@ -519,6 +523,9 @@ components:
             - $ref: '#/components/schemas/Correction'
           - type: "null"
           title: Lineage
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
         notice:
           const: Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, is a finding of censorship;
             a person decides on independent evidence.
@@ -537,7 +544,7 @@ components:
           title: Schema
           type: string
         schema_version:
-          const: "2.0"
+          const: "2.1"
           title: Schema Version
           type: string
         stages:
@@ -559,6 +566,8 @@ components:
       - run
       - verdict
       - flags
+      - experimental
+      - needs_human_check
       - findings
       - classification
       - stages

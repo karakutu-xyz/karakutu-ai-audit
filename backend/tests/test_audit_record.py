@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from relevance_helpers import answer, logprobs_for
 
 from audit.db import Store
-from audit.domain import Article, AuditRequest, StageName
+from audit.domain import Article, AuditFlag, AuditRequest, StageName, Verdict, needs_human_check
 from audit.engine import AuditEngine
 from audit.provenance import build_workflow
 from audit.record import (
@@ -24,6 +24,47 @@ from audit.record import (
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = ROOT / "docs" / "audit-record.v2.schema.json"
+
+
+HUMAN_CHECK_EXPECTATIONS = {
+    Verdict.LIKELY_LOW_PUBLIC_INTEREST: False,
+    Verdict.NOT_REMOVED: False,
+    Verdict.MOVED: False,
+    Verdict.LIKELY_MOVED: False,
+    Verdict.FOUND_ONLINE: False,
+    Verdict.POSSIBLE_CENSORSHIP: True,
+    Verdict.INCONCLUSIVE: True,
+    Verdict.AUDIT_FAILED: False,
+    None: False,
+}
+
+
+def test_human_check_expectations_cover_every_verdict():
+    assert set(HUMAN_CHECK_EXPECTATIONS) - {None} == set(Verdict)
+
+
+@pytest.mark.parametrize("verdict,expected", HUMAN_CHECK_EXPECTATIONS.items())
+@pytest.mark.parametrize("flags", [None, [], ()])
+@pytest.mark.parametrize("strings", [False, True])
+def test_needs_human_check_without_flags(verdict, expected, flags, strings):
+    value = verdict.value if strings and verdict is not None else verdict
+    assert needs_human_check(value, flags) is expected
+
+
+@pytest.mark.parametrize("verdict", HUMAN_CHECK_EXPECTATIONS)
+@pytest.mark.parametrize("flag", AuditFlag)
+@pytest.mark.parametrize("strings", [False, True])
+@pytest.mark.parametrize("iterable", [list, tuple, iter])
+def test_needs_human_check_with_any_flag(verdict, flag, strings, iterable):
+    value = verdict.value if strings and verdict is not None else verdict
+    flags = iterable([flag.value if strings else flag])
+    assert needs_human_check(value, flags) is True
+
+
+@pytest.mark.parametrize("flags", [None, [], [AuditFlag.SOURCE_DEAD]])
+def test_needs_human_check_rejects_unknown_verdict(flags):
+    with pytest.raises(ValueError):
+        needs_human_check("UNKNOWN_VERDICT", flags)
 
 
 def sha256(text):
@@ -40,6 +81,8 @@ def validator():
 def validate(validator, record):
     validator.validate(json.loads(json.dumps(record, allow_nan=False)))
     assert AuditResult.model_validate(record).model_dump(mode="json", by_alias=True) == record
+    assert record["experimental"] is True
+    assert record["needs_human_check"] is needs_human_check(record["verdict"], record["flags"])
 
 
 def all_keys(value):
@@ -120,7 +163,7 @@ async def test_real_engine_record_excludes_private_payloads(tmp_path, validator)
     assert record["record_id"] == run["id"] + ".r0"
     assert record["lineage"] == {"kind": "initial"}
     assert record["schema"] == "karakutu-ai-audit/audit-result"
-    assert record["schema_version"] == "2.0"
+    assert record["schema_version"] == "2.1"
     assert record["notice"] == NOTICE
     assert record["verdict"] == run["output"]["verdict"]
     assert record["findings"] == run["output"]["findings"]
@@ -324,6 +367,47 @@ async def test_results_for_non_records(finished_run, status, category, error):
     assert result["record_id"] is result["lineage"] is result["verdict"] is None
     assert result["evidence"] is result["findings"] is result["error"] is None
     assert result["stages"] == [] and result["flags"] == []
+    assert result["experimental"] is True
+    assert result["needs_human_check"] is False
+
+
+@pytest.mark.parametrize("verdict,expected", HUMAN_CHECK_EXPECTATIONS.items())
+@pytest.mark.parametrize("flag", [None, *AuditFlag])
+async def test_result_human_check_fields(finished_run, verdict, expected, flag):
+    run, _ = finished_run
+    flags = [flag.value] if flag is not None else []
+    run["output"].update(verdict=verdict.value if verdict is not None else None, flags=flags)
+    result = build_result(run)
+    assert result["experimental"] is True
+    assert result["needs_human_check"] is (True if flag is not None else expected)
+    assert result["needs_human_check"] is needs_human_check(result["verdict"], result["flags"])
+    keys = list(result)
+    start = keys.index("flags")
+    assert keys[start:start + 4] == ["flags", "experimental", "needs_human_check", "findings"]
+
+
+async def test_result_rejects_unknown_verdict(finished_run):
+    run, _ = finished_run
+    run["output"]["verdict"] = "UNKNOWN_VERDICT"
+    with pytest.raises(RecordError, match="^invalid_result$"):
+        build_result(run)
+
+
+@pytest.mark.parametrize("field", ["experimental", "needs_human_check"])
+async def test_human_check_fields_are_required(finished_run, validator, field):
+    record = build_record(*finished_run)
+    del record[field]
+    assert not validator.is_valid(record)
+    with pytest.raises(ValidationError):
+        AuditResult.model_validate(record)
+
+
+async def test_non_experimental_result_is_rejected(finished_run, validator):
+    record = build_record(*finished_run)
+    record["experimental"] = False
+    assert not validator.is_valid(record)
+    with pytest.raises(ValidationError):
+        AuditResult.model_validate(record)
 
 
 async def test_error_only_execution_failure_is_a_record(finished_run, validator):

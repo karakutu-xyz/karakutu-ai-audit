@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Every audit result now says it is experimental (`experimental: true`, with the workflow
+  ID that produced it) and whether a person must check the article (`needs_human_check`):
+  true for `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag, false otherwise. The result
+  schema moves to version 2.1; verdicts are unchanged.
+
 - Relevance results no longer depend on which article the local model server handled
   before. The relevance call's system message now starts with a reference line derived from
   the article's URL, so a server that reuses cached prompt prefixes (LM Studio does, even when
