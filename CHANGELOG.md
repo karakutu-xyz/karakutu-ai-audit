@@ -4,7 +4,9 @@
 
 - Continue archive sync beyond 30-page chunks with a 300-page budget per status,
   so large windows can advance. Record lookback and page-cap gaps in polling
-  status; successful manual imports clear or trim covered gaps.
+  status; successful manual imports clear or trim covered gaps. Settings shows
+  open gaps with the Import days that fill them, marks them in sync history and
+  explains that raising the lookback does not read older articles.
 
 - Keep the archive's own human decision for each article (censored, discard, historical
   record, relocated or undecided) with a history of its changes. Polling fills it from the

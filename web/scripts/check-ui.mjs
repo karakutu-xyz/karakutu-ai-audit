@@ -1642,6 +1642,31 @@ test("Settings waits for service and workflow content, or ends on either error",
     "Unknown saved reason"]) {
     assert.ok(historyHtml.includes(text), text);
   }
+  assert.ok(!historyHtml.includes("Sync gap"), "no gap row without open gaps");
+  const day = 86_400_000;
+  const ago = (days) => new Date(Date.now() - days * day).toISOString();
+  const gap = { from: ago(15.5), to: ago(8.5), causes: ["lookback"],
+    detected_at: ago(1) };
+  status = { mode: "live", polling: { ...pollingFixture, gaps: [gap],
+    history: [{ started_at: gap.detected_at, finished_at: gap.detected_at,
+      outcome: "ok", reason: null, found: 1, new: 1, updated: 0, queued: 0,
+      unreadable: 0, history_error: false,
+      gap: { from: gap.from, to: gap.to, causes: gap.causes } }] } };
+  const gapHtml = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
+  for (const text of ["Sync gap", "Not read: ",
+    "(paused longer than the lookback)", "Import 16 days on Articles to fill it.",
+    "OK · Gap "]) {
+    assert.ok(gapHtml.includes(text), text);
+  }
+  assert.equal(page.importDays(ago(15.5)), 16);
+  assert.match(page.gapNotice([{ ...gap, causes: ["lookback", "page_cap"] }]),
+    /\(paused longer than the lookback and archive page limit reached\)/);
+  assert.match(page.gapNotice([gap, { ...gap, from: ago(40), to: ago(30) }]),
+    /^2 gaps, oldest .+\. Import 40 days on Articles to fill them\.$/);
+  assert.match(page.gapNotice([{ ...gap, from: ago(120) }]),
+    /Import on Articles reaches back at most 90 days\.$/);
+  assert.match(page.gapNotice([{ ...gap, causes: [] }]),
+    /^Not read: .+ to .+\. Import 16 days/);
   runtime.unmount();
 });
 
@@ -2991,6 +3016,14 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
     assert.equal(input.props.step, 1);
     assert.equal(input.props.required, true);
   }
+  const lookback = findNode(tree, (node) => node.props?.type === "number"
+    && node.props.max === 30);
+  assert.equal(lookback.props["aria-describedby"], "lookback_days-help");
+  const lookbackHelp = findNode(tree, (node) => node.props?.id === "lookback_days-help");
+  assert.match(String(lookbackHelp.props.children),
+    /Raising it does not read older articles; use Import on Articles/);
+  assert.equal(findNode(tree, (node) => node.props?.type === "number"
+    && node.props.max === 1440).props["aria-describedby"], undefined);
   const button = (label) => findNode(render(), (node) => node.type === "button"
     && node.props.children === label);
   assert.equal(button("Reset all to default").props.disabled, true);

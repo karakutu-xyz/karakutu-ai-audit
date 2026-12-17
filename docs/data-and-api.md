@@ -173,7 +173,11 @@ default this flag to false. History still accepts the legacy `archive_incomplete
 reason, which new cycles never emit, and maps unknown saved labels to
 `unknown_reason` without changing the stored rows.
 Settings shows the lookback and history; Articles shows
-the last successful sync when polling is enabled. One log line per cycle contains
+the last successful sync when polling is enabled. While a gap is open, Settings adds
+a "Sync gap" row: one gap's range and cause, or the gap count and oldest start,
+with the Import days that reach back over the oldest gap (Import allows at most
+90). History marks the cycle that found a gap. The lookback help says that raising
+it does not read older articles. One log line per cycle contains
 only outcome, fixed reason, safe counts and window days.
 Both polling and manual Import persist metadata in a worker
 thread under the shared import lock; candidate queries also run off the event loop.
