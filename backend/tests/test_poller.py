@@ -96,7 +96,8 @@ async def test_empty_newest_version_keeps_saved_text_as_audit_input(tmp_path):
         assert article["snapshot"]["versions"][-1]["content_hash"] == "fiction-2"
 
 
-@pytest.mark.parametrize("model", ["disabled", "unavailable", "exception", "empty", "ready"])
+@pytest.mark.parametrize("model", ["disabled", "unavailable", "exception", "empty",
+                                   "missing_default", "missing_override", "ready"])
 async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, model):
     caplog.set_level("INFO", logger="audit.poller")
     async with service(tmp_path, auto_audit_enabled=True,
@@ -109,9 +110,14 @@ async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, mo
                 raise RuntimeError("PRIVATE model failure")
             if model == "empty":
                 return [], None
+            if model == "missing_default":
+                return ["other-fabricated"], None
             return ["fabricated"], "unreachable" if model == "unavailable" else None
 
         app.state.audit_engine.available_models = available_models
+        if model == "missing_override":
+            # One step's override is gone from the server while the default remains.
+            app.state.model_assignments = {"relevance": "unlisted-fabricated"}
         poller = app.state.poller
         stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
         poller.clock = lambda: stamp
@@ -957,7 +963,7 @@ async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_pa
                 "id": i, "link": f"https://paper.example/fiction-{i}"}}
                 for i in (1, 2)]})
         reads.append(request.url.path)
-        if request.url.path == "/articles/1":
+        if request.url.path == "/articles/1" or request.url.path.endswith("/similar"):
             return httpx.Response(status)
         return httpx.Response(200, json={"id": 2, "url": "https://paper.example/fiction-2",
                                          "news_text": "Invented readable prose."})
@@ -985,6 +991,10 @@ async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_pa
             if status == 404:
                 # A missing listing endpoint is a failure, not a missing article.
                 assert await archive.audits_created_between(0, 1, statuses=(9,)) is None
+                assert archive.state == "unreachable"
+                # So is a missing nested article endpoint.
+                assert await archive.find_similar_by_url(
+                    "https://paper.example/fiction-2") == []
                 assert archive.state == "unreachable"
     finally:
         await archive.close()

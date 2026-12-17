@@ -1,6 +1,7 @@
 """Optional, GET-only archive integration; never writes to the archive."""
 from datetime import datetime, timezone
 import math
+import re
 from typing import Literal
 
 import httpx
@@ -14,6 +15,11 @@ ArchiveState = Literal[
     "disabled", "unchecked", "ok", "wallet_missing", "wallet_unreadable",
     "auth_unavailable", "unreachable", "rejected",
 ]
+
+
+# Only a direct article read can name one missing article; nested routes such as
+# /articles/{id}/similar are endpoints whose absence is a failure.
+ARTICLE_PATH = re.compile(r'/articles/[^/]+')
 
 
 class KarakutuClient:
@@ -39,7 +45,7 @@ class KarakutuClient:
         elif event['error_type']:
             status = event.get('retry_status') or event['status']
             if (event['error_type'] == 'HTTPStatusError' and status in (404, 410)
-                    and event['path'].startswith('/articles/')):
+                    and ARTICLE_PATH.fullmatch(event['path'])):
                 # One missing article: the archive answered. A missing listing or
                 # other endpoint stays a failure.
                 self.state = 'ok'

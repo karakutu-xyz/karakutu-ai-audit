@@ -222,14 +222,15 @@ filled), `batch_running` (earlier poll runs are still queued or running),
 `read_limit` (the read or attempt bound was reached), `no_more_candidates`,
 `auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
 or rejected stops the sweep with its fixed failure reason (the next sweep resumes
-after that article). An article read (`/articles/{id}`) returning 404 or 410 means the archive
-answered (a 404 from the listing or another endpoint stays a failure): its client state remains `ok`, the article counts as unreadable, and
+after that article). An article read (exactly `/articles/{id}`) returning 404 or 410 means the archive
+answered (a 404 from the listing, a nested route such as `/articles/{id}/similar`
+or another endpoint stays a failure): its client state remains `ok`, the article counts as unreadable, and
 the sweep continues without archive backoff. Metadata import counts
 and the successful import window remain saved. Queue pause allows metadata registration but skips
 automatic submissions (`queue_paused`). After those queue checks and before budget
 or candidate reads, a disabled model skips queueing with `model_disabled`; a failed
-model discovery, or one that lists no usable model, skips it with
-`model_unavailable`. Both are skipped cycles with
+model discovery, or one that does not list every model the current workflow
+uses (default and step overrides), skips it with `model_unavailable`. Both are skipped cycles with
 matching `queue_stop` labels; metadata import and its position still advance,
 without archive backoff. Each candidate refreshes the latest archive
 version through `fill_archive_text`, including when text is already cached, updating
