@@ -31,8 +31,8 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | `run` | `id`, `origin` (`article`, `poll`, historical `api`/`webhook`; `benchmark` in review responses), `category`, `status`, `created_at`, nullable `finished_at`, and `workflow_id`. Times are RFC 3339 with an explicit offset. |
 | `verdict` | Stored verdict, or null until an output is stored. |
 | `flags` | Stored `AuditFlag` values, or an empty list. |
-| `experimental` | Always `true` (schema `const`): every automated result is experimental. `run.workflow_id` names the workflow version that produced it. |
-| `needs_human_check` | The alert: `true` when a person must check the article, derived only from `verdict` and `flags` (below). |
+| `experimental` | Always `true`; `run.workflow_id` names the producing workflow. |
+| `needs_human_check` | `true` when a person must check the article (below). |
 | `findings` | Stored findings, capped at 2,000 UTF-8 bytes, or null. |
 | `classification` | Stored `subject_tags` (notation and label), `genre`, `geographic_scope`, and `gist` capped at 300 UTF-8 bytes; null when absent. |
 | `stages` | Six summaries in pipeline order: `stage`, `outcome`, `summary`. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
@@ -52,7 +52,8 @@ every result with `experimental: true` as an experimental machine result and kee
 | Verdict | Without flags | With any flag (`SOURCE_DEAD`, `RELATED_REMOVALS`) |
 | --- | --- | --- |
 | `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` | `true` | `true` |
-| `LIKELY_LOW_PUBLIC_INTEREST`, `NOT_REMOVED`, `MOVED`, `LIKELY_MOVED`, `FOUND_ONLINE` | `false` | `true` |
+| `LIKELY_LOW_PUBLIC_INTEREST`, `NOT_REMOVED`, `MOVED` | `false` | `true` |
+| `LIKELY_MOVED`, `FOUND_ONLINE` | `false` | `true` |
 | `AUDIT_FAILED`, or null (no stored output) | `false` | `true` |
 
 `INCONCLUSIVE` is an alert just like `POSSIBLE_CENSORSHIP`: both mean a person must check

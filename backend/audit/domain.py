@@ -80,7 +80,8 @@ def needs_human_check(
     verdict: Verdict | str | None, flags: Iterable[AuditFlag | str] | None,
 ) -> bool:
     """False is never a clearance or a finding. AUDIT_FAILED and a null verdict mean
-    there is no audit result: re-run a failed audit / an audit is still running.
+    there is no audit result; the run's status and error say why (queued or running,
+    cancelled or interrupted, or failed and to be re-run).
     """
     verdict = Verdict(verdict) if verdict is not None else None
     return verdict in ALERT_VERDICTS or any(True for _ in (flags or ()))

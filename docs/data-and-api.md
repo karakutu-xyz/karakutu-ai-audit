@@ -331,7 +331,7 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 | `POST /api/articles/{ref}/audit` | First audit or re-run; 202 `AuditResult`, origin `article`; preserves every previous run. |
 | `POST /api/articles/import?days=30` | Read archive audit listings and upsert local article metadata; 200 `{imported, updated, skipped}`. |
 | `GET /api/runs` | Filter/paginate by category, origin, status, verdict and workflow ID. |
-| `GET /api/runs/{id}` | Read the lean `AuditResult`, including `experimental` and `needs_human_check`; full review data requires `/details`. |
+| `GET /api/runs/{id}` | Read the lean `AuditResult`; full review data requires `/details`. |
 | `GET /api/runs/{id}/details` | Read full `RunDetail`, including input, output, steps, evidence and model calls. |
 | `POST /api/runs/{id}/cancel` | Stop a queued/running audit; return 200 `AuditResult`. |
 | `GET /api/queue` | Queue pause flag, concurrency limit and oldest-first running/queued run IDs. |
