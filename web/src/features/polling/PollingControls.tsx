@@ -8,7 +8,9 @@ import { Loading } from "../../components/Loading";
 
 const numbers = [
   { name: "interval_minutes", label: "Interval (minutes)", max: 1440 },
-  { name: "lookback_days", label: "Lookback (days)", max: 30 },
+  { name: "lookback_days", label: "Lookback (days)", max: 30,
+    help: "How far back the first sync reads, and after a pause. Raising it "
+      + "does not read older articles; use Import on Articles for that." },
   { name: "auto_audit_max_per_poll", label: "Auto-audit batch size", max: 50 },
 ] as const;
 
@@ -102,17 +104,23 @@ export function PollingControls({ polling, mode }: {
           </label>
           {marker("auto_audit_enabled")}
         </div>
-        {numbers.map(({ name, label, max }) => <div key={name}>
-          <label>{label} <span className="help">(1–{max})</span>
-            <input type="number" min={1} max={max} step={1} required
-              value={Number.isNaN(draft[name]) ? "" : draft[name] ?? data[name].value}
-              disabled={control.busy}
-              onChange={(event) => setDraft((previous) => ({
-                ...previous, [name]: event.target.valueAsNumber,
-              }))} />
-          </label>
-          {marker(name)}
-        </div>)}
+        {numbers.map((field) => {
+          const { name, label, max } = field;
+          const help = "help" in field ? field.help : undefined;
+          return <div key={name}>
+            <label>{label} <span className="help">(1–{max})</span>
+              <input type="number" min={1} max={max} step={1} required
+                aria-describedby={help ? `${name}-help` : undefined}
+                value={Number.isNaN(draft[name]) ? "" : draft[name] ?? data[name].value}
+                disabled={control.busy}
+                onChange={(event) => setDraft((previous) => ({
+                  ...previous, [name]: event.target.valueAsNumber,
+                }))} />
+            </label>
+            {marker(name)}
+            {help && <p id={`${name}-help`} className="help">{help}</p>}
+          </div>;
+        })}
       </div>
       <div className="run-row-controls">
         <button className="button" disabled={control.busy

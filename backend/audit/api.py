@@ -717,12 +717,23 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             # The archive's audit listing filters on Unix seconds, never ISO dates.
             end = int(datetime.now(timezone.utc).timestamp())
             try:
-                items = await client.audits_created_between(end - days * 86400, end)
+                start = end - days * 86400
+                items = await client.audits_created_between(start, end, continue_past_cap=True)
+                reason = getattr(client, "listing_reason", None)
+                covered_from = getattr(client, "listing_covered_from", None)
             except Exception:
                 items = None
             if items is None:
                 return archive_unavailable()
-            return await store_in_thread(app.state.store.import_articles, items)
+            result = await store_in_thread(app.state.store.import_articles, items)
+            if reason is None or (reason == "archive_page_cap" and covered_from is not None):
+                fill_start = start if reason is None else max(start, covered_from)
+                await store_in_thread(
+                    app.state.store.fill_poll_gaps,
+                    datetime.fromtimestamp(fill_start, timezone.utc).isoformat(),
+                    datetime.fromtimestamp(end, timezone.utc).isoformat())
+                await app.state.poller.refresh_gaps()
+            return result
 
     async def fill_archive_text(ref: str, result: dict, *, refresh=False) -> dict | None:
         """Load missing text once; automatic audits explicitly refresh cached text.

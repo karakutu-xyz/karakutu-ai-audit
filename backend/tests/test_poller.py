@@ -35,7 +35,9 @@ class Archive:
         self.read_failure = False
         self.version = 1
 
-    async def audits_created_between(self, start, end, *, require_complete=False):
+    async def audits_created_between(self, start, end, *, require_complete=False,
+                                     continue_past_cap=False):
+        assert continue_past_cap
         self.windows.append((start, end))
         if self.failure == "exception":
             raise RuntimeError("PRIVATE upstream text must never escape")
@@ -82,7 +84,7 @@ async def test_register_only_and_status_and_windows(tmp_path):
         cycle = await poller.run_cycle()
         assert cycle == {"started_at": stamp.isoformat(), "finished_at": stamp.isoformat(),
                          "outcome": "ok", "reason": None, "found": 8, "new": 8,
-                         "queued": 0, "unreadable": 0, "history_error": False}
+                         "queued": 0, "unreadable": 0, "history_error": False, "gap": None}
         assert archive.windows == [
             (int((stamp - timedelta(days=7)).timestamp()), int(stamp.timestamp()))]
         assert runs(app) == [] and archive.reads == []
@@ -94,7 +96,7 @@ async def test_register_only_and_status_and_windows(tmp_path):
         assert status == {"enabled": True, "interval_minutes": 5, "auto_audit_enabled": False,
                           "auto_audit_max_per_poll": 5, "last": cycle,
                           "lookback_days": 7, "last_success_at": stamp.isoformat(),
-                          "history": [{**cycle, "updated": 0}],
+                          "history": [{**cycle, "updated": 0}], "gaps": [],
                           "polling_enabled": True, "paused": False, "running": False,
                           "reason": None,
                           "next_poll_at": (stamp + timedelta(minutes=5)).isoformat(),
@@ -257,7 +259,7 @@ async def test_dormant_task_when_off_and_no_task_when_unavailable(tmp_path, case
         assert poller.status() == {
             "enabled": False, "interval_minutes": 0, "auto_audit_enabled": False,
             "auto_audit_max_per_poll": 5, "last": None,
-            "lookback_days": 7, "history": [], "last_success_at": None,
+            "lookback_days": 7, "history": [], "last_success_at": None, "gaps": [],
             "polling_enabled": case != "off", "paused": case == "off", "running": False,
             "next_poll_at": None,
             "reason": ("test_mode" if case == "test" else
@@ -543,6 +545,7 @@ async def test_listing_page_cap_is_incomplete():
         assert await archive.audits_created_between(
             0, 1, statuses=(0,), require_complete=True) is None
         assert archive.listing_reason == "archive_page_cap"
+        assert archive.listing_covered_from is None
     finally:
         await archive.close()
 
@@ -1206,7 +1209,7 @@ async def test_saved_history_reason_is_safe_on_status(tmp_path, reason, expected
             response = await client.get("/api/status")
         assert response.status_code == 200
         assert response.json()["polling"]["history"] == [
-            {**old_cycle, "reason": expected, "history_error": False}]
+            {**old_cycle, "reason": expected, "history_error": False, "gap": None}]
         assert app.state.store.poll_status()["history"] == [old_cycle]
 
 
@@ -1479,3 +1482,340 @@ async def test_queue_stop_label_matches_each_exit(tmp_path, caplog, case):
         assert cycle["queued"] == {"last_fills": 5, "none_left": 3, "paused": 1,
                                    "auto_off": 1, "error": 2}[case]
         assert "PRIVATE" not in caplog.text and "https://" not in caplog.text
+
+
+@pytest.mark.parametrize("date_kind", ["int", "float", "numeric", "iso"])
+async def test_listing_continues_chunks_with_overlap_and_audit_dedup(date_kind):
+    def encoded(stamp):
+        if date_kind == "iso":
+            return datetime.fromtimestamp(stamp, timezone.utc).isoformat()
+        return str(stamp) if date_kind == "numeric" else (
+            float(stamp) if date_kind == "float" else stamp)
+
+    requests = []
+
+    def handle(request):
+        params = request.url.params
+        upper, page = float(params["date_to"]), int(params["page"])
+        requests.append((upper, page))
+        available = [i for i in range(3105) if 10000 - i <= upper]
+        items = [{"id": i, "created_at": encoded(10000 - i),
+                  "article": {"id": i, "link": f"https://paper.example/fiction-{i}"}}
+                 for i in available[(page - 1) * 100:page * 100]]
+        return httpx.Response(200, json={"items": items})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        rows = await archive.audits_created_between(
+            0, 10001, statuses=(0,), require_complete=True, continue_past_cap=True)
+        assert requests[30] == (7002, 1)  # Oldest of chunk one is 7001.
+        assert len(rows) == len({row["audit_id"] for row in rows}) == 3105
+        assert archive.listing_reason is archive.listing_covered_from is None
+    finally:
+        await archive.close()
+
+
+async def test_listing_continuation_budget_per_status_and_coverage():
+    requests, chunk_oldest = {0: [], 1: []}, {}
+
+    def handle(request):
+        params = request.url.params
+        status, page = int(params["status"]), int(params["page"])
+        upper = float(params["date_to"])
+        requests[status].append((upper, page))
+        oldest = upper - page * 100 - status * 10
+        chunk_oldest[status] = oldest
+        return httpx.Response(200, json={"items": [
+            {"id": f"{status}-{upper}-{page}-{i}", "created_at": oldest + i,
+             "article": {"id": i}} for i in range(100)]})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        rows = await archive.audits_created_between(
+            0, 100000, statuses=(0, 1), require_complete=True, continue_past_cap=True)
+        assert len(rows) == 60000
+        assert [len(calls) for calls in requests.values()] == [300, 300]
+        assert requests[0][30] == (97001, 1)
+        assert archive.listing_reason == "archive_page_cap"
+        assert archive.listing_covered_from == max(chunk_oldest.values()) + 1
+    finally:
+        await archive.close()
+
+
+@pytest.mark.parametrize("created_at", [None, "unusable", "2026-11-20"])
+async def test_listing_continuation_without_usable_progress_fails_closed(created_at):
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request:
+        httpx.Response(200, json={"items": [
+            {"id": i, "created_at": created_at, "article": {"id": i}}
+            for i in range(100)]})))
+    try:
+        assert await archive.audits_created_between(
+            0, 1000, statuses=(0,), require_complete=True, continue_past_cap=True) is None
+        assert archive.listing_reason == "archive_page_cap"
+        assert archive.listing_covered_from is None
+    finally:
+        await archive.close()
+
+
+async def test_listing_stall_after_progress_keeps_earlier_coverage():
+    top, stalled = 1_000_000, 997_000
+
+    archive_dates = []
+
+    def handle(request):
+        params = request.url.params
+        archive_dates.append(params["date_to"])
+        upper, page = int(params["date_to"]), int(params["page"])
+        return httpx.Response(200, json={"items": [
+            {"id": f"{upper}-{page}-{i}",
+             "created_at": top - (page - 1) * 100 - i - 1 if upper == top else stalled,
+             "article": {}} for i in range(100)]})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        rows = await archive.audits_created_between(
+            0, top, statuses=(0,), require_complete=True, continue_past_cap=True)
+        assert all(float(param) == int(param) for param in archive_dates)
+        # The first chunk proves everything from one second after its oldest row.
+        assert rows is not None and len(rows) == 6000
+        assert archive.listing_reason == "archive_page_cap"
+        assert archive.listing_covered_from == stalled + 1
+    finally:
+        await archive.close()
+
+
+@pytest.mark.parametrize("failure", ["failed", "malformed"])
+async def test_listing_failure_overrides_cap_coverage(failure):
+    def handle(request):
+        params = request.url.params
+        if params["status"] == "1":
+            return httpx.Response(503) if failure == "failed" else httpx.Response(
+                200, json={"items": [None]})
+        upper, page = float(params["date_to"]), int(params["page"])
+        return httpx.Response(200, json={"items": [
+            {"id": f"{upper}-{page}-{i}", "created_at": upper - page * 100 + i,
+             "article": {}} for i in range(100)]})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        assert await archive.audits_created_between(
+            0, 100000, statuses=(0, 1), require_complete=True, continue_past_cap=True) is None
+        assert archive.listing_reason == (
+            "unreachable" if failure == "failed" else "archive_page_malformed")
+    finally:
+        await archive.close()
+
+
+async def test_capped_cycles_advance_import_and_record_gap_then_reload(tmp_path):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        archive.listing_reason = "archive_page_cap"
+        for days in (0, 3):
+            previous = poller.last_success
+            stamp += timedelta(days=days)
+            archive.listing_covered_from = (stamp - timedelta(days=1)).timestamp()
+            cycle = await poller.run_cycle()
+            # The first sync has no position; later gaps start at the saved position.
+            unread = previous or datetime.fromtimestamp(archive.windows[-1][0], timezone.utc)
+            gap = {"from": unread.isoformat(),
+                   "to": (stamp - timedelta(days=1)).isoformat(), "causes": ["page_cap"]}
+            assert cycle["outcome"] == "ok" and cycle["reason"] is None
+            assert cycle["found"] == 8 and cycle["gap"] == gap
+            assert cycle["queued"] == (1 if days == 0 else 0)
+            assert poller.last_success == stamp
+            assert poller.status()["gaps"][0] == {**gap, "detected_at": stamp.isoformat()}
+            assert app.state.store.poll_status()["last_success_at"] == stamp.isoformat()
+        assert app.state.store.articles()["total"] == 8
+    async with service(tmp_path) as (app, _, _):
+        assert len(app.state.poller.status()["gaps"]) == 2
+        assert app.state.poller.status()["gaps"] == app.state.store.poll_status()["gaps"]
+
+
+async def test_capped_listing_inside_the_resume_overlap_opens_no_gap(tmp_path):
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        synced = datetime(2026, 11, 19, 23, 55, tzinfo=timezone.utc)
+        poller.clock = lambda: synced
+        assert (await poller.run_cycle())["gap"] is None
+        now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: now
+        archive.listing_reason = "archive_page_cap"
+        # Covered from the day before: everything after the saved position is covered.
+        archive.listing_covered_from = (now - timedelta(days=1)).timestamp()
+        assert (await poller.run_cycle())["gap"] is None
+        assert app.state.store.poll_status()["gaps"] == []
+        # Coverage that stops short of the saved position leaves only that part unread.
+        later = now + timedelta(hours=1)
+        poller.clock = lambda: later
+        archive.listing_covered_from = (now + timedelta(minutes=30)).timestamp()
+        gap = {"from": now.isoformat(),
+               "to": (now + timedelta(minutes=30)).isoformat(), "causes": ["page_cap"]}
+        assert (await poller.run_cycle())["gap"] == gap
+        assert app.state.store.poll_status()["gaps"] == [
+            {**gap, "detected_at": later.isoformat()}]
+
+
+@pytest.mark.parametrize("capped", [False, True])
+async def test_lookback_gap_only_saved_on_success_and_merged_with_cap(tmp_path, capped):
+    async with service(tmp_path) as (app, archive, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        position = stamp - timedelta(days=30)
+        app.state.store.save_poll_position(position.isoformat())
+        await poller.load_state()
+        archive.failure = "none"
+        assert (await poller.run_cycle())["gap"] is None
+        assert app.state.store.poll_status()["gaps"] == []
+        assert poller.last_success == position
+        archive.failure = None
+        if capped:
+            archive.listing_reason = "archive_page_cap"
+            archive.listing_covered_from = (stamp - timedelta(days=2)).timestamp()
+        cycle = await poller.run_cycle()
+        gap = {"from": position.isoformat(),
+               "to": (stamp - timedelta(days=2 if capped else 7)).isoformat(),
+               "causes": ["lookback", "page_cap"] if capped else ["lookback"]}
+        assert cycle["gap"] == gap
+        assert app.state.store.poll_status()["gaps"] == [
+            {**gap, "detected_at": stamp.isoformat()}]
+        assert archive.windows[0] == archive.windows[1]
+        next_cycle = await poller.run_cycle()
+        assert next_cycle["gap"] is None  # Coverage begins exactly at the resumed start.
+
+
+async def test_short_lookback_overlap_never_opens_a_gap(tmp_path):
+    async with service(tmp_path, poll_lookback_days=1) as (app, archive, _):
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        for minutes in (0, 5, 10):
+            poller.clock = lambda minutes=minutes: stamp + timedelta(minutes=minutes)
+            assert (await poller.run_cycle())["gap"] is None
+        assert app.state.store.poll_status()["gaps"] == [] and poller.gaps == []
+
+
+async def test_failed_gap_reload_retries_on_later_cycles(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, archive, _):
+        poller, store = app.state.poller, app.state.store
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        store.save_poll_position((stamp - timedelta(days=30)).isoformat())
+        await poller.load_state()
+        saved_status = store.poll_status
+
+        def fail():
+            raise RuntimeError("PRIVATE persistence failure")
+
+        monkeypatch.setattr(store, "poll_status", fail)
+        assert (await poller.run_cycle())["gap"] is not None
+        assert poller.gaps == [] and poller.gaps_stale
+        monkeypatch.setattr(store, "poll_status", saved_status)
+        assert (await poller.run_cycle())["gap"] is None
+        assert len(poller.gaps) == 1 and not poller.gaps_stale
+
+
+async def test_import_fills_gaps_and_refresh_failure_keeps_memory(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, archive, _):
+        # Import uses this fixed UTC clock; every boundary is exact Unix seconds.
+        end = datetime(2026, 11, 20, tzinfo=timezone.utc)
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return end
+
+        monkeypatch.setattr("audit.api.datetime", Clock)
+        store, poller = app.state.store, app.state.poller
+        def iso(days):
+            return (end - timedelta(days=days)).isoformat()
+
+        for lower, upper in [(10, 8), (9, 3), (2, 1)]:
+            store.save_poll_position(end.isoformat(), {
+                "from": iso(lower), "to": iso(upper), "causes": ["page_cap"]})
+        await poller.refresh_gaps()
+        archive.listing_reason = "archive_page_cap"
+        archive.listing_covered_from = (end - timedelta(days=4)).timestamp()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            assert (await client.post("/api/articles/import?days=12")).status_code == 200
+            gaps = (await client.get("/api/status")).json()["polling"]["gaps"]
+            assert [(gap["from"], gap["to"]) for gap in gaps] == [
+                (iso(9), iso(4)), (iso(10), iso(8))]
+            archive.listing_reason = None
+            assert (await client.post("/api/articles/import?days=9")).status_code == 200
+            gaps = (await client.get("/api/status")).json()["polling"]["gaps"]
+            assert [(gap["from"], gap["to"]) for gap in gaps] == [(iso(10), iso(9))]
+            assert (await client.post("/api/articles/import?days=12")).status_code == 200
+            assert (await client.get("/api/status")).json()["polling"]["gaps"] == []
+        old = [{"from": iso(10), "to": iso(8), "causes": ["lookback"],
+                "detected_at": end.isoformat()}]
+        poller.gaps = old
+
+        def fail():
+            raise RuntimeError("PRIVATE persistence failure")
+
+        monkeypatch.setattr(store, "poll_status", fail)
+        await poller.refresh_gaps()
+        assert poller.gaps == old
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            assert (await client.post("/api/articles/import?days=12")).status_code == 200
+        assert poller.gaps == old
+
+
+@pytest.mark.parametrize("causes,expected", [
+    (["lookback", "future_cause"], ["lookback"]), (["future_cause"], []),
+])
+async def test_saved_history_gap_unknown_causes_keep_interval(tmp_path, causes, expected):
+    async with service(tmp_path) as (app, _, _):
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc).isoformat()
+        gap = {"from": stamp, "to": stamp, "causes": causes}
+        cycle = {"started_at": stamp, "finished_at": stamp, "outcome": "ok",
+                 "reason": None, "found": 0, "new": 0, "updated": 0,
+                 "queued": 0, "unreadable": 0, "gap": gap}
+        app.state.store.save_poll_cycle(cycle)
+        await app.state.poller.load_state()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            response = await client.get("/api/status")
+        assert response.status_code == 200
+        assert response.json()["polling"]["history"][0]["gap"] == {
+            **gap, "causes": expected}
+        assert app.state.store.poll_status()["history"][0] == cycle
+
+
+@pytest.mark.parametrize("reason,coverage", [
+    ("archive_page_malformed", None), ("archive_page_failed", None),
+    ("archive_page_cap", None),
+])
+async def test_partial_import_never_fills_unknown_coverage(tmp_path, reason, coverage):
+    async with service(tmp_path) as (app, archive, _):
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc).isoformat()
+        app.state.store.save_poll_position(stamp, {
+            "from": "2026-11-01T00:00:00+00:00", "to": stamp, "causes": ["page_cap"]})
+        await app.state.poller.refresh_gaps()
+        before = app.state.poller.status()["gaps"]
+        archive.listing_reason, archive.listing_covered_from = reason, coverage
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            response = await client.post("/api/articles/import?days=90")
+        assert response.status_code == 200 and response.json()["imported"] == 8
+        assert app.state.poller.status()["gaps"] == before
+        assert app.state.store.poll_status()["gaps"] == before

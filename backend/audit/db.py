@@ -187,6 +187,16 @@ class ArchiveDecisionChange(Base):
     source: Mapped[str] = mapped_column(String(20))
 
 
+class PollGap(Base):
+    __tablename__ = "poll_gaps"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    seq: Mapped[int | None] = mapped_column(Integer, Identity(), nullable=True)
+    gap_from: Mapped[str] = mapped_column(String(40))
+    gap_to: Mapped[str] = mapped_column(String(40))
+    causes: Mapped[list] = mapped_column(JSON_VALUE)
+    detected_at: Mapped[str] = mapped_column(String(40))
+
+
 def archive_detection_time(value):
     """Normalize archive audit creation time, leaving unusable dates unknown."""
     try:
@@ -451,10 +461,14 @@ def _archive_decisions(connection: Connection):
             connection.exec_driver_sql(f"ALTER TABLE articles ADD COLUMN {name} {kind}")
 
 
+def _poll_gaps(connection: Connection):
+    PollGap.__table__.create(connection, checkfirst=True)
+
+
 MIGRATIONS: list[tuple[int, Callable[[Connection], None]]] = [
     (1, _baseline), (2, _prompt_tables), (3, _model_assignments), (4, _articles),
     (5, _portable_storage), (6, _poll_sync), (7, _poll_controls), (8, _search_usage),
-    (9, _archive_decisions),
+    (9, _archive_decisions), (10, _poll_gaps),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Insertion order defines "newest", even when timestamps tie or clocks change.
@@ -575,13 +589,43 @@ class Store:
             position = session.get(PollState, 1)
             history = session.scalars(select(PollCycleRow).order_by(
                 insertion_order(PollCycleRow).desc()).limit(20)).all()
+            gaps = session.scalars(select(PollGap).order_by(
+                insertion_order(PollGap).desc()).limit(20)).all()
             return {"last_success_at": position.last_success_at if position else None,
-                    "history": [row.cycle for row in history]}
+                    "history": [row.cycle for row in history],
+                    "gaps": [{"from": gap.gap_from, "to": gap.gap_to,
+                              "causes": gap.causes, "detected_at": gap.detected_at}
+                             for gap in gaps]}
 
-    def save_poll_position(self, stamp: str):
+    def save_poll_position(self, stamp: str, gap: dict | None = None):
         with Session(self.engine) as session, session.begin():
             begin_write(session.connection())
             session.merge(PollState(singleton=1, last_success_at=stamp))
+            if gap:
+                session.add(PollGap(id=str(uuid4()), gap_from=gap["from"],
+                                    gap_to=gap["to"], causes=gap["causes"], detected_at=stamp))
+                session.flush()
+                retained = select(PollGap.id).order_by(
+                    insertion_order(PollGap).desc()).limit(20)
+                session.execute(delete(PollGap).where(PollGap.id.not_in(retained)))
+
+    def fill_poll_gaps(self, start_iso: str, end_iso: str):
+        """Trim open intervals after a successful Import, under the writer lock."""
+        start, end = map(datetime.fromisoformat, (start_iso, end_iso))
+        if start >= end:
+            return
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            for gap in session.scalars(select(PollGap)):
+                lower = datetime.fromisoformat(gap.gap_from)
+                upper = datetime.fromisoformat(gap.gap_to)
+                if start <= lower and end >= upper:
+                    session.delete(gap)
+                elif lower < start < upper:
+                    # Retain the older remainder when Import starts inside a gap.
+                    gap.gap_to = start_iso
+                elif lower < end < upper:
+                    gap.gap_from = end_iso
 
     def save_poll_cycle(self, cycle: dict):
         with Session(self.engine) as session, session.begin():

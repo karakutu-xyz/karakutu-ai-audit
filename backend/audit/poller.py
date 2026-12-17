@@ -70,6 +70,9 @@ class ArchivePoller:
         self.last = None
         self.last_success = None
         self.history = []
+        self.gaps = []
+        # A failed reload after a saved gap or an Import retries on later cycles.
+        self.gaps_stale = False
         self.loaded = False
         self.next_wait = self.controls.effective.interval_minutes * 60
         self.archive_skips = 0
@@ -131,6 +134,7 @@ class ArchivePoller:
             "last": self.last,
             "lookback_days": values.lookback_days,
             "history": self.history,
+            "gaps": self.gaps,
             "last_success_at": self.last_success.isoformat() if self.last_success else None,
         }
 
@@ -143,11 +147,21 @@ class ArchivePoller:
                                   key=lambda cycle: cycle["started_at"], reverse=True)[:20]
             self.last_success = (datetime.fromisoformat(saved["last_success_at"])
                                  if saved["last_success_at"] else None)
+            self.gaps = saved["gaps"]
             self.loaded = True
         except Exception:
             # The cycle will retry and report poll_error, never persistence text.
             return False
         return True
+
+    async def refresh_gaps(self):
+        try:
+            saved = await store_in_thread(self.state.store.poll_status)
+            self.gaps = saved["gaps"]
+            self.gaps_stale = False
+        except Exception:
+            # Keep the last known list if storage is temporarily unavailable.
+            self.gaps_stale = True
 
     def archive_failure(self, fallback="archive_error"):
         state = getattr(self.client, "state", None)
@@ -202,7 +216,7 @@ class ArchivePoller:
                 cycle = {"started_at": self.clock().isoformat(), "finished_at": None,
                          "outcome": "ok", "reason": None, "found": 0, "new": 0,
                          "updated": 0, "queued": 0, "unreadable": 0,
-                         "history_error": False}
+                         "history_error": False, "gap": None}
                 self.window_days = 0
                 self.decisions_checked = self.decisions_changed = 0
                 # Why the queue step queued what it did (a fixed label for the cycle log).
@@ -292,13 +306,21 @@ class ArchivePoller:
         async with lock:
             end = self.clock()
             oldest = end - timedelta(days=values.lookback_days)
-            start = (max(oldest, min(self.last_success - timedelta(days=1),
-                                    end - timedelta(days=2)))
-                     if self.last_success else oldest)
+            resume = (min(self.last_success - timedelta(days=1), end - timedelta(days=2))
+                      if self.last_success else oldest)
+            start = max(oldest, resume)
+            # Only time after the saved position counts as skipped; a short lookback
+            # merely trims the resume overlap, which never opens a gap.
+            gap = ({"from": self.last_success.isoformat(), "to": oldest.isoformat(),
+                    "causes": ["lookback"]}
+                   if self.last_success and self.last_success < oldest else None)
             self.window_days = (end - start).total_seconds() / 86400
             try:
                 items = await self.client.audits_created_between(
-                    int(start.timestamp()), int(end.timestamp()), require_complete=True)
+                    int(start.timestamp()), int(end.timestamp()),
+                    require_complete=True, continue_past_cap=True)
+                listing_reason = getattr(self.client, "listing_reason", None)
+                covered_from = getattr(self.client, "listing_covered_from", None)
             except Exception:
                 return self.archive_failure()
             if items is None:
@@ -306,14 +328,28 @@ class ArchivePoller:
                 if reason and reason != "archive_page_failed":
                     return reason
                 return self.archive_failure("archive_page_failed")
+            if listing_reason == "archive_page_cap" and covered_from is not None:
+                covered = datetime.fromtimestamp(covered_from, timezone.utc)
+                # The resume overlap before the saved position was read already.
+                unread = max(start, self.last_success) if self.last_success else start
+                if covered > unread:
+                    if gap:
+                        gap["to"] = covered.isoformat()
+                        gap["causes"].append("page_cap")
+                    else:
+                        gap = {"from": unread.isoformat(), "to": covered.isoformat(),
+                               "causes": ["page_cap"]}
             self.archive_skips = 0
             cycle["found"] = len(items)
             counts = await store_in_thread(self.state.store.import_articles, items)
             cycle["new"] = counts["imported"]
             cycle["updated"] = counts["updated"]
             self.decisions_changed += counts.get("decisions_changed", 0)
-            await store_in_thread(self.state.store.save_poll_position, end.isoformat())
+            await store_in_thread(self.state.store.save_poll_position, end.isoformat(), gap)
             self.last_success = end
+            cycle["gap"] = gap
+            if gap or self.gaps_stale:
+                await self.refresh_gaps()
         await self._refresh_decisions()
         if not self.auto_queue_enabled:
             self.queue_stop = "auto_audit_off"

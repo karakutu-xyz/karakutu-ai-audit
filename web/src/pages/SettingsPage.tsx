@@ -1,5 +1,8 @@
 import { useState } from "react";
-import type { ArchiveState, PollingStatus, PollHistoryReason, SearchState } from "../types";
+import type {
+  ArchiveState, PollCycleGap, PollGap, PollGapCause, PollingStatus,
+  PollHistoryReason, SearchState,
+} from "../types";
 import { date } from "../format";
 import { useApi, useServiceStatus, useWorkflow } from "../api/hooks";
 import { useRoute, Link, useScrollRestoration } from "../router";
@@ -43,6 +46,39 @@ const pollReasons: Record<PollHistoryReason, string> = {
   import_in_progress: "Import in progress",
   queue_paused: "Queue paused",
 };
+
+const gapCauses: Record<PollGapCause, string> = {
+  lookback: "paused longer than the lookback",
+  page_cap: "archive page limit reached",
+};
+
+const DAY_MS = 86_400_000;
+const IMPORT_MAX_DAYS = 90;
+
+/** Days an Articles Import must reach back to cover a gap's start. */
+export function importDays(from: string, now = Date.now()) {
+  return Math.max(1, Math.ceil((now - new Date(from).getTime()) / DAY_MS));
+}
+
+function gapRange(gap: PollCycleGap) {
+  return `${date(gap.from)} to ${date(gap.to)}`;
+}
+
+/** One line for every open gap: where sync did not read, and how to fill it. */
+export function gapNotice(gaps: PollGap[], now = Date.now()) {
+  const oldest = gaps.reduce((first, gap) =>
+    new Date(gap.from) < new Date(first.from) ? gap : first);
+  const days = importDays(oldest.from, now);
+  const target = gaps.length === 1 ? "it" : "them";
+  const advice = days <= IMPORT_MAX_DAYS
+    ? `Import ${days} days on Articles to fill ${target}.`
+    : `Import on Articles reaches back at most ${IMPORT_MAX_DAYS} days.`;
+  if (gaps.length > 1) {
+    return `${gaps.length} gaps, oldest ${date(oldest.from)}. ${advice}`;
+  }
+  const causes = oldest.causes.map((cause) => gapCauses[cause]).join(" and ");
+  return `Not read: ${gapRange(oldest)}${causes ? ` (${causes})` : ""}. ${advice}`;
+}
 
 function lastPoll(polling: PollingStatus) {
   const last = polling.last;
@@ -117,6 +153,9 @@ export function SettingsPage() {
             },
             { label: "Sync lookback", value: `${status.polling.lookback_days} days` },
             { label: "Last poll", value: lastPoll(status.polling) },
+            ...(status.polling.gaps?.length
+              ? [{ label: "Sync gap", value: gapNotice(status.polling.gaps) }]
+              : []),
             {
               label: "Prompts editable via API",
               value: status.prompts_editable
@@ -144,6 +183,7 @@ export function SettingsPage() {
                   <td>{date(cycle.finished_at)}</td>
                   <td>{cycle.outcome === "ok" ? "OK" : "Skipped"}
                     {cycle.reason && ` · ${pollReasons[cycle.reason]}`}
+                    {cycle.gap && ` · Gap ${gapRange(cycle.gap)}`}
                     {cycle.history_error && " · History could not be saved"}</td>
                   <td>{cycle.found}</td><td>{cycle.new}</td>
                   <td>{cycle.updated}</td><td>{cycle.queued}</td>

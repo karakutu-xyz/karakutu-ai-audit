@@ -880,6 +880,10 @@ components:
           minimum: 0.0
           title: Found
           type: integer
+        gap:
+          anyOf:
+          - $ref: '#/components/schemas/PollCycleGap'
+          - type: "null"
         history_error:
           default: false
           title: History Error
@@ -940,6 +944,61 @@ components:
       - unreadable
       title: PollCycle
       type: object
+    PollCycleGap:
+      properties:
+        causes:
+          items:
+            enum:
+            - lookback
+            - page_cap
+            type: string
+          minItems: 1
+          title: Causes
+          type: array
+        from:
+          format: date-time
+          title: From
+          type: string
+        to:
+          format: date-time
+          title: To
+          type: string
+      required:
+      - from
+      - to
+      - causes
+      title: PollCycleGap
+      type: object
+    PollGap:
+      properties:
+        causes:
+          items:
+            enum:
+            - lookback
+            - page_cap
+            type: string
+          minItems: 1
+          title: Causes
+          type: array
+        detected_at:
+          format: date-time
+          title: Detected At
+          type: string
+        from:
+          format: date-time
+          title: From
+          type: string
+        to:
+          format: date-time
+          title: To
+          type: string
+      required:
+      - from
+      - to
+      - causes
+      - detected_at
+      title: PollGap
+      type: object
     PollHistoryCycle:
       properties:
         finished_at:
@@ -950,6 +1009,10 @@ components:
           minimum: 0.0
           title: Found
           type: integer
+        gap:
+          anyOf:
+          - $ref: '#/components/schemas/PollHistoryGap'
+          - type: "null"
         history_error:
           default: false
           title: History Error
@@ -1019,6 +1082,30 @@ components:
       - unreadable
       - updated
       title: PollHistoryCycle
+      type: object
+    PollHistoryGap:
+      properties:
+        causes:
+          items:
+            enum:
+            - lookback
+            - page_cap
+            type: string
+          title: Causes
+          type: array
+        from:
+          format: date-time
+          title: From
+          type: string
+        to:
+          format: date-time
+          title: To
+          type: string
+      required:
+      - from
+      - to
+      - causes
+      title: PollHistoryGap
       type: object
     PollNumberSetting:
       properties:
@@ -1126,6 +1213,12 @@ components:
         enabled:
           title: Enabled
           type: boolean
+        gaps:
+          items:
+            $ref: '#/components/schemas/PollGap'
+          maxItems: 20
+          title: Gaps
+          type: array
         history:
           items:
             $ref: '#/components/schemas/PollHistoryCycle'
@@ -1204,6 +1297,7 @@ components:
       - last
       - lookback_days
       - history
+      - gaps
       - last_success_at
       title: PollingStatus
       type: object

@@ -7,7 +7,8 @@ import pytest
 from sqlalchemy import inspect, select
 
 from audit.db import (
-    ArchiveDecisionChange, Base, ModelAssignment, PromptActivation, Store, insertion_order,
+    ArchiveDecisionChange, Base, ModelAssignment, PollGap, PromptActivation, Store,
+    insertion_order,
 )
 from test_db import create, workflow
 
@@ -35,6 +36,9 @@ def source_url(tmp_path):
     store.import_articles([{"article_id": 1, "audit_id": 10,
                             "url": "https://news.example/a1", "decision": "censored"}])
     store.record_decision("ka-1", {"id": 10, "decision": "relocated"})
+    stamp = "2026-11-20T00:00:00+00:00"
+    store.save_poll_position(stamp, {"from": "2026-11-01T00:00:00+00:00",
+                                     "to": stamp, "causes": ["lookback", "page_cap"]})
     store.close()
     return url
 
@@ -53,9 +57,11 @@ def test_copy_counts_hashes_selection_and_nonempty_rerun(source_url, database_ur
                 columns = [c for c in table.c if c.name != "seq"]
                 assert copy._digest(left, table, columns) == copy._digest(right, table, columns)
                 assert copy._digest(right, table, columns)[0] == counts[table.name]
-            for model in (PromptActivation, ModelAssignment, ArchiveDecisionChange):
+            for model in (PromptActivation, ModelAssignment, ArchiveDecisionChange,
+                          PollGap):
                 query = select(model.id).order_by(insertion_order(model))
                 assert left.scalars(query).all() == right.scalars(query).all()
+        assert source.poll_status() == target.poll_status()
         assert source.active_prompts() == target.active_prompts()
         assert source.model_assignments() == target.model_assignments() == {"relevance": None}
         with pytest.raises(copy.CopyRefused, match="not empty"):

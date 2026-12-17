@@ -140,6 +140,18 @@ export type PollReason = ArchiveState | "archive_error" | "poll_error"
 // Retired and unknown labels are accepted only when reading saved history.
 export type PollHistoryReason = PollReason | "archive_incomplete" | "unknown_reason";
 
+export type PollGapCause = "lookback" | "page_cap";
+
+export interface PollCycleGap {
+  from: string;
+  to: string;
+  causes: PollGapCause[];
+}
+
+export interface PollGap extends PollCycleGap {
+  detected_at: string;
+}
+
 export interface PollCycle {
   started_at: string;
   finished_at: string;
@@ -150,6 +162,7 @@ export interface PollCycle {
   queued: number;
   unreadable: number;
   history_error: boolean;
+  gap?: PollCycleGap | null;
 }
 
 export interface PollHistoryCycle extends Omit<PollCycle, "reason"> {
@@ -188,6 +201,7 @@ export interface PollingStatus {
   last: PollCycle | null;
   lookback_days: number;
   history: PollHistoryCycle[];
+  gaps?: PollGap[];
   last_success_at: string | null;
 }
 

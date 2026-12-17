@@ -1,4 +1,6 @@
 """Optional, GET-only archive integration; never writes to the archive."""
+from datetime import datetime, timezone
+import math
 from typing import Literal
 
 import httpx
@@ -22,6 +24,7 @@ class KarakutuClient:
         self.auth = ArweaveWalletAuth(wallet_path=wallet_path, wallet_json=wallet_json, base_url=self.base_url) if wallet_path or wallet_json else None
 
         self.listing_reason = None
+        self.listing_covered_from = None
         self.state: ArchiveState = (
             (self.auth.wallet_state if self.auth else None) or "unchecked"
         ) if self.enabled else "disabled"
@@ -141,15 +144,17 @@ class KarakutuClient:
         return None
 
     async def audits_created_between(self, date_from, date_to, statuses=(0, 1, 2, 3, 4),
-                                    *, require_complete=False):
-        """Keep partial results for interactive Import; polling requires every page."""
+                                    *, require_complete=False, continue_past_cap: bool = False):
+        """Optionally continue bounded chunks; publish coverage with the final result."""
         rows, any_ok = [], False
         reason = None
+        capped = []
         for status in statuses:
-            for page in range(1, 31):
+            upper, page, chunk_times, seen = date_to, 1, [], set()
+            for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = {
                     'view': 'public', 'status': status, 'date_from': date_from,
-                    'date_to': date_to, 'page': page, 'page_size': 100,
+                    'date_to': upper, 'page': page, 'page_size': 100,
                     'sort_by': 'created_at', 'sort_order': 'desc',
                 }
                 body = await self._get('/audits', params)
@@ -174,6 +179,15 @@ class KarakutuClient:
                     if not isinstance(art, dict):
                         reason = reason or 'archive_page_malformed'
                         continue
+                    if continue_past_cap:
+                        stamp = listing_timestamp(item.get('created_at'))
+                        if stamp is not None:
+                            chunk_times.append(stamp)
+                        audit_id = item.get('id')
+                        if isinstance(audit_id, (str, int, float)):
+                            if audit_id in seen:
+                                continue
+                            seen.add(audit_id)
                     rows.append({
                         'audit_id': item.get('id'), 'article_id': art.get('id'),
                         'url': art.get('link') or '', 'title': art.get('title') or '',
@@ -186,15 +200,56 @@ class KarakutuClient:
                     })
                 if len(items) < 100:
                     break
-            else:
-                # The page cap is a safety bound, not proof the listing ended.
-                reason = reason or 'archive_page_cap'
-        # Publish only the completed call, so concurrent workflow reads cannot
-        # overwrite a poll listing's completeness while its pages are in flight.
-        self.listing_reason = reason
-        if require_complete and reason:
+                if not continue_past_cap:
+                    if page == 30:
+                        reason = reason or 'archive_page_cap'
+                        break
+                elif page == 30:
+                    # The archive filters on whole Unix seconds.
+                    boundary = math.floor(min(chunk_times)) + 1 if chunk_times else None
+                    if boundary is None or boundary >= upper:
+                        # A stalled chunk proves nothing new; earlier chunks still
+                        # cover every time from their boundary. A first chunk does not.
+                        capped.append(upper if upper < date_to else None)
+                        break
+                    if total_page == 300:
+                        capped.append(boundary)
+                        break
+                    upper, page, chunk_times = boundary, 1, []
+                    continue
+                page += 1
+        coverage = None
+        if capped:
+            reason = reason or 'archive_page_cap'
+            if reason == 'archive_page_cap' and all(value is not None for value in capped):
+                coverage = max(capped)
+        # No await between publishing this pair and returning: concurrent workflow
+        # reads cannot replace the completed listing's diagnostics before its caller reads.
+        self.listing_reason, self.listing_covered_from = reason, coverage
+        if require_complete and reason and not (
+                continue_past_cap and reason == 'archive_page_cap' and coverage is not None):
             return None
         return rows if any_ok else None
+
+
+def listing_timestamp(value):
+    """Unix seconds or a timezone-bearing ISO date; unusable timestamps stay unknown."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        stamp = float(value)
+    except OverflowError:
+        return None
+    except ValueError:
+        try:
+            date = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            if date.tzinfo is None:
+                return None
+            stamp = date.astimezone(timezone.utc).timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+    return stamp if math.isfinite(stamp) else None
+
 
 def first_dead_check_date(checks):
     """First dead check after the last successful check (shared archive semantics)."""
