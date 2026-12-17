@@ -235,6 +235,13 @@ any persistence worker, including a failed worker. Workflow snapshots and verdic
 rules are unchanged. See
 [Archive polling](data-and-api.md#archive-polling) for scheduling and status.
 
+After each successful metadata import, the poller refreshes archive decisions
+for undecided archive articles with a succeeded live run, even with auto-audit
+off. It makes at most ten sequential GETs, one second apart, outside the import
+lock; each article waits at least 24 hours between attempts, including failed
+reads. Refresh failures stop or skip this best-effort work without changing the
+listing outcome or backoff. Only counts enter the cycle log.
+
 Submission stores `queued` before execution. A free concurrency slot moves a run
 to `running`; a completed workflow becomes `succeeded`, or `failed` for
 `AUDIT_FAILED`. Shutdown/restart still marks incomplete work failed with

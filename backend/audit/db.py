@@ -37,6 +37,10 @@ def now() -> str:
 JSON_VALUE = JSON()
 WRITER_LOCK = 684219705
 IMPORT_BATCH_SIZE = 100
+UNCHECKED = object()
+# The archive's known human decisions; null means undecided. Any other stored value stays
+# eligible for refresh and is reported as unknown.
+ARCHIVE_DECISIONS = frozenset({"censored", "not_preserved", "preservation", "relocated"})
 
 
 def begin_write(connection: Connection):
@@ -138,6 +142,10 @@ class ArticleRow(Base):
     detected_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     removed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
     archive_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archive_audit_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archive_decision: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archive_decision_checked_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    archive_decision_updated_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
     language: Mapped[str | None] = mapped_column(Text, nullable=True)
     content: Mapped[str] = mapped_column(Text)
     snapshot: Mapped[dict | None] = mapped_column(JSON_VALUE, nullable=True)
@@ -164,6 +172,19 @@ class PollCycleRow(Base):
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     seq: Mapped[int | None] = mapped_column(Integer, Identity(), nullable=True)
     cycle: Mapped[dict] = mapped_column(JSON_VALUE)
+
+
+class ArchiveDecisionChange(Base):
+    __tablename__ = "archive_decision_changes"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    seq: Mapped[int | None] = mapped_column(Integer, Identity(), nullable=True)
+    article_ref: Mapped[str] = mapped_column(Text, index=True)
+    audit_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    previous: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decision: Mapped[str | None] = mapped_column(Text, nullable=True)
+    archive_updated_at: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    observed_at: Mapped[str] = mapped_column(String(40))
+    source: Mapped[str] = mapped_column(String(20))
 
 
 def archive_detection_time(value):
@@ -420,9 +441,20 @@ def _poll_controls(connection: Connection):
     PollSettingOverride.__table__.create(connection, checkfirst=True)
 
 
+def _archive_decisions(connection: Connection):
+    ArchiveDecisionChange.__table__.create(connection, checkfirst=True)
+    columns = {column["name"] for column in inspect(connection).get_columns("articles")}
+    for name, kind in (("archive_audit_id", "TEXT"), ("archive_decision", "TEXT"),
+                       ("archive_decision_checked_at", "VARCHAR(40)"),
+                       ("archive_decision_updated_at", "VARCHAR(40)")):
+        if name not in columns:
+            connection.exec_driver_sql(f"ALTER TABLE articles ADD COLUMN {name} {kind}")
+
+
 MIGRATIONS: list[tuple[int, Callable[[Connection], None]]] = [
     (1, _baseline), (2, _prompt_tables), (3, _model_assignments), (4, _articles),
     (5, _portable_storage), (6, _poll_sync), (7, _poll_controls), (8, _search_usage),
+    (9, _archive_decisions),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Insertion order defines "newest", even when timestamps tie or clocks change.
@@ -817,9 +849,81 @@ class Store:
             ).order_by(func.length(ArticleRow.archive_id),
                        ArticleRow.archive_id, ArticleRow.ref)))
 
+    @staticmethod
+    def _observe_decision(session, row, audit_id, decision, archive_updated_at, source):
+        decision = without_nul(decision).strip() if isinstance(decision, str) else None
+        decision = decision or None
+        previous = row.archive_decision
+        first_observation = row.archive_decision_checked_at is None
+        if audit_id is not None:
+            row.archive_audit_id = without_nul(str(audit_id))
+        stamp = now()
+        row.archive_decision_checked_at = stamp
+        # Listings and refreshes can finish out of order: keep the newest archive revision
+        # seen, changed or not. Once one is known, an older or undated answer never
+        # replaces its decision.
+        updated = archive_detection_time(archive_updated_at)
+        newest = row.archive_decision_updated_at
+        if updated is None:
+            if newest:
+                return False
+        elif newest and datetime.fromisoformat(newest) > datetime.fromisoformat(updated):
+            return False
+        else:
+            row.archive_decision_updated_at = updated
+        if decision == previous and not (first_observation and decision is not None):
+            return False
+        row.archive_decision = decision
+        session.add(ArchiveDecisionChange(
+            id=uuid4().hex, article_ref=row.ref, audit_id=row.archive_audit_id,
+            previous=previous, decision=decision,
+            archive_updated_at=updated,
+            observed_at=stamp, source=source))
+        return True
+
+    def decision_refresh_candidates(self, *, older_than: str, limit: int) -> list[dict]:
+        with Session(self.engine) as session:
+            # Any archive-linked article qualifies: import also links a run-owned ("u-")
+            # article to its archive id by URL, and the read checks the embedded id.
+            return [dict(row) for row in session.execute(select(
+                ArticleRow.ref, ArticleRow.archive_id, ArticleRow.archive_audit_id,
+                ArticleRow.archive_decision_checked_at.label("checked_at")).where(
+                    ArticleRow.archive_id.is_not(None),
+                    or_(ArticleRow.archive_decision.is_(None),
+                        ArticleRow.archive_decision.not_in(sorted(ARCHIVE_DECISIONS))),
+                    or_(ArticleRow.archive_decision_checked_at.is_(None),
+                        ArticleRow.archive_decision_checked_at < older_than),
+                    select(Run.id).where(Run.article_ref == ArticleRow.ref,
+                                         Run.status == "succeeded",
+                                         Run.category == "live").exists(),
+                ).order_by(ArticleRow.archive_decision_checked_at.asc().nulls_first(),
+                           ArticleRow.ref).limit(limit)).mappings()]
+
+    def record_decision(self, ref: str, audit: dict | None, *, source="refresh",
+                        checked_at=UNCHECKED) -> bool:
+        """Apply a refresh read. A dated answer goes through the revision order of
+        `_observe_decision`. An undated one, given the check time the article had when it
+        was picked, is dropped if another observation (an import) came in meanwhile."""
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            row = session.get(ArticleRow, ref)
+            if row is None:
+                return False
+            # A dated answer is ordered by its archive revision; only an undated one falls
+            # back to "nothing was observed while it was in flight".
+            dated = audit is not None and archive_detection_time(audit.get("updated_at"))
+            if (checked_at is not UNCHECKED and not dated
+                    and row.archive_decision_checked_at != checked_at):
+                return False
+            if audit is None:
+                row.archive_decision_checked_at = now()
+                return False
+            return self._observe_decision(session, row, audit.get("id"),
+                                          audit.get("decision"), audit.get("updated_at"), source)
+
     def import_articles(self, items: list[dict]) -> dict:
         """Release the writer lock and connection between bounded metadata batches."""
-        counts = {"imported": 0, "updated": 0, "skipped": 0}
+        counts = {"imported": 0, "updated": 0, "skipped": 0, "decisions_changed": 0}
         seen: set[str] = set()
         for offset in range(0, len(items), IMPORT_BATCH_SIZE):
             self._import_article_batch(items[offset:offset + IMPORT_BATCH_SIZE], seen, counts)
@@ -900,6 +1004,12 @@ class Store:
                         row.updated_at = now()
                     counts["updated" if changed else "skipped"] += 1
                     session.flush()
+                # Every listed article carries its audit's current decision, even when its
+                # own metadata is unchanged: that is how a later human decision arrives.
+                if "decision" in item:
+                    counts["decisions_changed"] += self._observe_decision(
+                        session, row, item.get("audit_id"), item["decision"],
+                        item.get("updated_at"), "listing")
 
     def fill_article(self, ref: str, record, *, expected_url: str,
                      expected_archive_id: str | None, refresh=False) -> bool:

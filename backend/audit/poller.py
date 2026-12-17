@@ -21,6 +21,9 @@ def enable_cycle_log():
 
 # A failed text read, or an article that cannot be submitted, waits this long before retry.
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
+DECISION_REFRESH_MAX_READS = 10
+DECISION_REFRESH_MIN_AGE = timedelta(hours=24)
+DECISION_REFRESH_PAUSE_SECONDS = 1.0
 ARCHIVE_FAILURES = frozenset(get_args(ArchiveState)) - {"ok", "unchecked", "disabled"}
 
 
@@ -28,9 +31,9 @@ def utc_now():
     return datetime.now(timezone.utc)
 
 
-async def store_in_thread(function, *args):
+async def store_in_thread(function, *args, **kwargs):
     """Finish persistence before cancellation releases its lock or closes the store."""
-    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError as cancelled:
@@ -71,6 +74,7 @@ class ArchivePoller:
         self.next_wait = self.controls.effective.interval_minutes * 60
         self.archive_skips = 0
         self.window_days = 0
+        self.decisions_checked = self.decisions_changed = 0
         # Where the last read-bounded sweep stopped; the next sweep resumes after it so
         # unreadable older articles cannot use up every cycle's reads.
         self.sweep_after = None
@@ -199,6 +203,7 @@ class ArchivePoller:
                          "updated": 0, "queued": 0, "unreadable": 0,
                          "history_error": False}
                 self.window_days = 0
+                self.decisions_checked = self.decisions_changed = 0
                 try:
                     if not self.loaded and not await self.load_state():
                         raise RuntimeError("poll_error")
@@ -231,9 +236,11 @@ class ArchivePoller:
                 else:
                     self.next_wait = base
                 logger.info(
-                    "poll outcome=%s reason=%s found=%d new=%d updated=%d queued=%d window_days=%.3f",
+                    "poll outcome=%s reason=%s found=%d new=%d updated=%d queued=%d "
+                    "window_days=%.3f decisions_checked=%d decisions_changed=%d",
                     cycle["outcome"], cycle["reason"], cycle["found"], cycle["new"],
-                    cycle["updated"], cycle["queued"], self.window_days)
+                    cycle["updated"], cycle["queued"], self.window_days,
+                    self.decisions_checked, self.decisions_changed)
                 # Keep the original last-cycle contract; history adds update counts.
                 self.last = {key: value for key, value in cycle.items() if key != "updated"}
                 if revision == self.schedule_revision:
@@ -246,6 +253,29 @@ class ArchivePoller:
     @property
     def auto_queue_enabled(self):
         return self.enabled and self.controls.effective.auto_audit_enabled
+
+    async def _refresh_decisions(self):
+        try:
+            store = self.state.store
+            candidates = await store_in_thread(
+                store.decision_refresh_candidates,
+                older_than=(self.clock() - DECISION_REFRESH_MIN_AGE).isoformat(),
+                limit=DECISION_REFRESH_MAX_READS)
+            for index, candidate in enumerate(candidates[:DECISION_REFRESH_MAX_READS]):
+                if index:
+                    await self.sleep(DECISION_REFRESH_PAUSE_SECONDS)
+                audit = await self.client.audit_for_article(candidate["archive_id"])
+                self.decisions_checked += 1
+                self.decisions_changed += await store_in_thread(
+                    store.record_decision, candidate["ref"], audit,
+                    checked_at=candidate["checked_at"])
+                if audit is None and self.client.state in ARCHIVE_FAILURES:
+                    break
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Refresh is best effort; listing outcome and backoff remain authoritative.
+            pass
 
     async def _cycle(self, cycle, values, *, manual=False):
         if not self.can_run or (not manual and not self.enabled):
@@ -275,8 +305,10 @@ class ArchivePoller:
             counts = await store_in_thread(self.state.store.import_articles, items)
             cycle["new"] = counts["imported"]
             cycle["updated"] = counts["updated"]
+            self.decisions_changed += counts.get("decisions_changed", 0)
             await store_in_thread(self.state.store.save_poll_position, end.isoformat())
             self.last_success = end
+        await self._refresh_decisions()
         if not self.auto_queue_enabled:
             return None
         if self.state.queue_paused:

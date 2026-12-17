@@ -339,7 +339,7 @@ def test_migration_seven_preserves_sync_state_and_articles(tmp_path):
     for _ in range(2):
         store = Store(url)
         with store.engine.connect() as connection:
-            assert get_version(connection) == 8
+            assert get_version(connection) == 9
         assert store.article("ka-1") is not None
         assert store.poll_status()["last_success_at"] == "2026-11-20T00:00:00+00:00"
         assert store.poll_overrides() == {}
