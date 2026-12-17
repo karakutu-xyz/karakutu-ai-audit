@@ -331,7 +331,7 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 | `POST /api/articles/{ref}/audit` | First audit or re-run; 202 `AuditResult`, origin `article`; preserves every previous run. |
 | `POST /api/articles/import?days=30` | Read archive audit listings and upsert local article metadata; 200 `{imported, updated, skipped}`. |
 | `GET /api/runs` | Filter/paginate by category, origin, status, verdict and workflow ID. |
-| `GET /api/runs/{id}` | Read the lean `AuditResult`; full review data requires `/details`. |
+| `GET /api/runs/{id}` | Read the lean `AuditResult`, including `experimental` and `needs_human_check`; full review data requires `/details`. |
 | `GET /api/runs/{id}/details` | Read full `RunDetail`, including input, output, steps, evidence and model calls. |
 | `POST /api/runs/{id}/cancel` | Stop a queued/running audit; return 200 `AuditResult`. |
 | `GET /api/queue` | Queue pause flag, concurrency limit and oldest-first running/queued run IDs. |
@@ -341,7 +341,7 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 | `GET /api/runs/{id}/export` | Download the full local review record, including exact transcripts. |
 | `POST /api/runs/{id}/reactions` | Append `agree`, `disagree` or `needs_review`, reviewer and note. |
 
-Run submission accepts `removed_article: {url, title, content, published_at?}`, `similar_articles` (up to five), optional `label`, and optional `expected_verdict`. Poll `GET /api/runs/{id}` using the returned `run.id` until `run.status` is `succeeded`, `failed` or `cancelled`. `AUDIT_FAILED` is a failed execution, not a substantive finding.
+Run submission accepts `removed_article: {url, title, content, published_at?}`, `similar_articles` (up to five), optional `label`, and optional `expected_verdict`. Poll `GET /api/runs/{id}` using the returned `run.id` until `run.status` is `succeeded`, `failed` or `cancelled`. `AUDIT_FAILED` is a failed execution, not a substantive finding. Every `AuditResult` carries `experimental: true` (results go live marked experimental; `run.workflow_id` names the producing workflow) and `needs_human_check`, true for `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag and otherwise false; false is not a clearance. See [the audit result contract](audit-record-schema.md#experimental-results-and-alerts).
 
 ### Run and queue controls
 

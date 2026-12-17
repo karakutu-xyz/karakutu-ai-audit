@@ -5,6 +5,10 @@ also become an **audit record** for karakutu: the same shape, with a non-null re
 and lineage. No route posts records yet; posting identity, endpoint and retries remain
 open. Nothing edits archive articles, tags, audit status or decisions.
 
+For the posting agreement with karakutu: every record carries `experimental` and
+`needs_human_check` (see [Experimental results and alerts](#experimental-results-and-alerts)),
+so karakutu can store results as experimental and raise an alert where a person must check.
+
 The machine-readable record contract is
 [`audit-record.v2.schema.json`](audit-record.v2.schema.json), draft 2020-12,
 `$id` `urn:karakutu-ai-audit:audit-record:2`. The `AuditResult` models and builders in
@@ -20,19 +24,42 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | Field | Contents |
 | --- | --- |
 | `schema` | Always `karakutu-ai-audit/audit-result`. |
-| `schema_version` | Always `"2.0"`. |
+| `schema_version` | Always `"2.1"`. |
 | `record_id` | `run_<32 hex>.r<revision>` for a record; null otherwise. |
 | `lineage` | Initial, re-audit or correction relationship; null without a record. |
 | `article` | Local `ref`, nullable `archive_id`, original `url`, and `content_sha256` of the exact submitted text before redaction. No title or text. |
 | `run` | `id`, `origin` (`article`, `poll`, historical `api`/`webhook`; `benchmark` in review responses), `category`, `status`, `created_at`, nullable `finished_at`, and `workflow_id`. Times are RFC 3339 with an explicit offset. |
 | `verdict` | Stored verdict, or null until an output is stored. |
 | `flags` | Stored `AuditFlag` values, or an empty list. |
+| `experimental` | Always `true` today: every automated result is experimental. `run.workflow_id` names the workflow version that produced it. |
+| `needs_human_check` | The alert: `true` when a person must check the article, derived only from `verdict` and `flags` (below). |
 | `findings` | Stored findings, capped at 2,000 UTF-8 bytes, or null. |
 | `classification` | Stored `subject_tags` (notation and label), `genre`, `geographic_scope`, and `gist` capped at 300 UTF-8 bytes; null when absent. |
 | `stages` | Six summaries in pipeline order: `stage`, `outcome`, `summary`. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
 | `evidence` | Typed facts from stored output stage `details`, described below; null without output. |
 | `error` | Stored fixed `audit_failed` message, or null. Cancellation and interruption are lifecycle states, not audit errors in this contract. |
 | `notice` | The fixed machine-triage notice, unchanged. No verdict, including `POSSIBLE_CENSORSHIP`, is a finding of censorship; a person decides on independent evidence. |
+
+### Experimental results and alerts
+
+Results go live directly, marked experimental (decision of 2026-12-17). karakutu treats
+every result with `experimental: true` as an experimental machine result and keeps the
+`workflow_id` beside it, so it can tell which workflow version produced it.
+
+`needs_human_check` is a pure function of the verdict and the flags, defined once as
+`needs_human_check()` in `backend/audit/domain.py`:
+
+| Verdict | Without flags | With any flag (`SOURCE_DEAD`, `RELATED_REMOVALS`) |
+| --- | --- | --- |
+| `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` | `true` | `true` |
+| `LIKELY_LOW_PUBLIC_INTEREST`, `NOT_REMOVED`, `MOVED`, `LIKELY_MOVED`, `FOUND_ONLINE` | `false` | `true` |
+| `AUDIT_FAILED`, or null (no output yet) | `false` | `true` |
+
+`INCONCLUSIVE` is an alert just like `POSSIBLE_CENSORSHIP`: both mean a person must check
+the article. Every flag is a pointer for a person, so a flag raises the alert on any
+verdict. `false` is not a clearance and never a finding: `AUDIT_FAILED` and a null verdict
+carry no audit result at all; the article must be re-run or is still running. No verdict
+logic changed to add these fields.
 
 Benchmark, queued, running, cancelled and interrupted runs produce **no record**.
 Their API result has `record_id: null` and `lineage: null`. A completed benchmark can
@@ -160,7 +187,9 @@ bytes already held in permanent storage.
 
 ## Versioning
 
-Version 2 is a new major contract. Version 1 was never posted and is removed outright;
+Version 2 is a new major contract. Version 2.1 adds the required `experimental` and
+`needs_human_check` fields; no 2.0 record was ever posted, so the v2 schema file describes
+2.1 only. Version 1 was never posted and is removed outright;
 there is no compatibility serializer or parallel old schema. A future major change that
 removes or changes fields needs a new schema file and `$id`. A minor change can add
 optional fields within the major version; consumers validating closed objects must
