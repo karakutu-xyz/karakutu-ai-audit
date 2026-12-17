@@ -1081,6 +1081,8 @@ class Store:
                     "content_hash": v.content_hash} for v in versions]},
             })
             if refresh:
+                if not values["content"].strip() and row.content.strip():
+                    values["content"] = row.content
                 values["title"] = without_nul(
                     (versions[-1].title if versions else record.title) or record.title or row.title)
             # Archive check dates are Unix seconds; store ISO, like published_at. Checks are

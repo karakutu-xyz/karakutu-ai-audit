@@ -19,7 +19,7 @@ def enable_cycle_log():
         logger.addHandler(handler)
     logger.setLevel(logging.INFO)
 
-# A failed text read, or an article that cannot be submitted, waits this long before retry.
+# Initial retry delay for failed text reads or articles that cannot be submitted.
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
 DECISION_REFRESH_MAX_READS = 10
 DECISION_REFRESH_MIN_AGE = timedelta(hours=24)
@@ -29,6 +29,15 @@ ARCHIVE_FAILURES = frozenset(get_args(ArchiveState)) - {"ok", "unchecked", "disa
 
 def utc_now():
     return datetime.now(timezone.utc)
+
+
+def archive_text_failed(state, identity, *, previous_failures=0):
+    """Share an in-memory exponential cooldown between reads and submissions."""
+    failures = max(state.article_fill_failures.get(identity, 0), previous_failures) + 1
+    state.article_fill_failures[identity] = failures
+    # Eight doublings already exceed the cap; bound the exponent for long outages.
+    delay = min(ARCHIVE_TEXT_RETRY_SECONDS * 2 ** min(failures - 1, 8), 24 * 3600)
+    state.article_fill_attempts[identity] = state.article_fill_clock() + delay
 
 
 async def store_in_thread(function, *args, **kwargs):
@@ -58,9 +67,13 @@ def sweep_key(ref):
 
 class ArchivePoller:
     def __init__(self, settings, state, client, fill_archive_text, submit, *,
-                 clock=utc_now, sleep=asyncio.sleep, startup_delay=1):
+                 model_ready=None, model_signature=None, clock=utc_now, sleep=asyncio.sleep, startup_delay=1):
         self.settings, self.state, self.client = settings, state, client
         self.fill_archive_text, self.submit = fill_archive_text, submit
+        self.model_ready = model_ready
+        # The current workflow's model assignments; readiness holds only for those.
+        self.model_signature = model_signature
+        self.checked_models = None
         self.clock, self.sleep, self.startup_delay = clock, sleep, startup_delay
         self.controls = PollControls(settings, state.store)
         self.controls_lock = asyncio.Lock()
@@ -79,7 +92,7 @@ class ArchivePoller:
         self.window_days = 0
         self.decisions_checked = self.decisions_changed = 0
         self.queue_stop = None
-        # Where the last read-bounded sweep stopped; the next sweep resumes after it so
+        # Where the last bounded sweep stopped; the next sweep resumes after it so
         # unreadable older articles cannot use up every cycle's reads.
         self.sweep_after = None
         self.cycle_lock = asyncio.Lock()
@@ -162,6 +175,22 @@ class ArchivePoller:
         except Exception:
             # Keep the last known list if storage is temporarily unavailable.
             self.gaps_stale = True
+
+    async def model_reason(self):
+        """None when the current workflow's models can run audits, else a fixed label."""
+        if self.model_ready is None:
+            return None
+        signature = self.model_signature() if self.model_signature else None
+        try:
+            reason = await self.model_ready()
+        except Exception:
+            reason = "model_unavailable"
+        if (reason is None and self.model_signature is not None
+                and self.model_signature() != signature):
+            # Assignments changed while probing: the answer was for another workflow.
+            reason = "model_unavailable"
+        self.checked_models = signature
+        return reason
 
     def archive_failure(self, fallback="archive_error"):
         state = getattr(self.client, "state", None)
@@ -356,6 +385,10 @@ class ArchivePoller:
             return None
         if self.state.queue_paused:
             return "queue_paused"
+        reason = await self.model_reason()
+        if reason is not None:
+            self.queue_stop = reason
+            return reason
         store = self.state.store
         budget = values.auto_audit_max_per_poll - store.active_poll_runs()
         if budget <= 0:
@@ -376,6 +409,7 @@ class ArchivePoller:
         # a cycle with nothing queued, and the next cycle resumes after them.
         for ref in candidates:
             if cycle["queued"] >= budget:
+                self.sweep_after = last_tried
                 self.queue_stop = "batch_queued"
                 break
             if reads >= read_limit or attempts >= 2 * read_limit:
@@ -399,6 +433,8 @@ class ArchivePoller:
             attempts += 1
             reads += 1
             last_tried = ref
+            identity = (ref, article["url"])
+            failures = self.state.article_fill_failures.get(identity, 0)
             refreshed = await self.fill_archive_text(ref, article, refresh=True)
             if refreshed is None or not refreshed["content"].strip():
                 cycle["unreadable"] += 1
@@ -409,6 +445,14 @@ class ArchivePoller:
                     return self.archive_failure()
                 continue
             async with self.state.article_lock:
+                if (self.model_signature is not None
+                        and self.model_signature() != self.checked_models):
+                    # Model assignments changed during the reads: check them again. This
+                    # is the last await before submission, so every check below holds.
+                    reason = await self.model_reason()
+                    if reason is not None:
+                        self.queue_stop = reason
+                        return reason
                 # Manual audits may win while the archive read is in flight. Even a
                 # completed/failed/stopped manual run prevents an automatic retry.
                 if not self.auto_queue_enabled:
@@ -430,12 +474,17 @@ class ArchivePoller:
                     # unusable date) creates no run. Count it, cool it down like a failed
                     # read and keep going, so it cannot block every later candidate.
                     cycle["unreadable"] += 1
-                    self.state.article_fill_attempts[(ref, article["url"])] = (
-                        self.state.article_fill_clock() + ARCHIVE_TEXT_RETRY_SECONDS)
+                    # The readable refresh cleared its counter; retain earlier failures
+                    # if submission still cannot use the saved data.
+                    archive_text_failed(
+                        self.state, (ref, article["url"]),
+                        previous_failures=failures if article["url"] == identity[1] else 0)
                     continue
                 cycle["queued"] += 1
         if self.queue_stop is None:
             # The loop ran out: either the last candidate filled the budget or none remain.
             self.queue_stop = ("batch_queued" if cycle["queued"] >= budget
                                else "no_more_candidates")
+            if self.queue_stop == "batch_queued":
+                self.sweep_after = last_tried
         return None

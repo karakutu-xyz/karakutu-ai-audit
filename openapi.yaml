@@ -922,6 +922,8 @@ components:
             - poll_error
             - import_in_progress
             - queue_paused
+            - model_disabled
+            - model_unavailable
             type: string
           - type: "null"
           title: Reason
@@ -1051,6 +1053,8 @@ components:
             - poll_error
             - import_in_progress
             - queue_paused
+            - model_disabled
+            - model_unavailable
             type: string
           - enum:
             - archive_incomplete

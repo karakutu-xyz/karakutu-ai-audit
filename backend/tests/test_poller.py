@@ -11,13 +11,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.orm import Session
 
-from audit.api import ARCHIVE_TEXT_RETRY_SECONDS, create_app
+from audit.api import create_app
+from audit.poller import ARCHIVE_TEXT_RETRY_SECONDS
 from audit.clients.karakutu import KarakutuClient
 from audit.clients.models import ArticleRecord
 from audit.config import Settings
 import audit.db as db
 from audit.db import IMPORT_BATCH_SIZE, ArticleRow, Run, Store
-from test_api import FakeEngine
+from test_api import FakeEngine, ModelEngine
 from test_workflow_archive_auth import wallet_jwk as wallet_jwk
 
 
@@ -57,9 +58,9 @@ class Archive:
 @asynccontextmanager
 async def service(tmp_path, *, archive=None, **kwargs):
     archive = archive or Archive()
-    engine = FakeEngine(wait=True)
+    engine = ModelEngine(wait=True)
     engine.archive = archive
-    config = Settings(data_dir=tmp_path, **kwargs)
+    config = Settings(data_dir=tmp_path, **{"model_enabled": True, **kwargs})
     app = create_app(config, engine)
     async with app.router.lifespan_context(app):
         # Exercise cycles directly, without racing the startup delay or sleeping.
@@ -73,6 +74,103 @@ async def service(tmp_path, *, archive=None, **kwargs):
 def runs(app):
     with Session(app.state.store.engine) as session:
         return list(session.scalars(select(Run).order_by(Run.created_at, Run.id)))
+
+
+@pytest.mark.parametrize("change", ["unlisted", "listed", "auto_audit_off", "paused"])
+async def test_model_change_during_reads_is_checked_before_submit(tmp_path, change):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        poller, probes = app.state.poller, []
+
+        async def available_models():
+            probes.append(dict(app.state.model_assignments))
+            if len(probes) == 2 and change == "auto_audit_off":
+                # Controls change while the second probe is in flight.
+                await poller.update_controls({"auto_audit_enabled": False})
+            if len(probes) == 2 and change == "paused":
+                app.state.queue_paused = True
+            return ["fabricated", *([] if change == "unlisted" else ["new-fabricated"])], None
+
+        app.state.audit_engine.available_models = available_models
+        read = poller.fill_archive_text
+
+        async def fill_and_reassign(*args, **kwargs):
+            # A person changes a step's model while the archive read is in flight.
+            app.state.model_assignments = {"relevance": "new-fabricated"}
+            return await read(*args, **kwargs)
+
+        poller.fill_archive_text = fill_and_reassign
+        cycle = await poller.run_cycle()
+        assert len(probes) == 2 and probes[1] == {"relevance": "new-fabricated"}
+        assert cycle["reason"] == {"unlisted": "model_unavailable", "listed": None,
+                                   "auto_audit_off": None, "paused": "queue_paused"}[change]
+        assert cycle["queued"] == len(runs(app)) == (1 if change == "listed" else 0)
+
+
+async def test_empty_newest_version_keeps_saved_text_as_audit_input(tmp_path):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        store = app.state.store
+        store.import_articles(archive.items)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            # A first read saves the body; then the archive's newest snapshot is empty.
+            assert (await client.get("/api/articles/ka-1")).json()["content"] == (
+                "Invented prose version 1.")
+        archive.empty, archive.version = True, 2
+        cycle = await app.state.poller.run_cycle()
+        assert (cycle["queued"], cycle["unreadable"]) == (1, 0)
+        assert [run.article_ref for run in runs(app)] == ["ka-1"]
+        article = store.article("ka-1")
+        assert article["content"] == "Invented prose version 1."
+        assert article["snapshot"]["versions"][-1]["content_hash"] == "fiction-2"
+
+
+@pytest.mark.parametrize("model", ["disabled", "unavailable", "exception", "empty",
+                                   "missing_default", "missing_override", "ready"])
+async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, model):
+    caplog.set_level("INFO", logger="audit.poller")
+    async with service(tmp_path, auto_audit_enabled=True,
+                       model_enabled=model != "disabled") as (app, archive, _):
+        calls = []
+
+        async def available_models():
+            calls.append(True)
+            if model == "exception":
+                raise RuntimeError("PRIVATE model failure")
+            if model == "empty":
+                return [], None
+            if model == "missing_default":
+                return ["other-fabricated"], None
+            return ["fabricated"], "unreachable" if model == "unavailable" else None
+
+        app.state.audit_engine.available_models = available_models
+        if model == "missing_override":
+            # One step's override is gone from the server while the default remains.
+            app.state.model_assignments = {"relevance": "unlisted-fabricated"}
+        poller = app.state.poller
+        stamp = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        poller.clock = lambda: stamp
+        cycle = await poller.run_cycle()
+        reason = (None if model == "ready" else "model_disabled" if model == "disabled"
+                  else "model_unavailable")
+        assert cycle["reason"] == reason
+        assert cycle["outcome"] == ("ok" if model == "ready" else "skipped")
+        assert cycle["new"] == 8 and app.state.store.articles()["total"] == 8
+        assert cycle["queued"] == len(runs(app)) == (5 if model == "ready" else 0)
+        assert len(archive.reads) == (5 if model == "ready" else 0)
+        assert len(calls) == (0 if model == "disabled" else 1)
+        assert poller.archive_skips == 0 and poller.next_wait == 300
+        assert app.state.store.poll_status()["last_success_at"] == cycle["started_at"]
+        assert poller.queue_stop == (reason or "batch_queued")
+        assert f"queue_stop={reason or 'batch_queued'} " in caplog.records[-1].message
+        assert "PRIVATE" not in caplog.text
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            status = (await client.get("/api/status")).json()
+        assert status["polling"]["last"]["reason"] == reason
 
 
 async def test_register_only_and_status_and_windows(tmp_path):
@@ -720,6 +818,88 @@ async def test_unreadable_older_articles_cannot_starve_a_readable_one(tmp_path):
         assert [r.article_ref for r in runs(app) if r.origin == "poll"] == ["ka-11"]
 
 
+@pytest.mark.parametrize("unreadable", [0, 10])
+async def test_budget_filled_sweeps_keep_progress_across_cycles(tmp_path, unreadable):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=5) as (app, archive, _):
+        total = unreadable + 20
+        archive.items = [{"article_id": i, "url": f"https://paper.example/fiction-{i}"}
+                         for i in range(1, total + 1)]
+        original = archive.get_article
+
+        async def get_article(article_id):
+            record = await original(article_id)
+            if int(article_id) <= unreadable:
+                record.versions[-1].news_text = ""
+            return record
+
+        archive.get_article = get_article
+        clock = 0
+        app.state.article_fill_clock = lambda: clock
+        poller = app.state.poller
+        for cycle_index in range(unreadable // 5 + 4):
+            cycle = await poller.run_cycle()
+            expected = 0 if cycle_index < unreadable // 5 else 5
+            assert cycle["queued"] == expected
+            assert poller.queue_stop == ("read_limit" if expected == 0 else "batch_queued")
+            assert poller.sweep_after == f"ka-{(cycle_index + 1) * 5}"
+            for run in runs(app):
+                app.state.store.cancel_run(run.id)
+            clock += ARCHIVE_TEXT_RETRY_SECONDS
+        assert sorted((int(run.article_ref[3:]) for run in runs(app))) == list(
+            range(unreadable + 1, total + 1))
+        # A completed sweep with no more candidates drops the position.
+        await poller.run_cycle()
+        if unreadable == 0:
+            assert poller.queue_stop == "no_more_candidates" and poller.sweep_after is None
+
+
+@pytest.mark.parametrize("failure", ["read", "empty", "submit"])
+async def test_article_failures_double_cooldown_cap_and_clear_on_success(tmp_path, failure):
+    async with service(tmp_path, auto_audit_enabled=True) as (app, archive, _):
+        archive.items = archive.items[:1]
+        archive.read_failure = failure == "read"
+        archive.empty = failure == "empty"
+        poller = app.state.poller
+        submit = poller.submit
+
+        def fail_submit(*args, **kwargs):
+            raise ValueError("PRIVATE unusable input")
+
+        if failure == "submit":
+            poller.submit = fail_submit
+        clock = 0
+        app.state.article_fill_clock = lambda: clock
+        identity = ("ka-1", archive.items[0]["url"])
+        for count in range(1, 12):
+            cycle = await poller.run_cycle()
+            assert cycle["queued"] == 0 and cycle["unreadable"] == 1
+            assert app.state.article_fill_failures[identity] == count
+            deadline = clock + min(600 * 2 ** (count - 1), 86400)
+            assert app.state.article_fill_attempts[identity] == deadline
+            reads = len(archive.reads)
+            clock = deadline - 1
+            await poller.run_cycle()
+            assert len(archive.reads) == reads
+            assert app.state.article_fill_failures[identity] == count
+            clock = deadline
+        assert runs(app) == []
+        archive.read_failure = archive.empty = False
+        poller.submit = submit
+        # A readable response clears failure state before any run is created.
+        await poller.fill_archive_text("ka-1", app.state.store.article("ka-1"), refresh=True)
+        assert app.state.article_fill_attempts[identity] is None
+        assert identity not in app.state.article_fill_failures
+        archive.read_failure = True
+        await poller.fill_archive_text("ka-1", app.state.store.article("ka-1"), refresh=True)
+        assert app.state.article_fill_failures[identity] == 1
+        assert app.state.article_fill_attempts[identity] == clock + 600
+        clock += 600
+        archive.read_failure = False
+        assert (await poller.run_cycle())["queued"] == 1
+        assert identity not in app.state.article_fill_failures
+
+
 async def test_an_article_that_cannot_be_submitted_does_not_block_later_ones(tmp_path):
     # Readable text but saved data the run cannot be created from (an unusable date):
     # no run, counted, cooled down, and the sweep goes on to the next article.
@@ -796,6 +976,57 @@ async def test_text_outage_stops_sweep_preserving_metadata(tmp_path, failure):
             assert cycle["reason"] == ("rejected" if failure == "rejected" else "unreachable")
             assert app.state.store.articles()["total"] == 20
             assert app.state.poller.last_success is not None and runs(app) == []
+    finally:
+        await archive.close()
+
+
+@pytest.mark.parametrize("status,state", [
+    (404, "ok"), (410, "ok"), (500, "unreachable"), (401, "rejected"), (403, "rejected"),
+])
+async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_path, status, state):
+    reads = []
+
+    def handle(request):
+        if request.url.path == "/audits" and request.url.params["status"] == "9":
+            return httpx.Response(404)
+        if request.url.path == "/audits":
+            return httpx.Response(200, json={"items": [{"article": {
+                "id": i, "link": f"https://paper.example/fiction-{i}"}}
+                for i in (1, 2)]})
+        reads.append(request.url.path)
+        if request.url.path == "/articles/1" or request.url.path.endswith("/similar"):
+            return httpx.Response(status)
+        return httpx.Response(200, json={"id": 2, "url": "https://paper.example/fiction-2",
+                                         "news_text": "Invented readable prose."})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        async with service(tmp_path, archive=archive, auto_audit_enabled=True) as (app, _, _):
+            # Inspect the state at the actual failed read, before a later success replaces it.
+            assert await archive.get_article(1) is None
+            assert archive.state == state
+            reads.clear()
+            cycle = await app.state.poller.run_cycle()
+            assert cycle["new"] == 2 and cycle["unreadable"] == 1
+            assert cycle["reason"] == (None if state == "ok" else state)
+            assert cycle["queued"] == (1 if state == "ok" else 0)
+            assert reads == (["/articles/1", "/articles/2"] if state == "ok"
+                             else ["/articles/1"])
+            assert app.state.poller.archive_skips == (0 if state == "ok" else 1)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app), base_url="http://testserver",
+            ) as client:
+                assert (await client.get("/api/status")).json()["archive"] == state
+            if status == 404:
+                # A missing listing endpoint is a failure, not a missing article.
+                assert await archive.audits_created_between(0, 1, statuses=(9,)) is None
+                assert archive.state == "unreachable"
+                # So is a missing nested article endpoint.
+                assert await archive.find_similar_by_url(
+                    "https://paper.example/fiction-2") == []
+                assert archive.state == "unreachable"
     finally:
         await archive.close()
 

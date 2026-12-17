@@ -135,7 +135,8 @@ export type SearchState =
 
 export type PollReason = ArchiveState | "archive_error" | "poll_error"
   | "archive_page_failed" | "archive_page_malformed" | "archive_page_cap"
-  | "import_in_progress" | "queue_paused";
+  | "import_in_progress" | "queue_paused"
+  | "model_disabled" | "model_unavailable";
 
 // Retired and unknown labels are accepted only when reading saved history.
 export type PollHistoryReason = PollReason | "archive_incomplete" | "unknown_reason";

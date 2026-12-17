@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Skip automatic audits while the model is disabled or unavailable, retaining
+  metadata imports. Keep sweep progress when batches fill, grow unreadable and
+  submit retry cooldowns from ten minutes to 24 hours, treat archive 404/410 reads
+  as article problems, and preserve saved text when refreshes return blank text.
+
 - Continue archive sync beyond 30-page chunks with a 300-page budget per status,
   so large windows can advance. Record lookback and page-cap gaps in polling
   status; successful manual imports clear or trim covered gaps. Settings shows
