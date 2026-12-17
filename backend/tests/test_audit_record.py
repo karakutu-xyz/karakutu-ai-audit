@@ -402,6 +402,14 @@ async def test_human_check_fields_are_required(finished_run, validator, field):
         AuditResult.model_validate(record)
 
 
+async def test_non_experimental_result_is_rejected(finished_run, validator):
+    record = build_record(*finished_run)
+    record["experimental"] = False
+    assert not validator.is_valid(record)
+    with pytest.raises(ValidationError):
+        AuditResult.model_validate(record)
+
+
 async def test_error_only_execution_failure_is_a_record(finished_run, validator):
     run, workflow = finished_run
     run["output"] = None

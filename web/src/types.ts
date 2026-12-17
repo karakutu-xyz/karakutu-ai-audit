@@ -415,7 +415,7 @@ export interface AuditResult {
     created_at: string; finished_at: string | null; workflow_id: string };
   verdict: Verdict | null;
   flags: AuditFlag[];
-  experimental: boolean;
+  experimental: true;
   needs_human_check: boolean;
   findings: string | null;
   classification: ResultClassification | null;

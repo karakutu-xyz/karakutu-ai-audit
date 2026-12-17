@@ -16,8 +16,9 @@ from audit.domain import (
 )
 
 SCHEMA_VERSION = "2.1"
-# Automated results go live experimental (decision 2026-12-17); run.workflow_id names the workflow.
-EXPERIMENTAL = True
+# Automated results go live marked experimental (decision 2026-12-17);
+# run.workflow_id names the workflow version that produced each one.
+EXPERIMENTAL: Literal[True] = True
 # UTF-8 content budget: article URL 8192 B, two identities of 512 B each, findings
 # 2000 B, six 300 B summaries, gist 300 B, twelve 120 B tag fields (five topics + genre),
 # sixteen 512 B evidence URLs, five 120 B reasons: 23,548 B before JSON overhead.
@@ -142,7 +143,7 @@ class AuditResult(FixedObject):
     run: ResultRun
     verdict: Verdict | None
     flags: list[AuditFlag]
-    experimental: bool
+    experimental: Literal[True]
     needs_human_check: bool
     findings: str | None = Field(max_length=2000)
     classification: Classification | None
