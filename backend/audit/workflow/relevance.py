@@ -124,48 +124,61 @@ def _is_none_exposure(value) -> bool:
     return isinstance(value, str) and value.strip().strip('"\'.').lower() == "none"
 
 
-def _is_none_token(text: str) -> bool:
-    """A token that can only continue as the value "none": the word itself, then nothing or a
-    non-letter ("none", "none\"", "None."). "nonetheless" or "nonexistent" is not "none"."""
-    rest = text.lower()
-    return rest.startswith("none") and not rest[4:5].isalnum()
+# A first-token alternative that is the whole value "none" by itself: the word, an optional
+# period, the closing quote, then only JSON syntax. Its continuation needs no measuring.
+_COMPLETE_NONE = re.compile(r'none\.?"[\s,}]*')
+
+
+def _valid_logprob(lp) -> bool:
+    return isinstance(lp, (int, float)) and math.isfinite(lp) and lp <= 0
 
 
 def _exposure_not_none_probability(text: str, spans: list) -> float | None:
-    """Bound the unmeasured exposure branches from the emitted 'none' value token."""
-    matches = list(re.finditer(r'"exposure"\s*:\s*"', text))
+    """P(the exposure value is not "none"), bounded from above by what was measured.
+
+    Only two things count as "none": the emitted token path from the value start through its
+    closing quote (the product of those tokens' probabilities), and alternatives of the first
+    value token that are themselves the complete value "none". Every other alternative, and
+    every unmeasured continuation of one ("none_of", "None" then "theless"), counts as a
+    possible exposure, so the bound can only keep more articles in the audit.
+    """
+    matches = list(re.finditer(r'"exposure"\s*:\s*"([^"\\]*)"', text))
     if len(matches) != 1:
         return None
-    content_start = matches[0].end()
-    span = next(((start, token) for start, end, token in spans
-                 if start <= content_start < end), None)
-    if span is None or re.fullmatch(r'\s*"?\s*', text[span[0]:content_start]) is None:
+    content_start, closing = matches[0].start(1), matches[0].end(1)
+    path = [(start, token) for start, end, token in spans
+            if end > content_start and start <= closing]
+    if not path or re.fullmatch(r'\s*"?\s*', text[path[0][0]:content_start]) is None:
         return None
-    start, token = span
-    chosen = _get(token, "token", "")
-    if not _is_none_token(chosen[content_start - start:]):
-        return None
-    own = _get(token, "logprob")
-    if not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0:
-        return None
-    none_mass = other_mass = total = 0.0
+    path_logprob = 0.0
+    for _, token in path:
+        own = _get(token, "logprob")
+        if not _valid_logprob(own):
+            return None
+        path_logprob += own
+    first = path[0][1]
+    chosen = _get(first, "token", "")
+    complete_mass = other_mass = total = 0.0
     chosen_listed = False
-    for alternative in _get(token, "top_logprobs", []) or []:
+    for alternative in _get(first, "top_logprobs", []) or []:
         lp = _get(alternative, "logprob")
-        if not isinstance(lp, (int, float)) or not math.isfinite(lp) or lp > 0:
+        if not _valid_logprob(lp):
             return None
         alternative_text = _get(alternative, "token", "")
         raw = math.exp(lp)
         mass = max(raw, _SMALLEST_MASS)
         total += mass
-        chosen_listed = chosen_listed or (alternative_text == chosen and raw > 0)
-        if _is_none_token(alternative_text.lstrip().removeprefix('"')):
-            none_mass += mass
+        if alternative_text == chosen:
+            chosen_listed = chosen_listed or raw > 0
+        elif _COMPLETE_NONE.fullmatch(alternative_text.lstrip().removeprefix('"').lower()):
+            complete_mass += raw
         else:
             other_mass += mass
     if not chosen_listed or total > 1 + MASS_TOLERANCE:
         return None
-    return min(1.0, max(0.0, 1.0 - none_mass, other_mass / total))
+    # Rounding can make the measured "none" mass reach one; the listed share of the other
+    # first-token alternatives stays a floor.
+    return min(1.0, max(1.0 - math.exp(path_logprob) - complete_mass, other_mass / total))
 
 
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:

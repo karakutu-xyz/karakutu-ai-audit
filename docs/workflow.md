@@ -328,10 +328,13 @@ uses only what was measured:
   branch, so the exposure answer is not allowed to lower the route.
 - party written `true` and exposure written "none": `route = P(party) x (q + (1 - q) x
   P(exposes))`, where `q` is the measured probability that the exposure value was *not* "none".
-  `q` is read like a boolean: from the token where the exposure value starts, which must begin
-  with "none" and be listed among its own alternatives; alternatives that begin with "none" (any
-  case) count as "none", everything else counts as possibly an exposure. If `q` cannot be read,
-  the article stays in the audit (`kept_no_confidence`).
+  Only measured mass counts as "none": the emitted tokens from the value start through its
+  closing quote (the product of their probabilities), plus alternatives of the first value token
+  that are themselves the complete value (`None"`, `"none",`). Every other alternative, and any
+  unmeasured continuation of one ("none_of", "None" then "theless"), counts as possibly an
+  exposure. The first value token must be listed among its own alternatives, and every token on
+  the path needs a valid log probability; otherwise `q` cannot be read and the article stays in
+  the audit (`kept_no_confidence`).
 - otherwise: `route = P(party) x P(exposes)`.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)

@@ -38,7 +38,8 @@ def logprobs_for(data, probabilities=(0.99, 0.99, 0.01), *, exposure_not_none=0.
         else:
             # Field names and punctuation span multiple tokens, as in provider output.
             middle = len(part) // 2
-            tokens.extend({"token": chunk, "logprob": -0.1, "top_logprobs": []}
+            # Syntax the schema forces is certain, as in provider output.
+            tokens.extend({"token": chunk, "logprob": 0.0, "top_logprobs": []}
                           for chunk in (part[:middle], part[middle:]) if chunk)
     assert json.loads("".join(token["token"] for token in tokens)) == data.model_dump()
     return {"content": tokens}

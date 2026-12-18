@@ -141,7 +141,7 @@ async def test_none_exposure_bounds_the_unmeasured_non_none_branch(q, decision):
     assert result.details["decision"] == decision
 
 
-@pytest.mark.parametrize("kind", ["syntax_merged", "chosen_not_listed", "split_none"])
+@pytest.mark.parametrize("kind", ["syntax_merged", "chosen_not_listed"])
 async def test_unreadable_none_exposure_keeps_without_confidence(kind):
     data = answer().model_copy(update={"exposure": "none"})
     agent = AnswerAgent(data, (0.99, 0.001, 0.001))
@@ -151,16 +151,26 @@ async def test_unreadable_none_exposure_keeps_without_confidence(kind):
         tokens[index]["token"] = tokens[index - 1]["token"] + tokens[index]["token"]
         tokens[index]["top_logprobs"][0]["token"] = tokens[index]["token"]
         del tokens[index - 1]
-    elif kind == "chosen_not_listed":
-        tokens[index]["top_logprobs"][0]["token"] = "None"
     else:
-        tokens[index]["token"] = tokens[index]["top_logprobs"][0]["token"] = "no"
-        tokens.insert(index + 1, {"token": "ne", "logprob": -0.01, "top_logprobs": []})
+        tokens[index]["top_logprobs"][0]["token"] = "None"
     result = await relevance.run(ARTICLE, agent)
     assert result.is_relevant and result.confidence is None
     assert result.details["decision"] == "kept_no_confidence"
     assert result.details["exposure_not_none"] is None
     assert result.details["exposure_route"] is result.details["p_out"] is None
+
+
+async def test_a_none_split_over_tokens_is_measured_along_its_path():
+    data = answer().model_copy(update={"exposure": "none"})
+    agent = AnswerAgent(data, (0.99, 0.001, 0.001))
+    tokens = agent.logprobs["content"]
+    index = next(i for i, token in enumerate(tokens) if token["token"] == "none")
+    tokens[index]["token"] = tokens[index]["top_logprobs"][0]["token"] = "no"
+    tokens.insert(index + 1, {"token": "ne", "logprob": math.log(0.9), "top_logprobs": []})
+    result = await relevance.run(ARTICLE, agent)
+    # P(none) is the path: P("no") x P("ne") x the certain closing quote.
+    assert result.details["exposure_not_none"] == pytest.approx(1 - 0.999 * 0.9)
+    assert result.details["decision"] == "kept"
 
 
 async def test_invalid_active_prompt_keeps_without_calling_the_model():
@@ -184,25 +194,29 @@ async def test_invalid_active_prompt_keeps_without_calling_the_model():
 
 def _one_exposure(token_text, alternatives, prefix=' "'):
     # The key, separator, opening quote, value and trailing syntax can be separate tokens.
+    # The value token's own log probability is its listed one; forced syntax is certain.
     head = ('{"subject":"Fictional","domestic_powerful_party":true,"exposure":')
     tail = '","exposes_powerful_party":false,"sensitive_subject":false,"is_relevant":false}'
+    own = next((a["logprob"] for a in alternatives if a.get("token") == token_text), -0.01)
     return {"content": [
         {"token": head, "top_logprobs": []},
         {"token": prefix, "top_logprobs": []},
-        {"token": token_text, "logprob": -0.01, "top_logprobs": alternatives},
-        {"token": tail, "top_logprobs": []},
+        {"token": token_text, "logprob": own, "top_logprobs": alternatives},
+        {"token": tail, "logprob": 0.0, "top_logprobs": []},
     ]}
 
 
-def test_exposure_probability_counts_case_variants_unknown_prefixes_and_unlisted_mass():
+def test_exposure_probability_counts_only_the_measured_path_and_complete_none_alternatives():
+    # "None" alone could still continue ("Nonetheless"); 'None"' and ' "NONE",' are complete.
     alternatives = [{"token": token, "logprob": math.log(mass)} for token, mass in (
-        ('none', 0.4), ('None', 0.2), (' "NONE', 0.1),
+        ('none', 0.4), ('None"', 0.2), (' "NONE",', 0.1), ('None', 0.1),
         ('some', 0.05), ('local', 0.05), ('', 0.02), ('Some', 0.02), ('no', 0.01))]
     stream = _one_exposure('none', alternatives)
     assert relevance.field_probabilities(stream)["exposure_not_none"] == pytest.approx(0.3)
 
 
-@pytest.mark.parametrize("word", ["nonetheless", "nonexistent", "None2"])
+@pytest.mark.parametrize("word", ["nonetheless", "nonexistent", "None2", "none_of",
+                                  "none; allegation", 'none".'])
 def test_words_that_only_start_with_none_count_as_possible_exposure(word):
     alternatives = [{"token": "none", "logprob": math.log(0.55)},
                     {"token": word, "logprob": math.log(0.45)}]
@@ -212,10 +226,28 @@ def test_words_that_only_start_with_none_count_as_possible_exposure(word):
 
 def test_none_with_trailing_syntax_still_counts_as_none():
     alternatives = [{"token": "none", "logprob": math.log(0.9)},
-                    {"token": 'none".', "logprob": math.log(0.05)},
+                    {"token": 'none",', "logprob": math.log(0.05)},
                     {"token": "some", "logprob": math.log(0.05)}]
     q = relevance.field_probabilities(_one_exposure("none", alternatives))["exposure_not_none"]
     assert q == pytest.approx(0.05)
+
+
+def test_an_unsure_continuation_after_a_sure_none_counts_as_possible_exposure():
+    # "none" is certain, but the closing quote only 0.55 likely ("theless" could follow).
+    stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
+    stream["content"][3]["logprob"] = math.log(0.55)
+    q = relevance.field_probabilities(stream)["exposure_not_none"]
+    assert q == pytest.approx(0.45)
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (0.99, 0.001, 0.001)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q})
+    assert result.details["decision"] == "kept"
+
+
+def test_an_unmeasured_continuation_token_makes_the_exposure_unavailable():
+    stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
+    del stream["content"][3]["logprob"]
+    assert relevance.field_probabilities(stream)["exposure_not_none"] is None
 
 
 def test_exposure_that_differs_from_the_validated_answer_leaves_every_field_unavailable():
