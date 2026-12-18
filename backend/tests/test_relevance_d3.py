@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +25,8 @@ ARTICLE = Article(url="https://fictional.example/story", title="Fictional counci
                   content="A fabricated council's spending report.")
 PROMPT_SHA256 = "f6285b9277988b0c5c00e9028bf25c774e70eadeafa1f17b9d685867f2293f43"
 DETAIL_KEYS = {"answers", "subject", "exposure", "model_is_relevant", "p_out", "cutoff",
-               "decision", "prompt_sha256", "reference", "method"}
+               "decision", "prompt_sha256", "reference", "method", "exposure_not_none",
+               "exposure_route"}
 
 
 def test_prompt_bytes_and_single_reviewable_lists():
@@ -66,7 +68,7 @@ async def test_cutoff_boundary_and_model_answer_is_reference_only(p_out, decisio
     assert result.details["p_out"] == pytest.approx(p_out)
     assert result.confidence == pytest.approx(p_out if decision == "closed" else 1 - p_out)
     assert set(result.details) == DETAIL_KEYS
-    assert result.details["method"] == "d3-code-rule-v1"
+    assert result.details["method"] == "d3-code-rule-v2"
     assert result.details["prompt_sha256"] == PROMPT_SHA256
     assert result.details["reference"] == relevance.article_reference(ARTICLE.url)
     assert all(set(row) == {"answer", "p_true"} for row in result.details["answers"].values())
@@ -79,8 +81,8 @@ def test_probabilities_sum_boolean_alternatives_and_map_split_keys():
         if token["token"] in {"true", "false"}:
             token["token"] = " " + token["token"]
             token["top_logprobs"].append({"token": "trueish", "logprob": -30})
-    assert relevance.field_probabilities(stream) == pytest.approx(dict(zip(
-        relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))))
+    assert relevance.field_probabilities(stream) == pytest.approx({
+        **dict(zip(relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))), "exposure_not_none": None})
     # SDK objects and serialized dictionaries have identical semantics.
     objects = SimpleNamespace(content=[SimpleNamespace(
         token=token["token"], logprob=token["logprob"], top_logprobs=[SimpleNamespace(**alt)
@@ -114,6 +116,165 @@ def test_missing_probability(kind):
 def test_pp_and_ex_are_multiplied_before_union_with_sensitive_subject():
     result = relevance.decide(answer(), dict(zip(relevance.PROBABILITY_FIELDS, (0.2, 0.4, 0.6))))
     assert result.details["p_out"] == pytest.approx((1 - 0.2 * 0.4) * (1 - 0.6))
+    assert result.details["exposure_route"] == pytest.approx(0.08)
+    assert result.details["exposure_not_none"] is None
+
+
+async def test_uncertain_false_party_answer_bounds_the_unmeasured_exposure_route():
+    result = await relevance.run(ARTICLE, AnswerAgent(answer(False), (0.45, 0.002, 0.05)))
+    assert result.is_relevant
+    assert result.details["decision"] == "kept"
+    assert result.details["exposure_route"] == pytest.approx(0.45)
+    assert result.details["p_out"] == pytest.approx(0.5225)
+
+
+@pytest.mark.parametrize("q, decision", [(0.001, "closed"), (0.45, "kept")])
+async def test_none_exposure_bounds_the_unmeasured_non_none_branch(q, decision):
+    data = answer().model_copy(update={"exposure": "none", "exposes_powerful_party": False})
+    agent = AnswerAgent(data, (0.99, 0.001, 0.001))
+    agent.logprobs = logprobs_for(data, (0.99, 0.001, 0.001), exposure_not_none=q)
+    result = await relevance.run(ARTICLE, agent)
+    assert result.details["exposure_not_none"] == pytest.approx(q)
+    route = 0.99 * (q + (1 - q) * 0.001)
+    assert result.details["exposure_route"] == pytest.approx(route)
+    assert result.details["p_out"] == pytest.approx((1 - route) * 0.999)
+    assert result.details["decision"] == decision
+
+
+@pytest.mark.parametrize("kind", ["syntax_merged", "chosen_not_listed", "split_none"])
+async def test_unreadable_none_exposure_keeps_without_confidence(kind):
+    data = answer().model_copy(update={"exposure": "none"})
+    agent = AnswerAgent(data, (0.99, 0.001, 0.001))
+    tokens = agent.logprobs["content"]
+    index = next(i for i, token in enumerate(tokens) if token["token"] == "none")
+    if kind == "syntax_merged":
+        tokens[index]["token"] = tokens[index - 1]["token"] + tokens[index]["token"]
+        tokens[index]["top_logprobs"][0]["token"] = tokens[index]["token"]
+        del tokens[index - 1]
+    elif kind == "chosen_not_listed":
+        tokens[index]["top_logprobs"][0]["token"] = "None"
+    else:
+        tokens[index]["token"] = tokens[index]["top_logprobs"][0]["token"] = "no"
+        tokens.insert(index + 1, {"token": "ne", "logprob": -0.01, "top_logprobs": []})
+    result = await relevance.run(ARTICLE, agent)
+    assert result.is_relevant and result.confidence is None
+    assert result.details["decision"] == "kept_no_confidence"
+    assert result.details["exposure_not_none"] is None
+    assert result.details["exposure_route"] is result.details["p_out"] is None
+
+
+async def test_invalid_active_prompt_keeps_without_calling_the_model():
+    class InvalidAgent:
+        system_prompt = "Fictional obsolete prompt"
+
+        async def run(self, *args, **kwargs):
+            pytest.fail("An invalid relevance prompt must never reach the model")
+
+    result = await relevance.run(ARTICLE, InvalidAgent())
+    assert result.is_relevant and result.confidence is None
+    assert result.details["p_out"] is result.details["exposure_route"] is None
+    assert result.details["decision"] == "kept_prompt_invalid"
+    assert result.details["prompt_codes"] == validation_codes(
+        "relevance", InvalidAgent.system_prompt)
+    assert result.reasoning == (
+        "The active relevance prompt does not define the current questions; "
+        "the article stays in the audit.")
+    assert InvalidAgent.system_prompt not in str(result)
+
+
+def _one_exposure(token_text, alternatives, prefix=' "'):
+    # The key, separator, opening quote, value and trailing syntax can be separate tokens.
+    head = ('{"subject":"Fictional","domestic_powerful_party":true,"exposure":')
+    tail = '","exposes_powerful_party":false,"sensitive_subject":false,"is_relevant":false}'
+    return {"content": [
+        {"token": head, "top_logprobs": []},
+        {"token": prefix, "top_logprobs": []},
+        {"token": token_text, "logprob": -0.01, "top_logprobs": alternatives},
+        {"token": tail, "top_logprobs": []},
+    ]}
+
+
+def test_exposure_probability_counts_case_variants_unknown_prefixes_and_unlisted_mass():
+    alternatives = [{"token": token, "logprob": math.log(mass)} for token, mass in (
+        ('none', 0.4), ('None', 0.2), (' "NONE', 0.1),
+        ('some', 0.05), ('local', 0.05), ('', 0.02), ('Some', 0.02), ('no', 0.01))]
+    stream = _one_exposure('none', alternatives)
+    assert relevance.field_probabilities(stream)["exposure_not_none"] == pytest.approx(0.3)
+
+
+def test_exposure_probability_accepts_an_opening_quote_in_the_value_token():
+    alternatives = [{"token": ' "none', "logprob": math.log(0.95)},
+                    {"token": ' "some', "logprob": math.log(0.05)}]
+    stream = _one_exposure(' "none', alternatives, prefix='')
+    assert relevance.field_probabilities(stream)["exposure_not_none"] == pytest.approx(0.05)
+
+
+@pytest.mark.parametrize("alternatives", [
+    [{"token": "none", "logprob": -0.01}, {"token": "some", "logprob": -0.5}],
+    [{"token": "None", "logprob": -0.01}],
+    [{"token": "none", "logprob": -10000.0}],
+    *[[{"token": "none", "logprob": -0.01}, {"token": "some", "logprob": bad}]
+      for bad in (float("nan"), float("inf"), float("-inf"), 0.5, None, "bad")],
+])
+def test_invalid_exposure_distribution_is_unavailable(alternatives):
+    assert relevance.field_probabilities(_one_exposure(
+        'none', alternatives))["exposure_not_none"] is None
+
+
+@pytest.mark.parametrize("own", [float("nan"), float("inf"), float("-inf"), 0.3, None, "bad"])
+def test_invalid_exposure_own_logprob_is_unavailable(own):
+    stream = _one_exposure('none', [{"token": "none", "logprob": 0.0}])
+    stream["content"][2]["logprob"] = own
+    assert relevance.field_probabilities(stream)["exposure_not_none"] is None
+
+
+@pytest.mark.parametrize("other", [-15.0, -2000.0])
+def test_exposure_other_mass_keeps_a_positive_floor_when_none_mass_rounds_to_one(other):
+    alternatives = [{"token": "none", "logprob": 0.0}, {"token": "some", "logprob": other}]
+    q = relevance.field_probabilities(_one_exposure('none', alternatives))["exposure_not_none"]
+    assert q > 0
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q}, cutoff=1.0)
+    assert result.details["decision"] == "kept"
+
+
+def test_none_exposure_probability_requires_the_same_flat_object_validation():
+    stream = _one_exposure('none', [{"token": "none", "logprob": -0.01}])
+    stream["content"][-1]["token"] = stream["content"][-1]["token"][:-1] + ',"extra":{}}'
+    assert set(relevance.field_probabilities(stream).values()) == {None}
+
+
+@pytest.mark.parametrize("exposure", ['None', '"none".', "'none'."])
+def test_exposure_none_decision_normalizes_case_quotes_and_periods(exposure):
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (0.99, 0.001, 0.001)))
+    result = relevance.decide(answer().model_copy(update={"exposure": exposure}), probabilities)
+    assert result.details["decision"] == "kept_no_confidence"
+
+
+def test_false_party_needs_all_three_measurements_even_when_exposure_is_unmeasured():
+    for missing in relevance.PROBABILITY_FIELDS:
+        probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (0.001, 0.001, 0.001)))
+        probabilities[missing] = None
+        result = relevance.decide(answer(False), probabilities)
+        assert result.details["decision"] == "kept_no_confidence"
+
+
+@pytest.mark.parametrize("exposure", ["Fictional criticism.", "none"])
+def test_cutoff_one_preserves_positive_exposure_route_when_product_underflows(exposure):
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1e-200, 1e-200, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": exposure}),
+                              {**probabilities, "exposure_not_none": 0.0}, cutoff=1.0)
+    assert result.details["exposure_route"] > 0
+    assert result.details["decision"] == "kept"
+
+
+def test_certain_none_exposure_can_close_at_cutoff_one():
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": 0.0}, cutoff=1.0)
+    assert result.details["exposure_route"] == 0
+    assert result.details["decision"] == "closed"
 
 
 @pytest.mark.parametrize("value", ["0.5", "0.1", "1.00001", "nan", "inf", "-inf", "bad", ""])

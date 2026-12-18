@@ -302,9 +302,11 @@ class AuditEngine:
             if out.flag:
                 flags.append(AuditFlag.RELATED_REMOVALS)
                 out.kept_in_scope = not s['relevance'].is_relevant
+            unchecked = (not out.available) or out.model_failed
+            out.kept_unchecked = not s['relevance'].is_relevant and not out.flag and unchecked
             result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.flag else StageOutcome.INCONCLUSIVE if not out.available or out.model_failed else StageOutcome.FAIL, explanation=out.reason, details=pipeline._related_details(out))
             updates = {'related':out, 'flags':flags}
-            if not s['relevance'].is_relevant and not out.flag:
+            if not s['relevance'].is_relevant and not out.flag and not unchecked:
                 updates.update({'stopped':'the article was judged of low public interest', 'low_interest':True, 'short_circuit':StageName.RELEVANCE})
             return result, updates
         if name == 'source':
@@ -405,5 +407,11 @@ class AuditEngine:
                 findings += ' ' + related_removals.describe(state['related'])
                 if state['related'].kept_in_scope:
                     findings += f" On its own the public-interest screen judged this article out of scope ({state['relevance'].reasoning}); the pattern of related removals kept it in the audit."
+            if state.get('related') and state['related'].kept_unchecked:
+                findings += (
+                    " On its own the public-interest screen judged this article out of scope "
+                    f"({state['relevance'].reasoning}); the related-removals check could not run "
+                    f"({state['related'].reason}), so the article stayed in the audit."
+                )
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
         return {'response':dump(response), 'steps':state['steps'], 'model':{'name':self.public_config['model_name'], 'enabled':not self.synthetic}, 'synthetic':self.synthetic}

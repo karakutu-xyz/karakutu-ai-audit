@@ -131,6 +131,8 @@ class RelatedRemovalsEvidence(BaseModel):
     model_failed: bool = False
     flag: bool = False
     kept_in_scope: bool = False              # set by the pipeline: step 3 said out of scope, the flag kept it
+    # Set by the pipeline: step 3 said out of scope, but this check could not run.
+    kept_unchecked: bool = False
 
 
 # --- key terms ------------------------------------------------------------------------------

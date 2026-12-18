@@ -6,8 +6,8 @@
 | --- | --- | --- |
 | 1. Classification | Article text plus catalog-grounded IPTC topic/genre menus. Coarse then fine model calls. | Up to five validated tags, genre, scope and gist. Unavailable catalog or failed classification never decides the audit. |
 | 2. Similarity | Archive similarity candidates, fetched through the public-address guard. | Measured same-publisher republication ends as `MOVED` when at least 99% of the original is contained. Remaining steps are recorded as skipped. Measured partial copies and dated headline-and-word rewrite candidates are retained for the low-interest exit or web search. |
-| 3. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). One call at temperature 0 with token probabilities. | Three small questions: is a powerful domestic party at the centre, does the article expose it, is it mainly about a restricted subject. Code turns their token probabilities into P(out) and closes the article as low interest only when P(out) is at or above `RELEVANCE_CLOSE_CUTOFF` (default 90%). No probabilities or a failed model call keep the article in the audit (stage `INCONCLUSIVE`). A close waits for step 4 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`. See "Relevance confidence and cutoff". |
-| 4. Related removals | Archive removal window (±14 days), same-subject model matching. | At least three confirmed related items across at least two publishers, or a related item already marked censored by a human auditor, raise `RELATED_REMOVALS`, keeping an otherwise low-interest item in scope. Without a pattern, a measured same-publisher partial copy holding at least 50% of the original text gives `LIKELY_MOVED`; otherwise a qualifying same-publisher rewrite gives `LIKELY_MOVED`, then a below-floor partial copy adds a relocation note to `LIKELY_LOW_PUBLIC_INTEREST`. Missing archive evidence does not manufacture a pattern. Strong key terms are lone acronyms (not all-caps header runs or labels) and two-word names (not company or legal-form pairs such as "Anonim Şirketi"); a name matches only from a word start. |
+| 3. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). One call at temperature 0 with token probabilities. | Three small questions: is a powerful domestic party at the centre, does the article expose it, is it mainly about a restricted subject. Code turns their token probabilities into P(out) and closes the article as low interest only when P(out) is at or above `RELEVANCE_CLOSE_CUTOFF` (default 90%). No probabilities or a failed model call keep the article in the audit (stage `INCONCLUSIVE`). A close waits for step 4 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`; if step 4 could not run, the article stays in the audit. See "Relevance confidence and cutoff". |
+| 4. Related removals | Archive removal window (±14 days), same-subject model matching. | At least three confirmed related items across at least two publishers, or a related item already marked censored by a human auditor, raise `RELATED_REMOVALS`, keeping an otherwise low-interest item in scope. Without a pattern, a measured same-publisher partial copy holding at least 50% of the original text gives `LIKELY_MOVED`; otherwise a qualifying same-publisher rewrite gives `LIKELY_MOVED`, then a below-floor partial copy adds a relocation note to `LIKELY_LOW_PUBLIC_INTEREST`. Missing archive evidence does not manufacture a pattern, but it does not let a relevance close stand either: when the check could not run, the article continues to the full audit. Strong key terms are lone acronyms (not all-caps header runs or labels) and two-word names (not company or legal-form pairs such as "Anonim Şirketi"); a name matches only from a word start. |
 | 5. Source | Original URL, article citations, source search. | A live original with measured text overlap ends as `NOT_REMOVED`. A cited-source 404/410 may supply `SOURCE_DEAD`; access blocks and fetch refusals cannot. A live cited page counts as the same story, and becomes a web-search lead, only when it holds at least 20% of the archived text (the sibling line); below that it is reported as not shown to be the same story. |
 | 6. Web search | Search queries, archive/source leads, fetched page evidence and structured model outputs. | Prompts preserve the first budgeted live pages and append the best rewrite if absent. Models identify candidate matches; measured grounding first applies the existing relocation rule, promoting a demoted rewrite only if no other same-publisher match qualifies. The deterministic decision function selects the verdict. All failed model attempts mean `AUDIT_FAILED`. |
 
@@ -315,24 +315,53 @@ syntax, its value differs from the validated answer, a log probability is not fi
 zero, or the listed mass exceeds one by more than 1e-6 (rounding). Booleans must be real JSON
 booleans; a quoted "false" is a model error. The decision is code:
 
-    P(out) = (1 - P(party) x P(exposes)) x (1 - P(sensitive))
+    P(out) = (1 - route) x (1 - P(sensitive))
     P(in)  = 1 - P(out)
+
+`route` is an upper bound on "a powerful party is at the centre and the article exposes it".
+The model writes its answers in order, so each later answer is measured given what it already
+wrote: once it has written "no powerful party" or exposure "none", the prompt all but forces
+`exposes_powerful_party` to false, however unsure the earlier choice was. The bound therefore
+uses only what was measured:
+
+- party written `false`: `route = P(party)`. P(exposes) was only measured for the "no party"
+  branch, so the exposure answer is not allowed to lower the route.
+- party written `true` and exposure written "none": `route = P(party) x (q + (1 - q) x
+  P(exposes))`, where `q` is the measured probability that the exposure value was *not* "none".
+  `q` is read like a boolean: from the token where the exposure value starts, which must begin
+  with "none" and be listed among its own alternatives; alternatives that begin with "none" (any
+  case) count as "none", everything else counts as possibly an exposure. If `q` cannot be read,
+  the article stays in the audit (`kept_no_confidence`).
+- otherwise: `route = P(party) x P(exposes)`.
+
+Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)
+0.05. Multiplying the conditional values would give P(out) 0.949 and a close; the bound gives
+0.52 and keeps the article.
 
 The article closes as low interest only when P(out) >= `RELEVANCE_CLOSE_CUTOFF` (default
 0.90; valid range above 0.5 up to 1.0, other values stop startup; at 1.0 only an article with
-every in-scope probability exactly zero closes). At 0.90 a close needs the
-model to be at least 90% sure the article is neither an exposure of a powerful party nor a
-restricted subject. Raising the cutoff closes fewer articles and sends more to the later
+the route and P(sensitive) both exactly zero closes). At 0.90 a close needs the
+model to be at least 90% sure, across the whole chain of answers, that the article is neither
+an exposure of a powerful party nor a restricted subject. Raising the cutoff closes fewer articles and sends more to the later
 steps; lowering it closes more and risks closing censored ones. Anything not closed continues
 as in scope. Fail closed: when the provider returns no token probabilities, when any of the
 three is missing, or when the call fails, the article stays in the audit and the stage is
 `INCONCLUSIVE` with a plain explanation; the run continues. A provider without logprobs
-therefore never closes anything here.
+therefore never closes anything here. The step also checks the active prompt before each call:
+if it lacks the registry's required tokens (for example an older prompt still active after an
+upgrade), the model is not called and the article stays in the audit (`kept_prompt_invalid`,
+with only the safe `prompt_codes` stored).
+
+A close is also not final until the related-removals check (step 4) has run. When that check
+could not run (no archive client, the archive list could not be read, or its model call
+failed), the article stays in the audit and goes through the full audit instead of ending as
+low interest; the findings say so, and the related-removals step records `kept_unchecked`.
 
 Each run stores on the relevance step (`details`): the three answers with their P(true),
-`subject`, `exposure`, `model_is_relevant`, `p_out`, `cutoff`, `decision` (`closed`, `kept`,
-`kept_no_confidence`, `kept_model_failed`), `prompt_sha256` (matches the prompt version's
-SHA-256), `reference` and `method`. The cutoff is also part of the run's workflow snapshot.
+`subject`, `exposure`, `model_is_relevant`, `exposure_not_none` (`q`, or null when exposure
+was not "none"), `exposure_route`, `p_out`, `cutoff`, `decision` (`closed`, `kept`,
+`kept_no_confidence`, `kept_model_failed`, `kept_prompt_invalid`), `prompt_sha256` (matches the
+prompt version's SHA-256), `reference` and `method` (`d3-code-rule-v2`). The cutoff is also part of the run's workflow snapshot.
 
 The relevance call's system message starts with one line naming the article,
 `Reference: <first 16 hex characters of the URL's SHA-256>`, followed by a blank line and the

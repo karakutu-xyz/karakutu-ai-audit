@@ -1315,7 +1315,8 @@ class Store:
             return self._version(row, active.id if active else None)
 
     def activate_prompt(self, name: str, version: int | None, kind: str, author: str, note: str,
-                        build_snapshot: Callable[[dict[str, str]], dict]) -> tuple[dict, dict]:
+                        build_snapshot: Callable[[dict[str, str]], dict], *,
+                        validate: Callable[[str], list[str]] | None = None) -> tuple[dict, dict]:
         with Session(self.engine) as session, session.begin():
             begin_write(session.connection())
             active = self._active(session, name)
@@ -1330,6 +1331,8 @@ class Store:
                 row = session.scalar(select(PromptVersion).where(PromptVersion.name == name, PromptVersion.version == version))
                 if row is None:
                     raise PromptStoreError("not_found")
+            if validate is not None and validate(row.text):
+                raise PromptStoreError("prompt_fails_validation")
             names = session.scalars(select(PromptVersion.name).distinct()).all()
             texts = {}
             for prompt_name in names:

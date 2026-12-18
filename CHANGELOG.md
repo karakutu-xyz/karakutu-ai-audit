@@ -6,6 +6,12 @@
   with reasons, filters and counts. Mark results as experimental, show sync
   attention across pages, and report status timeouts and stale status reads.
 
+- Relevance closes an article only when the whole chain of answers is sure: an
+  unsure "no powerful party" or exposure "none" can no longer force the exposure
+  route to zero. A close also needs the related-removals check to have run; when
+  it could not, the article gets the full audit. Activating or rolling back to a
+  prompt version without the current required tokens is refused, and an old
+  relevance prompt still active after an upgrade keeps every article.
 - Preserve queued automatic audits across graceful restarts when their workflow
   is still current; withdraw stale work for fresh intake. Wait through model
   outages with bounded re-queues, and persistently pause auto-audit after three

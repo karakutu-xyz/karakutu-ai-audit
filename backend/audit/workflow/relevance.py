@@ -1,8 +1,8 @@
 """Stage 3 — measured d3 screening; uncertainty keeps the article in the audit.
 
 Step details record answers (each answer and normalized p_true), subject, exposure,
-model_is_relevant (reference only), p_out, cutoff, decision, prompt_sha256, reference
-and method.
+exposure_not_none, exposure_route, model_is_relevant (reference only), p_out, cutoff,
+decision, prompt_sha256, reference and method.
 Missing answers after model failure are null, never invented booleans. Token logprobs
 are used transiently; only the computed field probabilities belong in step details.
 """
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, StrictBool
 from audit.domain import Article
 from audit.model import Agent, Model
 from audit.search.fetch import prose_of
-from audit.workflow import prompts
+from audit.workflow import prompt_registry, prompts
 
 PLACEHOLDER_RELEVANCE_PROMPT = prompts.RELEVANCE_PROMPT
 # Bound the prose head, rather than raw HTML that can start with navigation or scripts.
@@ -28,7 +28,7 @@ ARTICLE_REFERENCE_LENGTH = 16
 PROBABILITY_FIELDS = (
     "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject",
 )
-METHOD = "d3-code-rule-v1"
+METHOD = "d3-code-rule-v2"
 
 
 class RelevanceAnswer(BaseModel):
@@ -120,14 +120,55 @@ def _value_probability(token) -> float | None:
     return min(1.0, max(1.0 - false_mass, other_mass / total))
 
 
+def _is_none_exposure(value) -> bool:
+    return isinstance(value, str) and value.strip().strip('"\'.').lower() == "none"
+
+
+def _exposure_not_none_probability(text: str, spans: list) -> float | None:
+    """Bound the unmeasured exposure branches from the emitted 'none' value token."""
+    matches = list(re.finditer(r'"exposure"\s*:\s*"', text))
+    if len(matches) != 1:
+        return None
+    content_start = matches[0].end()
+    span = next(((start, token) for start, end, token in spans
+                 if start <= content_start < end), None)
+    if span is None or re.fullmatch(r'\s*"?\s*', text[span[0]:content_start]) is None:
+        return None
+    start, token = span
+    chosen = _get(token, "token", "")
+    if not chosen[content_start - start:].lower().startswith("none"):
+        return None
+    own = _get(token, "logprob")
+    if not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0:
+        return None
+    none_mass = other_mass = total = 0.0
+    chosen_listed = False
+    for alternative in _get(token, "top_logprobs", []) or []:
+        lp = _get(alternative, "logprob")
+        if not isinstance(lp, (int, float)) or not math.isfinite(lp) or lp > 0:
+            return None
+        alternative_text = _get(alternative, "token", "")
+        raw = math.exp(lp)
+        mass = max(raw, _SMALLEST_MASS)
+        total += mass
+        chosen_listed = chosen_listed or (alternative_text == chosen and raw > 0)
+        if alternative_text.lstrip().removeprefix('"').lower().startswith("none"):
+            none_mass += mass
+        else:
+            other_mass += mass
+    if not chosen_listed or total > 1 + MASS_TOLERANCE:
+        return None
+    return min(1.0, max(0.0, 1.0 - none_mass, other_mass / total))
+
+
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:
-    """Map each boolean's value start to its token, then normalize true/false mass.
+    """Measure boolean probabilities and, for exposure 'none', its alternative branches.
 
     A field that appears more than once (for example inside an extra nested object), whose
     value starts inside a token that also holds JSON syntax, or whose emitted value differs
     from the validated answer gets no probability, so the article stays in the audit.
     """
-    probabilities = dict.fromkeys(PROBABILITY_FIELDS)
+    probabilities = dict.fromkeys((*PROBABILITY_FIELDS, "exposure_not_none"))
     tokens = _get(logprobs, "content") or []
     spans = []
     offset = 0
@@ -169,6 +210,8 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
         if span is None or text[span[0]:match.start(2)].strip():
             continue
         probabilities[field] = _value_probability(span[1])
+    if _is_none_exposure(decoded.get("exposure")):
+        probabilities["exposure_not_none"] = _exposure_not_none_probability(text, spans)
     return probabilities
 
 
@@ -176,24 +219,43 @@ def decide(
     answer: RelevanceAnswer | None, probabilities: dict, *, cutoff: float = 0.90,
     system_prompt: str = PLACEHOLDER_RELEVANCE_PROMPT,
     reference: str | None = None,
+    prompt_codes: list[str] | None = None,
 ) -> RelevanceResult:
     """Only a complete set of measured probabilities can close the article."""
     p_out = None
     confidence = None
-    if answer is None:
+    route = None
+    if prompt_codes:
+        decision = "kept_prompt_invalid"
+        explanation = ("The active relevance prompt does not define the current questions; "
+                       "the article stays in the audit.")
+    elif answer is None:
         decision = "kept_model_failed"
         explanation = "The relevance model failed; the article stays in the audit."
-    elif any(probabilities.get(field) is None for field in PROBABILITY_FIELDS):
+    elif any(probabilities.get(field) is None for field in PROBABILITY_FIELDS) or (
+        answer.domestic_powerful_party and _is_none_exposure(answer.exposure)
+        and probabilities.get("exposure_not_none") is None
+    ):
         decision = "kept_no_confidence"
         explanation = "Relevance confidence unavailable; the article stays in the audit."
     else:
         pp, ex, se = (probabilities[field] for field in PROBABILITY_FIELDS)
+        if not answer.domestic_powerful_party:
+            route = pp
+        else:
+            if _is_none_exposure(answer.exposure):
+                q = probabilities["exposure_not_none"]
+                ex = q + (1 - q) * ex
+            route = pp * ex
+            # A positive mathematical route must not become exactly zero through underflow.
+            if pp > 0 and ex > 0:
+                route = max(route, _SMALLEST_MASS)
         # The product form keeps P(out) == 1 only when every in-scope route is exactly zero.
-        p_out = (1 - pp * ex) * (1 - se)
+        p_out = (1 - route) * (1 - se)
         p_in = 1 - p_out
         # P(out) can round to 1.0 while an in-scope route is still above zero; a 1.0 cutoff
         # closes only when every route is exactly zero.
-        closed = p_out >= cutoff and (cutoff < 1.0 or ((pp == 0 or ex == 0) and se == 0))
+        closed = p_out >= cutoff and (cutoff < 1.0 or (route == 0 and se == 0))
         decision = "closed" if closed else "kept"
         confidence = p_out if closed else p_in
         subject = answer.subject.rstrip(". ")
@@ -218,9 +280,13 @@ def decide(
         "subject": answer.subject if answer else None,
         "exposure": answer.exposure if answer else None,
         "model_is_relevant": answer.is_relevant if answer else None,
+        "exposure_not_none": probabilities.get("exposure_not_none"),
+        "exposure_route": route,
         "p_out": p_out, "cutoff": cutoff, "decision": decision,
         "prompt_sha256": prompt_sha256(system_prompt), "reference": reference, "method": METHOD,
     }
+    if prompt_codes:
+        details["prompt_codes"] = prompt_codes
     return RelevanceResult(is_relevant=decision != "closed", confidence=confidence,
                            reasoning=explanation, details=details)
 
@@ -229,6 +295,10 @@ async def run(
     article: Article, agent: Agent[None, RelevanceAnswer], *, cutoff: float = 0.90,
 ) -> RelevanceResult:
     reference = article_reference(article.url or "")
+    prompt_codes = prompt_registry.validation_codes("relevance", agent.system_prompt)
+    if prompt_codes:
+        return decide(None, {}, cutoff=cutoff, system_prompt=agent.system_prompt,
+                      reference=reference, prompt_codes=prompt_codes)
     content = article.content or ""
     prose = prose_of(content) or content
     user_prompt = (

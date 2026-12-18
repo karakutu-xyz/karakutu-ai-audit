@@ -16,11 +16,17 @@ def answer(relevant=True):
     )
 
 
-def logprobs_for(data, probabilities=(0.99, 0.99, 0.01)):
+def logprobs_for(data, probabilities=(0.99, 0.99, 0.01), *, exposure_not_none=0.001):
     tokens = []
     field = 0
-    for part in re.split(r'(true|false)', data.model_dump_json()):
-        if part in {"true", "false"}:
+    for part in re.split(r'(true|false|(?<=")none(?="))', data.model_dump_json()):
+        if part == "none":
+            tokens.append({"token": part, "logprob": math.log(1 - exposure_not_none),
+                           "top_logprobs": [
+                               {"token": "none", "logprob": math.log(1 - exposure_not_none)},
+                               {"token": "some", "logprob": math.log(exposure_not_none)},
+                           ]})
+        elif part in {"true", "false"}:
             p = probabilities[field] if field < 3 else 0.5
             field += 1
             alternatives = [
