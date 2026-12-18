@@ -207,12 +207,43 @@ def _one_exposure(token_text, alternatives, prefix=' "'):
 
 
 def test_exposure_probability_counts_only_the_measured_path_and_complete_none_alternatives():
-    # "None" alone could still continue ("Nonetheless"); 'None"' and ' "NONE",' are complete.
+    # "None" alone could still continue ("Nonetheless"); 'None"' is complete. The quote is
+    # already emitted, so ' "NONE",' here would be malformed JSON, not "none".
     alternatives = [{"token": token, "logprob": math.log(mass)} for token, mass in (
         ('none', 0.4), ('None"', 0.2), (' "NONE",', 0.1), ('None', 0.1),
         ('some', 0.05), ('local', 0.05), ('', 0.02), ('Some', 0.02), ('no', 0.01))]
     stream = _one_exposure('none', alternatives)
-    assert relevance.field_probabilities(stream)["exposure_not_none"] == pytest.approx(0.3)
+    assert relevance.field_probabilities(stream)["exposure_not_none"] == pytest.approx(0.4)
+
+
+def test_a_quoted_complete_none_counts_only_when_the_emitted_token_carries_the_quote():
+    after_quote = [{"token": "none", "logprob": math.log(0.55)},
+                   {"token": '"none"', "logprob": math.log(0.45)}]
+    assert relevance.field_probabilities(_one_exposure(
+        "none", after_quote))["exposure_not_none"] == pytest.approx(0.45)
+    with_quote = [{"token": ' "none', "logprob": math.log(0.55)},
+                  {"token": ' "None",', "logprob": math.log(0.45)}]
+    assert relevance.field_probabilities(_one_exposure(
+        ' "none', with_quote, prefix=''))["exposure_not_none"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_an_own_probability_that_disagrees_with_its_listed_one_is_unavailable():
+    alternatives = [{"token": "none", "logprob": math.log(0.40)},
+                    {"token": 'None"', "logprob": math.log(0.45)}]
+    stream = _one_exposure("none", alternatives)
+    stream["content"][2]["logprob"] = math.log(0.95)
+    assert relevance.field_probabilities(stream)["exposure_not_none"] is None
+
+
+def test_a_tiny_continuation_doubt_never_rounds_to_a_certain_none():
+    stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
+    stream["content"][3]["logprob"] = -1e-20
+    q = relevance.field_probabilities(stream)["exposure_not_none"]
+    assert q > 0
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q}, cutoff=1.0)
+    assert result.details["decision"] == "kept"
 
 
 @pytest.mark.parametrize("word", ["nonetheless", "nonexistent", "None2", "none_of",

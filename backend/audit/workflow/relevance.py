@@ -124,9 +124,11 @@ def _is_none_exposure(value) -> bool:
     return isinstance(value, str) and value.strip().strip('"\'.').lower() == "none"
 
 
-# A first-token alternative that is the whole value "none" by itself: the word, an optional
-# period, the closing quote, then only JSON syntax. Its continuation needs no measuring.
-_COMPLETE_NONE = re.compile(r'none\.?"[\s,}]*')
+# A first-token alternative that is the whole value "none" by itself: the same opening syntax
+# as the emitted token, the word, an optional period, the closing quote, then only JSON syntax.
+# Its continuation needs no measuring.
+_COMPLETE_NONE_AFTER_QUOTE = re.compile(r'none\.?"[\s,}]*')
+_COMPLETE_NONE_WITH_QUOTE = re.compile(r'\s*"none\.?"[\s,}]*')
 
 
 def _valid_logprob(lp) -> bool:
@@ -148,8 +150,12 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     content_start, closing = matches[0].start(1), matches[0].end(1)
     path = [(start, token) for start, end, token in spans
             if end > content_start and start <= closing]
-    if not path or re.fullmatch(r'\s*"?\s*', text[path[0][0]:content_start]) is None:
+    lead = text[path[0][0]:content_start] if path else ""
+    if not path or re.fullmatch(r'\s*"?', lead) is None:
         return None
+    # An alternative is a complete "none" only with the opening syntax the emitted token has:
+    # after an already emitted quote, '"none"' would be malformed, not "none".
+    complete = _COMPLETE_NONE_WITH_QUOTE if '"' in lead else _COMPLETE_NONE_AFTER_QUOTE
     path_logprob = 0.0
     for _, token in path:
         own = _get(token, "logprob")
@@ -157,6 +163,7 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
             return None
         path_logprob += own
     first = path[0][1]
+    first_own = _get(first, "logprob")
     chosen = _get(first, "token", "")
     complete_mass = other_mass = total = 0.0
     chosen_listed = False
@@ -169,16 +176,22 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
         mass = max(raw, _SMALLEST_MASS)
         total += mass
         if alternative_text == chosen:
-            chosen_listed = chosen_listed or raw > 0
-        elif _COMPLETE_NONE.fullmatch(alternative_text.lstrip().removeprefix('"').lower()):
+            # The emitted token's own probability must agree with its listed one, or the
+            # path and the alternatives describe different distributions.
+            if raw <= 0 or abs(raw - math.exp(first_own)) > MASS_TOLERANCE:
+                return None
+            chosen_listed = True
+        elif complete.fullmatch(alternative_text.lower()):
             complete_mass += raw
         else:
             other_mass += mass
     if not chosen_listed or total > 1 + MASS_TOLERANCE:
         return None
-    # Rounding can make the measured "none" mass reach one; the listed share of the other
-    # first-token alternatives stays a floor.
-    return min(1.0, max(1.0 - math.exp(path_logprob) - complete_mass, other_mass / total))
+    # expm1 keeps a tiny path doubt from rounding to an exactly certain "none"; any doubt in
+    # the continuation, and the listed share of the other first-token alternatives, are floors.
+    continuation_doubt = _SMALLEST_MASS if path_logprob < first_own else 0.0
+    return min(1.0, max(-math.expm1(path_logprob) - complete_mass, other_mass / total,
+                        continuation_doubt))
 
 
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:

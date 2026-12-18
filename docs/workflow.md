@@ -330,11 +330,14 @@ uses only what was measured:
   P(exposes))`, where `q` is the measured probability that the exposure value was *not* "none".
   Only measured mass counts as "none": the emitted tokens from the value start through its
   closing quote (the product of their probabilities), plus alternatives of the first value token
-  that are themselves the complete value (`None"`, `"none",`). Every other alternative, and any
+  that are themselves the complete value with the same opening syntax as the emitted token
+  (`None"` after an emitted quote, ` "none",` when the token carries the quote). Every other
+  alternative, and any
   unmeasured continuation of one ("none_of", "None" then "theless"), counts as possibly an
-  exposure. The first value token must be listed among its own alternatives, and every token on
-  the path needs a valid log probability; otherwise `q` cannot be read and the article stays in
-  the audit (`kept_no_confidence`).
+  exposure, and any doubt left in the continuation keeps `q` above zero. The first value token
+  must be listed among its own alternatives with the same probability as its own, and every token
+  on the path needs a valid log probability; otherwise `q` cannot be read and the article stays
+  in the audit (`kept_no_confidence`).
 - otherwise: `route = P(party) x P(exposes)`.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)
