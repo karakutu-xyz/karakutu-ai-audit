@@ -145,8 +145,8 @@ position. Failed reads report a fixed client state (such as `unreachable`,
 client state is `ok` or `unchecked`. `archive_page_malformed` means a malformed
 body or item. On the current contract, `archive_tabs_changed` means `counts` is
 missing, is not an object, or has keys different from the five supported tabs.
-`archive_total_mismatch` means a naturally completed first chunk received fewer
-item objects than page 1's integer `total`. These checks fail polling; Import
+`archive_total_mismatch` means a chunk that ended naturally received fewer
+distinct audits than its page 1's integer `total`. These checks fail polling; Import
 keeps readable rows but does not fill gaps. A chunk that cannot move its upper
 bound (no usable creation times, or a full chunk within one second) keeps the coverage earlier chunks
 proved; when the first chunk cannot move, there is no usable coverage. A cap with
@@ -742,10 +742,11 @@ is undocumented, so the client de-duplicates audit IDs across tabs, keeping
 the first observation. Each accepted current page must have a `counts` object
 with exactly those five tab keys, or the listing reports `archive_tabs_changed`.
 Counts values are not compared with rows because their date-filter behavior is
-unknown. For a tab that finishes naturally in its first chunk, an integer `total`
-on page 1 must not exceed the number of item objects received across its pages,
-before cross-tab de-duplication, or the reason is `archive_total_mismatch`.
-Absent totals and walks that restart a continuation chunk skip that check.
+unknown. Each chunk of a tab is its own window: when it ends naturally (a page
+with fewer than 100 items), the integer `total` on its page 1 must not exceed the
+distinct audits received across its pages (repeated pages count once; cross-tab
+de-duplication is separate), or the reason is `archive_total_mismatch`. Chunks
+that end at a page cap and pages without an integer `total` skip that check.
 Legacy listings continue to iterate the requested
 integer statuses. Page caps, continuation chunks and coverage diagnostics
 apply independently to each tab or legacy status. Current status strings map

@@ -117,7 +117,10 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    `ARCHIVE_BASE_URL=https://archive.example/api PROJECT=archive-dev make live`.
    Use a separate project so it has its own data volume; each database binds to
    the first archive address it syncs. The calling shell's value wins over `.env`.
-   To go back, run `make live` with the original project (the default if omitted).
+   Both projects publish the same ports, so stop the running one first with
+   `make down` (add its `PROJECT=` when it is not the default). To go back, run
+   `PROJECT=archive-dev make down`, then `make live` with the original project
+   (the default if omitted).
    `make backup` and `make restore` restart the API, so keep the same
    `ARCHIVE_BASE_URL` and `PROJECT` settings in their calling shell too.
    The client

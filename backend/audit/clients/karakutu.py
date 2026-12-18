@@ -299,7 +299,8 @@ class KarakutuClient:
         while (partition := next(partitions, None)) is not None:
             status = partition if contract == 'legacy' else None
             upper, page, chunk_times, seen = date_to, 1, [], set()
-            first_total, received, chunked = None, 0, False
+            # Each chunk is its own window: its page-1 total counts distinct audits.
+            first_total, chunk_ids, chunk_anonymous = None, set(), 0
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = audit_listing_params(contract, partition, date_from, upper, page)
                 outcome, retried = {}, False
@@ -364,11 +365,17 @@ class KarakutuClient:
                     if not isinstance(counts, dict) or set(counts) != set(AUDIT_TABS):
                         reason = reason or 'archive_tabs_changed'
                         break
-                    if page == 1 and not chunked:
+                    if page == 1:
                         value = body.get('total')
                         first_total = value if type(value) is int else None
                 items = body['items']
-                received += sum(isinstance(item, dict) for item in items)
+                for item in items:
+                    if isinstance(item, dict):
+                        audit_id = item.get('id')
+                        if isinstance(audit_id, (str, int, float)):
+                            chunk_ids.add(audit_id)
+                        else:
+                            chunk_anonymous += 1
                 for item in items:
                     if not isinstance(item, dict):
                         reason = reason or 'archive_page_malformed'
@@ -403,8 +410,8 @@ class KarakutuClient:
                         'publish_date': art.get('publish_date'),
                     })
                 if len(items) < 100:
-                    if (contract == 'current' and not chunked and first_total is not None
-                            and received < first_total):
+                    if (contract == 'current' and first_total is not None
+                            and len(chunk_ids) + chunk_anonymous < first_total):
                         reason = reason or 'archive_total_mismatch'
                     break
                 if not continue_past_cap:
@@ -423,7 +430,7 @@ class KarakutuClient:
                         capped.append(boundary)
                         break
                     upper, page, chunk_times = boundary, 1, []
-                    chunked = True
+                    first_total, chunk_ids, chunk_anonymous = None, set(), 0
                     continue
                 page += 1
         coverage = None

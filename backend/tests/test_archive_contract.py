@@ -827,7 +827,7 @@ async def test_current_counts_require_exact_tab_keys(archive_client, counts, com
     (2, 'archive_total_mismatch'), (1, None), (None, None), ('2', None), (True, None),
 ])
 @pytest.mark.parametrize('complete', [False, True])
-async def test_current_total_checks_received_objects_before_tab_dedup(
+async def test_current_total_counts_each_tab_before_cross_tab_dedup(
         archive_client, total, reason, complete):
     def handle(request):
         body = listing_page(request, [current_audit()], workflow=CURRENT_TABS).json()
@@ -859,19 +859,40 @@ async def test_current_total_counts_all_pages(archive_client):
     assert len(rows) == 101 and client.listing_reason is None
 
 
-async def test_current_total_skipped_after_continuation_chunk(archive_client):
+@pytest.mark.parametrize('last_total,reason', [
+    (1, None), (2, 'archive_total_mismatch'),
+])
+async def test_current_total_checked_per_continuation_chunk(
+        archive_client, last_total, reason):
     def handle(request):
         upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        first_chunk = upper == 10001
         items = ([current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
-                  for i in range(100)] if upper == 10001 else [current_audit(9999)])
+                  for i in range(100)] if first_chunk else [current_audit(9999)])
         body = listing_page(request, items, workflow=CURRENT_TABS).json()
-        body['total'] = 99999
+        # A chunk that never ends naturally is not checked; the last one is.
+        body['total'] = 99999 if first_chunk else last_total
         return httpx.Response(200, json=body)
 
     client = await archive_client(current_server(handle), contract='current')
     rows = await client.audits_created_between(0, 10001, require_complete=True,
                                                continue_past_cap=True)
-    assert len(rows) == 3001 and client.listing_reason is None
+    assert client.listing_reason == reason
+    assert rows is None if reason else len(rows) == 3001
+
+
+async def test_current_total_counts_distinct_audits_within_a_tab(archive_client):
+    def handle(request):
+        page = int(request.url.params['page'])
+        # Pages one and two repeat the same audits; the archive claims 200.
+        items = [current_audit(i) for i in range(100)] if page <= 2 else []
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = 200
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert rows is None and client.listing_reason == 'archive_total_mismatch'
 
 
 @pytest.mark.parametrize('retry', [False, True])
