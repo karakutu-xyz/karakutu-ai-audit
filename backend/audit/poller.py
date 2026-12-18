@@ -362,6 +362,9 @@ class ArchivePoller:
                 listing_reason = getattr(self.client, "listing_reason", None)
                 covered_from = getattr(self.client, "listing_covered_from", None)
             except Exception:
+                if getattr(self.client, "reports_read_state", False):
+                    # No outcome of its own: never report another caller's last read.
+                    return "archive_error"
                 return self.archive_failure()
             if items is None:
                 if getattr(self.client, "reports_read_state", False):

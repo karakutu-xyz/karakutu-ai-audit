@@ -1304,6 +1304,22 @@ async def test_listing_failure_uses_own_page_outcome(
         await archive.close()
 
 
+async def test_listing_exception_ignores_another_callers_state(tmp_path, monkeypatch):
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+
+    async def broken_listing(*args, **kwargs):
+        # Another caller's read failed meanwhile; this listing has no outcome.
+        archive.state = "rejected"
+        raise ValueError("PRIVATE invented decoding detail")
+
+    monkeypatch.setattr(archive, "audits_created_between", broken_listing)
+    async with service(tmp_path, archive=archive) as (app, _, _):
+        cycle = await app.state.poller.run_cycle()
+        assert cycle["outcome"] == "skipped" and cycle["reason"] == "archive_error"
+        assert "PRIVATE" not in str(app.state.poller.status())
+
+
 @pytest.mark.parametrize("complete", [False, True])
 async def test_listing_fallback_failure_uses_final_attempt_state(complete):
     def handle(request):
