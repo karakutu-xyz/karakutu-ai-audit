@@ -432,6 +432,7 @@ async def test_incomplete_listing_retries_full_window(tmp_path, failed_page):
             for i in ids]})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -636,6 +637,7 @@ async def test_cancelled_import_holds_lock_until_worker_finishes(tmp_path, monke
 
 async def test_listing_page_cap_is_incomplete():
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request:
         httpx.Response(200, json={"items": [{"article": {"id": i,
@@ -967,6 +969,7 @@ async def test_text_outage_stops_sweep_preserving_metadata(tmp_path, failure):
 
     reads = []
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -1002,6 +1005,7 @@ async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_pa
                                          "news_text": "Invented readable prose."})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -1048,6 +1052,7 @@ async def test_malformed_listing_page_is_incomplete_but_import_keeps_readable_ro
             "id": 1, "link": "https://paper.example/fiction-1"}}]})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -1125,6 +1130,7 @@ async def test_single_page_failure_retried_once_then_success(tmp_path):
         return httpx.Response(200, json={"items": []})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     async with service(tmp_path, archive=archive) as (app, _, _):
@@ -1151,6 +1157,7 @@ async def test_incomplete_reason_reaches_poller(tmp_path, reason):
         return httpx.Response(200, json=body)
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     async with service(tmp_path, archive=archive) as (app, _, _):
@@ -1216,6 +1223,7 @@ async def test_poll_persistence_failures_are_safe(tmp_path, monkeypatch, caplog,
 
 async def test_concurrent_partial_read_cannot_clear_poll_incomplete_reason(monkeypatch):
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     waiting, release = asyncio.Event(), asyncio.Event()
 
     async def get(_path, params):
@@ -1242,6 +1250,7 @@ async def test_concurrent_partial_read_cannot_clear_poll_incomplete_reason(monke
 
 async def test_partial_read_does_not_retry_failed_page(monkeypatch):
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     calls = []
 
     async def get(_path, params):
@@ -1738,6 +1747,7 @@ async def test_listing_continues_chunks_with_overlap_and_audit_dedup(date_kind):
         return httpx.Response(200, json={"items": items})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -1765,6 +1775,7 @@ async def test_listing_continuation_budget_per_status_and_coverage():
              "article": {"id": i}} for i in range(100)]})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -1782,6 +1793,7 @@ async def test_listing_continuation_budget_per_status_and_coverage():
 @pytest.mark.parametrize("created_at", [None, "unusable", "2026-11-20"])
 async def test_listing_continuation_without_usable_progress_fails_closed(created_at):
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request:
         httpx.Response(200, json={"items": [
@@ -1811,6 +1823,7 @@ async def test_listing_stall_after_progress_keeps_earlier_coverage():
              "article": {}} for i in range(100)]})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:
@@ -1838,6 +1851,7 @@ async def test_listing_failure_overrides_cap_coverage(failure):
              "article": {}} for i in range(100)]})
 
     archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     await archive.http.aclose()
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     try:

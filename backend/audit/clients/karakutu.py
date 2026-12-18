@@ -5,7 +5,7 @@ import re
 from typing import Literal
 
 import httpx
-from audit.clients.models import ArticleRecord, SimilarArticlesResult
+from audit.clients.models import ArticleRecord, SimilarArticle
 from audit.clients.concepts import Concept
 from audit.model import trace
 from audit.evidence import archive_output, bounded, record_full_evidence
@@ -21,6 +21,61 @@ ArchiveState = Literal[
 # /articles/{id}/similar are endpoints whose absence is a failure.
 ARTICLE_PATH = re.compile(r'/articles/[^/]+')
 
+AUDIT_STATUSES = (
+    'pending', 'skipped', 'in_review', 'investigated', 'published',
+)
+AUDIT_TABS = (
+    'to_review', 'in_progress', 'ready_to_publish', 'republished', 'closed',
+)
+
+
+def audit_status_code(value) -> int | None:
+    """Keep the stored legacy codes stable across both archive contracts."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value if 0 <= value < len(AUDIT_STATUSES) else None
+    if isinstance(value, str) and value in AUDIT_STATUSES:
+        return AUDIT_STATUSES.index(value)
+    return None
+
+
+def newspaper_name(value) -> str:
+    if isinstance(value, dict):
+        value = value.get('display_name') or value.get('slug') or ''
+    return value if isinstance(value, str) else ''
+
+
+def normalize_article(body) -> dict | None:
+    """Project nested current reads onto the fields used by legacy consumers."""
+    if not isinstance(body, dict):
+        return None
+    if not isinstance(body.get('article'), dict):
+        return body
+    article = body['article']
+    latest = body.get('latest_version')
+    latest = latest if isinstance(latest, dict) else {}
+    versions = []
+    for version in body.get('versions') or []:
+        if not isinstance(version, dict):
+            continue
+        versions.append({
+            **version,
+            'details_id': version.get('details_id', version.get('id')),
+            **{key: version.get(key) or '' for key in
+               ('title', 'description', 'news_text')},
+        })
+    return {
+        **{key: article.get(key) for key in (
+            'id', 'status', 'publish_date', 'language_code', 'newspaper',
+        )},
+        'url': article.get('link'),
+        'title': article.get('title') or latest.get('title') or '',
+        'description': article.get('description') or latest.get('description') or '',
+        'news_text': latest.get('news_text') or '',
+        'authors': article.get('authors') or [],
+        'versions': versions,
+        'checks': body['checks'] if isinstance(body.get('checks'), dict) else {},
+    }
+
 
 class KarakutuClient:
     def __init__(self, base_url="", wallet_path="", wallet_json=""):
@@ -31,6 +86,8 @@ class KarakutuClient:
 
         self.listing_reason = None
         self.listing_covered_from = None
+        self.audit_contract: Literal['current', 'legacy'] | None = None
+        self.last_status: int | None = None
         self.state: ArchiveState = (
             (self.auth.wallet_state if self.auth else None) or "unchecked"
         ) if self.enabled else "disabled"
@@ -59,6 +116,7 @@ class KarakutuClient:
         await self.http.aclose()
 
     async def _get(self, path, params=None):
+        self.last_status = None
         if not self.enabled:
             return None
         # A recorded copy only: the request itself always sends the real parameters.
@@ -78,6 +136,7 @@ class KarakutuClient:
             headers = {'Authorization': f'Bearer {token}'} if token else {}
             result = await self.http.get(self.base_url + path, params=params, headers=headers)
             event['status'] = result.status_code
+            self.last_status = result.status_code
             if result.status_code in (401, 403) and self.auth:
                 token = await self.auth.get_token(force=True, rejected_token=token)
                 if not token:
@@ -88,6 +147,7 @@ class KarakutuClient:
                     return None
                 result = await self.http.get(self.base_url + path, params=params, headers={'Authorization': f'Bearer {token}'})
                 event['retry_status'] = result.status_code
+                self.last_status = result.status_code
             result.raise_for_status()
             body = result.json()
             try:
@@ -109,7 +169,7 @@ class KarakutuClient:
     async def get_article_by_url(self, url):
         body = await self._get('/articles', {'url': url})
         try:
-            return ArticleRecord.model_validate(body)
+            return ArticleRecord.model_validate(normalize_article(body))
         except Exception:
             return None
 
@@ -118,10 +178,28 @@ class KarakutuClient:
         if not article:
             return []
         body = await self._get(f'/articles/{article.id}/similar', {'limit': limit, 'date_range_days': 30})
-        try:
-            return SimilarArticlesResult.model_validate(body).articles
-        except Exception:
+        if not isinstance(body, dict):
             return []
+        current = 'items' in body
+        items = body.get('items' if current else 'articles')
+        if not isinstance(items, list):
+            return []
+        articles = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if current:
+                if not isinstance(item.get('article'), dict):
+                    continue
+                item = {**item['article'], **{
+                    key: value for key, value in item.items() if key != 'article'
+                }}
+                item['newspaper'] = newspaper_name(item.get('newspaper'))
+            try:
+                articles.append(SimilarArticle.model_validate(item))
+            except ValueError:
+                continue
+        return articles
 
     async def list_concepts(self, scheme, locale='en-GB'):
         body = await self._get('/concepts', {'scheme': scheme, 'locale': locale}) or {}
@@ -137,7 +215,7 @@ class KarakutuClient:
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
         try:
-            return ArticleRecord.model_validate(body)
+            return ArticleRecord.model_validate(normalize_article(body))
         except Exception:
             return None
 
@@ -152,7 +230,7 @@ class KarakutuClient:
         body = await self._get(f'/audits/by-article/{requested}')
         if isinstance(body, dict) and isinstance(body.get('article'), dict):
             if str(body['article'].get('id')) == str(requested):
-                return body
+                return {**body, 'status': audit_status_code(body.get('status'))}
         return None
 
     async def audits_created_between(self, date_from, date_to, statuses=(0, 1, 2, 3, 4),
@@ -161,18 +239,40 @@ class KarakutuClient:
         rows, any_ok = [], False
         reason = None
         capped = []
-        for status in statuses:
+        statuses = tuple(statuses)
+        partitions = iter(statuses if self.audit_contract == 'legacy' else AUDIT_TABS)
+        seen_audits = set()
+        while (partition := next(partitions, None)) is not None:
+            status = partition if self.audit_contract == 'legacy' else None
             upper, page, chunk_times, seen = date_to, 1, [], set()
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = {
-                    'view': 'public', 'status': status, 'date_from': date_from,
+                    'date_from': date_from,
                     'date_to': upper, 'page': page, 'page_size': 100,
                     'sort_by': 'created_at', 'sort_order': 'desc',
                 }
+                contract = self.audit_contract or 'current'
+                if contract == 'legacy':
+                    params.update(view='public', status=status)
+                else:
+                    params['tab'] = partition
                 body = await self._get('/audits', params)
+                if (self.audit_contract is None and self.last_status == 422
+                        and statuses):
+                    # Probe the same page once with the first selected legacy status.
+                    # A failed probe never changes the contract for future reads.
+                    contract = 'legacy'
+                    params.pop('tab')
+                    params.update(view='public', status=statuses[0])
+                    body = await self._get('/audits', params)
                 if body is None and require_complete:
                     # Polling retries once; partial reads retain their existing behavior.
                     body = await self._get('/audits', params)
+                if self.audit_contract is None and self.last_status == 200:
+                    self.audit_contract = contract
+                    if contract == 'legacy':
+                        status = statuses[0]
+                        partitions = iter(statuses[1:])
                 if body is None:
                     # Keep this page's failure even if a later status succeeds.
                     reason = reason or (self.state if self.state not in ('ok', 'unchecked')
@@ -191,20 +291,26 @@ class KarakutuClient:
                     if not isinstance(art, dict):
                         reason = reason or 'archive_page_malformed'
                         continue
+                    audit_id = item.get('id')
                     if continue_past_cap:
                         stamp = listing_timestamp(item.get('created_at'))
                         if stamp is not None:
                             chunk_times.append(stamp)
-                        audit_id = item.get('id')
                         if isinstance(audit_id, (str, int, float)):
                             if audit_id in seen:
                                 continue
                             seen.add(audit_id)
+                    if self.audit_contract == 'current' and isinstance(
+                            audit_id, (str, int, float)):
+                        if audit_id in seen_audits:
+                            continue
+                        seen_audits.add(audit_id)
+                    item_status = audit_status_code(item.get('status'))
                     rows.append({
                         'audit_id': item.get('id'), 'article_id': art.get('id'),
                         'url': art.get('link') or '', 'title': art.get('title') or '',
-                        'newspaper': art.get('newspaper') or '',
-                        'status': item.get('status', status),
+                        'newspaper': newspaper_name(art.get('newspaper')),
+                        'status': item_status if item_status is not None else status,
                         'decision': item.get('decision'),
                         'created_at': item.get('created_at'),
                         'updated_at': item.get('updated_at'),
