@@ -2,9 +2,11 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+import hashlib
 import math
 import re
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from audit.clients.models import ArticleRecord, SimilarArticle
@@ -42,6 +44,22 @@ AUDIT_STATUSES = (
 AUDIT_TABS = (
     'to_review', 'in_progress', 'ready_to_publish', 'republished', 'closed',
 )
+
+
+def archive_address_key(base_url: str) -> str:
+    """Fingerprint a configured address without retaining the address itself."""
+    parts = urlsplit(base_url.strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    if port is not None and (scheme, port) not in {("http", 80), ("https", 443)}:
+        host += f":{port}"
+    if "@" in parts.netloc:
+        host = parts.netloc.rsplit("@", 1)[0] + "@" + host
+    address = urlunsplit((scheme, host, parts.path.rstrip("/"), parts.query, parts.fragment))
+    return "sha256:" + hashlib.sha256(address.encode("utf-8")).hexdigest()
 
 
 def audit_status_code(value) -> int | None:
@@ -281,6 +299,7 @@ class KarakutuClient:
         while (partition := next(partitions, None)) is not None:
             status = partition if contract == 'legacy' else None
             upper, page, chunk_times, seen = date_to, 1, [], set()
+            first_total, received, chunked = None, 0, False
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = audit_listing_params(contract, partition, date_from, upper, page)
                 outcome, retried = {}, False
@@ -301,11 +320,15 @@ class KarakutuClient:
                             other, other_partitions[0], date_from, upper, page)
                         other_outcome = {}
                         other_body = await self._get('/audits', other_params, other_outcome)
+                        if other == 'current' and is_legacy_workflow(other_body):
+                            other_body = None
                         if other_body is None and require_complete:
                             # Retry the fallback page, not the rejected primary contract.
                             other_outcome, retried = {}, True
                             other_body = await self._get(
                                 '/audits', other_params, other_outcome)
+                        if other == 'current' and is_legacy_workflow(other_body):
+                            other_body = None
                         if other_outcome.get('status') == 200 and other_body is not None:
                             # Only page 1 of a partition reaches here: restart the
                             # partitions under the accepted contract.
@@ -336,7 +359,16 @@ class KarakutuClient:
                 if not isinstance(body, dict) or not isinstance(body.get('items'), list):
                     reason = reason or 'archive_page_malformed'
                     break
+                if contract == 'current':
+                    counts = body.get('counts')
+                    if not isinstance(counts, dict) or set(counts) != set(AUDIT_TABS):
+                        reason = reason or 'archive_tabs_changed'
+                        break
+                    if page == 1 and not chunked:
+                        value = body.get('total')
+                        first_total = value if type(value) is int else None
                 items = body['items']
+                received += sum(isinstance(item, dict) for item in items)
                 for item in items:
                     if not isinstance(item, dict):
                         reason = reason or 'archive_page_malformed'
@@ -371,6 +403,9 @@ class KarakutuClient:
                         'publish_date': art.get('publish_date'),
                     })
                 if len(items) < 100:
+                    if (contract == 'current' and not chunked and first_total is not None
+                            and received < first_total):
+                        reason = reason or 'archive_total_mismatch'
                     break
                 if not continue_past_cap:
                     if page == 30:
@@ -388,6 +423,7 @@ class KarakutuClient:
                         capped.append(boundary)
                         break
                     upper, page, chunk_times = boundary, 1, []
+                    chunked = True
                     continue
                 page += 1
         coverage = None

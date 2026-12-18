@@ -493,7 +493,7 @@ def test_persistent_store_upgrade_and_counts_survive_restart(database_url):
     store.close()
     upgraded = Store(database_url)
     assert upgraded.workflow(saved['id']) == saved
-    assert SCHEMA_VERSION == 10 and MIGRATIONS[7][0] == 8
+    assert SCHEMA_VERSION == 11 and MIGRATIONS[7][0] == 8
     assert upgraded.reserve_search('brave', '2026-06', 1)
     upgraded.close()
     reopened = Store(database_url)

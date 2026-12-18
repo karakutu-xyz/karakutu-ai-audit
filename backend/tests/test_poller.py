@@ -2587,3 +2587,129 @@ async def test_sweep_keeps_position_on_exception(
             assert cycle["reason"] == "poll_error"
         assert poller.sweep_after == ("ka-4" if after_read else "ka-3")
         assert archive.reads == (["4"] if after_read else [])
+
+
+async def test_changed_archive_stops_poll_and_import_before_reads(tmp_path, monkeypatch):
+    from audit.clients.karakutu import archive_address_key
+    from audit.db import ArchiveDecisionChange
+    async with service(tmp_path, archive_base_url='https://archive.example/api',
+                       auto_audit_enabled=True) as (app, archive, _):
+        store, poller = app.state.store, app.state.poller
+        await decision_candidates(app, archive, count=1)
+        store.record_decision('ka-1', {'id': 11, 'decision': 'not_preserved',
+                                     'updated_at': '2026-11-01T00:00:00Z'})
+        stamp = '2026-11-20T00:00:00+00:00'
+        store.save_poll_position(stamp)
+        await poller.load_state()
+        assert store.claim_archive_address(archive_address_key('https://other.example/api'))
+        before = store.article('ka-1')
+        with Session(store.engine) as session:
+            decisions = list(session.scalars(select(ArchiveDecisionChange.id)))
+
+        def unexpected(*args, **kwargs):
+            raise AssertionError('Changed archive must not reach refresh or sweep')
+
+        monkeypatch.setattr(poller, '_refresh_decisions', unexpected)
+        monkeypatch.setattr(store, 'unaudited_archive_refs', unexpected)
+        poller.sweep_after = 'ka-1'
+        cycle = await poller.run_cycle()
+        assert cycle['reason'] == 'archive_changed'
+        assert cycle['found'] == cycle['new'] == cycle['queued'] == 0
+        assert store.poll_status()['last_success_at'] == stamp
+        assert poller.sweep_after == 'ka-1'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url='http://testserver') as client:
+            response = await client.post('/api/articles/import')
+            assert response.status_code == 409
+            assert response.json() == {'error': {'code': 'archive_changed'}}
+            status = (await client.get('/api/status')).json()
+            assert status['polling']['last']['reason'] == 'archive_changed'
+        assert archive.windows == archive.reads == []
+        assert store.article('ka-1') == before
+        with Session(store.engine) as session:
+            assert list(session.scalars(select(ArchiveDecisionChange.id))) == decisions
+        assert len(runs(app)) == 1
+
+
+async def test_existing_database_migrates_and_first_poll_adopts_archive(tmp_path):
+    from audit.clients.karakutu import archive_address_key
+    from audit.db import ArchiveIdentity
+    url = f'sqlite:///{tmp_path / "audit.sqlite3"}'
+    store = Store(url)
+    store.import_articles([{'article_id': 99, 'url': 'https://news.example/retained',
+                            'decision': 'not_preserved'}])
+    stamp = datetime.now(timezone.utc) - timedelta(days=1)
+    store.save_poll_position(stamp.isoformat())
+    with store.engine.begin() as connection:
+        db.begin_write(connection)
+        ArchiveIdentity.__table__.drop(connection)
+        db.set_version(connection, 10)
+    store.close()
+    async with service(tmp_path, archive_base_url='https://archive.example/api') as (app, _, _):
+        store, poller = app.state.store, app.state.poller
+        assert store.poll_status()['last_success_at'] == stamp.isoformat()
+        with Session(store.engine) as session:
+            assert session.get(ArchiveIdentity, 1) is None
+        assert (await poller.run_cycle())['outcome'] == 'ok'
+        assert store.article('ka-99') is not None
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, 'ka-99').archive_decision == 'not_preserved'
+            identity = session.get(ArchiveIdentity, 1)
+            assert identity.address_key == archive_address_key('https://archive.example/api')
+            assert identity.adopted_at
+        with store.engine.connect() as connection:
+            assert db.get_version(connection) == 11
+
+
+async def test_archive_claim_exception_uses_poll_error(tmp_path, monkeypatch, caplog):
+    async with service(tmp_path) as (app, archive, _):
+        def fail(_key):
+            raise RuntimeError('PRIVATE invented claim failure')
+        monkeypatch.setattr(app.state.store, 'claim_archive_address', fail)
+        assert (await app.state.poller.run_cycle())['reason'] == 'poll_error'
+        assert archive.windows == []
+        assert app.state.store.poll_status()['last_success_at'] is None
+        assert 'PRIVATE' not in caplog.text
+
+
+async def test_weekly_decision_refresh_records_later_censorship(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, archive, _):
+        await decision_candidates(app, archive, count=1)
+        stamp = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        app.state.poller.clock = lambda: stamp
+        monkeypatch.setattr(db, 'now', lambda: (stamp - timedelta(days=8)).isoformat())
+        app.state.store.record_decision('ka-1', {
+            'id': 11, 'decision': 'not_preserved',
+            'updated_at': (stamp - timedelta(days=8)).isoformat()})
+        archive.items = []
+        reads = []
+
+        async def read(article_id):
+            reads.append(article_id)
+            return {'id': 11, 'decision': 'censored', 'updated_at': stamp.isoformat()}
+
+        archive.audit_for_article = read
+        monkeypatch.setattr(db, 'now', lambda: stamp.isoformat())
+        assert (await app.state.poller.run_cycle())['outcome'] == 'ok'
+        assert reads == ['1']
+        with Session(app.state.store.engine) as session:
+            assert session.get(ArticleRow, 'ka-1').archive_decision == 'censored'
+            change = session.scalar(select(db.ArchiveDecisionChange).where(
+                db.ArchiveDecisionChange.previous == 'not_preserved'))
+            assert change.decision == 'censored' and change.source == 'refresh'
+        await app.state.poller.run_cycle()
+        assert reads == ['1']
+
+
+async def test_first_import_adopts_archive_with_polling_paused(tmp_path):
+    from audit.clients.karakutu import archive_address_key
+    from audit.db import ArchiveIdentity
+    async with service(tmp_path, archive_base_url='https://archive.example/api',
+                       poll_interval_minutes=0) as (app, archive, _):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url='http://testserver') as client:
+            assert (await client.post('/api/articles/import')).status_code == 200
+        assert len(archive.windows) == 1
+        with Session(app.state.store.engine) as session:
+            assert session.get(ArchiveIdentity, 1).address_key == archive_address_key(
+                'https://archive.example/api')

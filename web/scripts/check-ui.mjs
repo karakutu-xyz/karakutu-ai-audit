@@ -1636,6 +1636,7 @@ test("Settings waits for service and workflow content, or ends on either error",
     ...["import_in_progress", "queue_paused", "archive_error",
       "model_disabled", "model_unavailable",
       "archive_page_failed", "archive_page_malformed", "archive_page_cap",
+      "archive_changed", "archive_tabs_changed", "archive_total_mismatch",
       "poll_error"].map(
       (reason) => [{ ...pollingFixture, last: {
         started_at: "2026-11-01T00:00:00Z",
@@ -1647,6 +1648,9 @@ test("Settings waits for service and workflow content, or ends on either error",
         model_disabled: "Model disabled", model_unavailable: "Model not reachable",
         archive_page_failed: "Archive page read failed",
         archive_page_malformed: "Archive page malformed",
+        archive_changed: "Archive address changed",
+        archive_tabs_changed: "Archive tabs changed",
+        archive_total_mismatch: "Archive listing incomplete",
         archive_page_cap: "Archive page limit reached",
       }[reason], "unreadable 1"]],
     ),
@@ -2338,6 +2342,9 @@ test("archive import submits the day count, reports counts or the safe error cod
     "The service could not complete this request. Please try again. (fictional_refusal)");
   assert.equal(module.importError(new client.ApiError(422, "validation_error")),
     "Choose between 1 and 90 days. (validation_error)");
+  assert.equal(module.importError(new client.ApiError(409, "archive_changed")),
+    "This database is bound to another archive address. Use a separate " +
+    "PROJECT (archive_changed).");
   assert.ok(module.importError(new client.ApiError(409, "import_in_progress"))
     .startsWith("An import is already running."));
 });

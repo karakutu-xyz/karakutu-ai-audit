@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import get_args
 
-from audit.clients.karakutu import ArchiveState, own_read_outcome
+from audit.clients.karakutu import ArchiveState, archive_address_key, own_read_outcome
 from audit.db import ArticleStoreError
 from audit.poll_controls import PollControls
 
@@ -26,6 +26,7 @@ POLL_FAILURE_PAUSE = 3
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
 DECISION_REFRESH_MAX_READS = 10
 DECISION_REFRESH_MIN_AGE = timedelta(hours=24)
+DECISION_REFRESH_DECIDED_MIN_AGE = timedelta(days=7)
 DECISION_REFRESH_PAUSE_SECONDS = 1.0
 ARCHIVE_FAILURES = frozenset(get_args(ArchiveState)) - {"ok", "unchecked", "disabled"}
 
@@ -365,6 +366,8 @@ class ArchivePoller:
             candidates = await store_in_thread(
                 store.decision_refresh_candidates,
                 older_than=(self.clock() - DECISION_REFRESH_MIN_AGE).isoformat(),
+                decided_older_than=(
+                    self.clock() - DECISION_REFRESH_DECIDED_MIN_AGE).isoformat(),
                 limit=DECISION_REFRESH_MAX_READS)
             for index, candidate in enumerate(candidates[:DECISION_REFRESH_MAX_READS]):
                 if index:
@@ -390,6 +393,10 @@ class ArchivePoller:
         if lock.locked():
             return "import_in_progress"
         async with lock:
+            if not await store_in_thread(
+                    self.state.store.claim_archive_address,
+                    archive_address_key(self.settings.archive_base_url)):
+                return "archive_changed"
             end = self.clock()
             oldest = end - timedelta(days=values.lookback_days)
             resume = (min(self.last_success - timedelta(days=1), end - timedelta(days=2))

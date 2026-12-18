@@ -3,7 +3,7 @@ import json
 import sqlite3
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 
 from audit.db import Store
 from audit.provenance import with_prompts
@@ -335,7 +335,7 @@ def test_version_two_migrates_assignments_without_changing_existing_data(tmp_pat
         assert store.active_prompts() == prompts
         assert store.model_assignments() == {}
         with store.engine.connect() as connection:
-            assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == SCHEMA_VERSION == 10
+            assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == SCHEMA_VERSION == 11
         store.close()
 
 
@@ -441,7 +441,7 @@ def test_sync_migration_preserves_existing_articles(tmp_path):
     for _ in range(2):
         store = Store(f"sqlite:///{path}")
         with store.engine.connect() as connection:
-            assert get_version(connection) == 10
+            assert get_version(connection) == 11
         assert store.article("ka-1")["title"] == "Invented retained report"
         assert store.poll_status() == {"history": [], "last_success_at": None, "gaps": []}
         with Session(store.engine) as session:
@@ -488,7 +488,7 @@ def test_poll_gaps_migrate_from_nine_and_reopen(tmp_path):
         store = Store(f"sqlite:///{path}")
         assert store.poll_status() == {"last_success_at": stamp, "history": [], "gaps": []}
         with store.engine.connect() as connection:
-            assert get_version(connection) == 10
+            assert get_version(connection) == 11
         store.close()
 
 
@@ -610,5 +610,47 @@ def test_withdraw_only_unreviewed_queued_poll_runs(database_url, state):
         assert store.withdraw_queued_run(run_id) == (state == "queued")
         assert store.run(run_id) == (None if state == "queued" else saved)
         assert not store.withdraw_queued_run("missing")
+    finally:
+        store.close()
+
+
+def test_archive_address_claim_adopts_and_refuses_other_address(database_url):
+    from audit.clients.karakutu import archive_address_key
+    from audit.db import ArchiveIdentity
+    from sqlalchemy.orm import Session
+    store = Store(database_url)
+    try:
+        first = archive_address_key('https://archive.example/api')
+        assert store.claim_archive_address(first)
+        with Session(store.engine) as session:
+            adopted_at = session.get(ArchiveIdentity, 1).adopted_at
+        assert store.claim_archive_address(first)
+        assert not store.claim_archive_address(archive_address_key('https://other.example/api'))
+        with Session(store.engine) as session:
+            identity = session.get(ArchiveIdentity, 1)
+            assert identity.address_key == first and identity.adopted_at == adopted_at
+            assert len(list(session.scalars(select(ArchiveIdentity)))) == 1
+    finally:
+        store.close()
+
+
+def test_all_open_gaps_retained_but_status_shows_twenty(database_url):
+    from audit.db import PollGap
+    from sqlalchemy.orm import Session
+    store = Store(database_url)
+    try:
+        for day in range(1, 24):
+            store.save_poll_position(f'2026-11-{day:02d}T12:00:00+00:00', {
+                'from': f'2026-11-{day:02d}T00:00:00+00:00',
+                'to': f'2026-11-{day:02d}T01:00:00+00:00', 'causes': ['lookback']})
+        with Session(store.engine) as session:
+            assert len(list(session.scalars(select(PollGap)))) == 23
+        gaps = store.poll_status()['gaps']
+        assert len(gaps) == 20
+        assert gaps[0]['from'].startswith('2026-11-23')
+        assert gaps[-1]['from'].startswith('2026-11-04')
+        store.fill_poll_gaps('2026-11-01T00:00:00+00:00', '2026-11-03T02:00:00+00:00')
+        with Session(store.engine) as session:
+            assert len(list(session.scalars(select(PollGap)))) == 20
     finally:
         store.close()

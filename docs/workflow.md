@@ -236,11 +236,12 @@ rules are unchanged. See
 [Archive polling](data-and-api.md#archive-polling) for scheduling and status.
 
 After each successful metadata import, the poller refreshes archive decisions
-for undecided archive articles with a succeeded live run, even with auto-audit
-off. It makes at most ten sequential GETs, one second apart, outside the import
-lock; each article waits at least 24 hours between attempts, including failed
-reads. Refresh failures stop or skip this best-effort work without changing the
-listing outcome or backoff. Only counts enter the cycle log.
+for archive articles with a succeeded live run, even with auto-audit off.
+Undecided and unknown decisions wait at least 24 hours between attempts;
+known non-censored decisions wait at least seven days, including failed reads.
+Censored decisions are not refreshed. It makes at most ten sequential GETs,
+one second apart, oldest check first (unchecked first), outside the import lock.
+Refresh failures stop or skip this best-effort work without changing the listing outcome or backoff. Only counts enter the cycle log.
 
 Submission stores `queued` before execution. A free concurrency slot moves a run
 to `running`; a completed workflow becomes `succeeded`, or `failed` for

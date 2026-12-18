@@ -148,23 +148,28 @@ def test_refresh_candidate_eligibility_and_order(database_url):
         with Session(store.engine) as session, session.begin():
             session.get(ArticleRow, "ka-1").archive_decision_checked_at = "2026-12-01T00:00:00+00:00"
             session.get(ArticleRow, "ka-3").archive_decision = "relocated"
+            session.get(ArticleRow, "ka-3").archive_decision_checked_at = "2026-12-01T00:00:00+00:00"
             session.get(ArticleRow, "ka-4").archive_decision_checked_at = "2026-12-03T00:00:00+00:00"
             session.get(ArticleRow, "ka-8").archive_id = None
             # An unexpected stored value is not a decision: it stays eligible.
             session.get(ArticleRow, "ka-2").archive_decision = "Invented odd value"
         cutoff = "2026-12-03T00:00:00+00:00"
-        assert store.decision_refresh_candidates(older_than=cutoff, limit=10) == [
+        decided_cutoff = "2026-11-27T00:00:00+00:00"
+        assert store.decision_refresh_candidates(
+            older_than=cutoff, decided_older_than=decided_cutoff, limit=10) == [
             {"ref": "ka-2", "archive_id": "2", "archive_audit_id": "12", "checked_at": None},
             {"ref": "ka-1", "archive_id": "1", "archive_audit_id": "11",
              "checked_at": "2026-12-01T00:00:00+00:00"}]
-        assert len(store.decision_refresh_candidates(older_than=cutoff, limit=1)) == 1
+        assert len(store.decision_refresh_candidates(
+            older_than=cutoff, decided_older_than=decided_cutoff, limit=1)) == 1
         # A run-owned article linked to the archive by URL stays eligible.
         with Session(store.engine) as session, session.begin():
             session.get(ArticleRow, "ka-2").ref = "u-invented"
             session.execute(db.update(Run).where(Run.article_ref == "ka-2").values(
                 article_ref="u-invented"))
         assert [x["ref"] for x in store.decision_refresh_candidates(
-            older_than=cutoff, limit=10)] == ["u-invented", "ka-1"]
+            older_than=cutoff, decided_older_than=decided_cutoff, limit=10)] == [
+                "u-invented", "ka-1"]
     finally:
         store.close()
 
@@ -313,3 +318,39 @@ async def test_listing_copies_decision_updated_at():
         assert rows[0]["decision"] == "censored" and rows[0]["updated_at"] == 123
     finally:
         await client.close()
+
+
+def test_refresh_combines_daily_and_weekly_groups_in_check_order(database_url):
+    store = Store(database_url)
+    workflow(store)
+    try:
+        store.import_articles([item(i) for i in range(1, 15)])
+        with Session(store.engine) as session, session.begin():
+            for i in range(1, 15):
+                row = session.get(ArticleRow, f'ka-{i}')
+                row.content = 'Invented prose.'
+                row.archive_decision = 'not_preserved' if i % 2 else None
+                row.archive_decision_checked_at = f'2026-11-{i:02d}T00:00:00+00:00'
+            session.get(ArticleRow, 'ka-2').archive_decision = 'unknown invented decision'
+            session.get(ArticleRow, 'ka-3').archive_decision = 'censored'
+            session.get(ArticleRow, 'ka-5').archive_decision_checked_at = (
+                '2026-12-06T00:00:00+00:00')  # Weekly cutoff is exclusive.
+            session.get(ArticleRow, 'ka-7').archive_decision_checked_at = (
+                '2026-12-08T00:00:00+00:00')
+            session.get(ArticleRow, 'ka-9').archive_decision_checked_at = None
+        for i in range(1, 15):
+            run = store.create_run(workflow_id='wf_test', category='live',
+                                   origin='article', input={}, article_ref=f'ka-{i}')
+            store.complete_run(run['id'], {'response': {'verdict': 'MOVED'}})
+        candidates = store.decision_refresh_candidates(
+            older_than='2026-12-12T00:00:00+00:00',
+            decided_older_than='2026-12-06T00:00:00+00:00', limit=10)
+        assert [row['ref'] for row in candidates] == [
+            'ka-9', 'ka-1', 'ka-2', 'ka-4', 'ka-6', 'ka-8', 'ka-10',
+            'ka-11', 'ka-12', 'ka-13']
+        assert candidates[0]['checked_at'] is None
+        assert len(store.decision_refresh_candidates(
+            older_than='2026-12-12T00:00:00+00:00',
+            decided_older_than='2026-12-06T00:00:00+00:00', limit=1)) == 1
+    finally:
+        store.close()

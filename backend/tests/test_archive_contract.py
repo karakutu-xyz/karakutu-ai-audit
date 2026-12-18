@@ -784,3 +784,150 @@ async def test_current_poll_import_stores_decision(tmp_path, archive_client):
         await app.state.poller.run_cycle()
         with Session(store.engine) as session:
             assert session.get(ArticleRow, 'ka-7').archive_decision == 'relocated'
+
+
+@pytest.mark.parametrize('address', [
+    'https://ARCHIVE.example:443/api/', ' HTTPS://archive.EXAMPLE/api/// ',
+    'https://archive.example/api',
+])
+def test_archive_address_key_normalizes(address):
+    from audit.clients.karakutu import archive_address_key
+    key = archive_address_key(address)
+    assert key == archive_address_key('https://archive.example/api')
+    assert key.startswith('sha256:') and len(key) == 71
+    assert 'archive.example' not in key
+    assert key != archive_address_key('https://other.example/api')
+    assert key != archive_address_key('https://archive.example/other')
+    assert key != archive_address_key('https://archive.example/API')
+    assert key != archive_address_key('https://archive.example:444/api')
+    assert archive_address_key('http://ARCHIVE.example:80/') == archive_address_key(
+        'http://archive.example')
+
+
+@pytest.mark.parametrize('counts', [None, [], {},
+    dict.fromkeys(AUDIT_TABS[:-1], 0), dict.fromkeys((*AUDIT_TABS, 'invented_tab'), 0),
+])
+@pytest.mark.parametrize('complete', [False, True])
+async def test_current_counts_require_exact_tab_keys(archive_client, counts, complete):
+    def handle(request):
+        body = listing_page(request, [current_audit()], workflow=CURRENT_TABS).json()
+        if counts is None:
+            body.pop('counts')
+        else:
+            body['counts'] = counts
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=complete)
+    assert rows is None if complete else rows == []
+    assert client.listing_reason == 'archive_tabs_changed'
+
+
+@pytest.mark.parametrize('total,reason', [
+    (2, 'archive_total_mismatch'), (1, None), (None, None), ('2', None), (True, None),
+])
+@pytest.mark.parametrize('complete', [False, True])
+async def test_current_total_checks_received_objects_before_tab_dedup(
+        archive_client, total, reason, complete):
+    def handle(request):
+        body = listing_page(request, [current_audit()], workflow=CURRENT_TABS).json()
+        if total is None:
+            body.pop('total')
+        else:
+            body['total'] = total
+        # Values need not agree with the date-filtered rows.
+        body['counts'] = dict.fromkeys(AUDIT_TABS, 9999)
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=complete,
+                                               continue_past_cap=True)
+    assert rows is None if complete and reason else len(rows) == 1
+    assert client.listing_reason == reason
+
+
+async def test_current_total_counts_all_pages(archive_client):
+    def handle(request):
+        page = int(request.url.params['page'])
+        items = [current_audit(i) for i in range(100)] if page == 1 else [current_audit(100)]
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = 101 if page == 1 else 9999
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert len(rows) == 101 and client.listing_reason is None
+
+
+async def test_current_total_skipped_after_continuation_chunk(archive_client):
+    def handle(request):
+        upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        items = ([current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
+                  for i in range(100)] if upper == 10001 else [current_audit(9999)])
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = 99999
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 10001, require_complete=True,
+                                               continue_past_cap=True)
+    assert len(rows) == 3001 and client.listing_reason is None
+
+
+@pytest.mark.parametrize('retry', [False, True])
+@pytest.mark.parametrize('cached', [None, 'legacy'])
+@pytest.mark.parametrize('complete', [False, True])
+async def test_fallback_current_rejects_legacy_workflow(
+        archive_client, retry, cached, complete):
+    fallback_calls = 0
+
+    def handle(request):
+        nonlocal fallback_calls
+        if 'view' in request.url.params:
+            return problem()
+        fallback_calls += 1
+        if retry and fallback_calls == 1:
+            return httpx.Response(503)
+        return listing_page(request, [{
+            'id': 12, 'audit_status': 0, 'article': current_article(),
+        }], workflow=(*LEGACY_TABS, 'ready_to_publish'))
+
+    client = await archive_client(handle, contract=cached)
+    assert await client.audits_created_between(0, 200, require_complete=complete) is None
+    assert client.audit_contract == cached
+    assert client.listing_reason is not None
+    assert fallback_calls == ((2 if cached else 10) if complete else (1 if cached else 5))
+
+
+@pytest.mark.parametrize('reason', ['archive_tabs_changed', 'archive_total_mismatch'])
+async def test_incomplete_listing_stops_poll_but_import_keeps_rows_and_gaps(
+        tmp_path, archive_client, reason):
+    def handle(request):
+        tab = request.url.params['tab']
+        body = listing_page(request, [current_audit()] if tab == 'to_review' else [],
+                            workflow=CURRENT_TABS).json()
+        if tab == 'closed':
+            if reason == 'archive_tabs_changed':
+                body['counts']['invented_tab'] = 0
+            else:
+                body['total'] = 1
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    async with service(tmp_path, archive=client) as (app, _, _):
+        store = app.state.store
+        stamp = '2026-11-20T00:00:00+00:00'
+        store.save_poll_position(stamp, {'from': '2026-11-19T00:00:00+00:00',
+                                        'to': stamp, 'causes': ['page_cap']})
+        await app.state.poller.load_state()
+        gaps = store.poll_status()['gaps']
+        cycle = await app.state.poller.run_cycle()
+        assert cycle['reason'] == reason and cycle['new'] == cycle['queued'] == 0
+        assert store.poll_status()['last_success_at'] == stamp
+        assert store.article('ka-7') is None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url='http://testserver') as api:
+            response = await api.post('/api/articles/import?days=90')
+        assert response.status_code == 200 and response.json()['imported'] == 1
+        assert store.article('ka-7') is not None
+        assert store.poll_status()['gaps'] == gaps

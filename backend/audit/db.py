@@ -461,6 +461,17 @@ def _archive_decisions(connection: Connection):
             connection.exec_driver_sql(f"ALTER TABLE articles ADD COLUMN {name} {kind}")
 
 
+class ArchiveIdentity(Base):
+    __tablename__ = "archive_identity"
+    singleton: Mapped[int] = mapped_column(Integer, primary_key=True)
+    address_key: Mapped[str] = mapped_column(Text)
+    adopted_at: Mapped[str] = mapped_column(String(40))
+
+
+def _archive_identity(connection: Connection):
+    ArchiveIdentity.__table__.create(connection, checkfirst=True)
+
+
 def _poll_gaps(connection: Connection):
     PollGap.__table__.create(connection, checkfirst=True)
 
@@ -468,7 +479,7 @@ def _poll_gaps(connection: Connection):
 MIGRATIONS: list[tuple[int, Callable[[Connection], None]]] = [
     (1, _baseline), (2, _prompt_tables), (3, _model_assignments), (4, _articles),
     (5, _portable_storage), (6, _poll_sync), (7, _poll_controls), (8, _search_usage),
-    (9, _archive_decisions), (10, _poll_gaps),
+    (9, _archive_decisions), (10, _poll_gaps), (11, _archive_identity),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Insertion order defines "newest", even when timestamps tie or clocks change.
@@ -584,6 +595,16 @@ class Store:
             for name, value in values.items():
                 session.merge(PollSettingOverride(name=name, value=value))
 
+    def claim_archive_address(self, key: str) -> bool:
+        """Adopt the first archive address hash; refuse a different archive."""
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            identity = session.get(ArchiveIdentity, 1)
+            if identity is None:
+                session.add(ArchiveIdentity(singleton=1, address_key=key, adopted_at=now()))
+                return True
+            return identity.address_key == key
+
     def poll_status(self) -> dict:
         with Session(self.engine) as session:
             position = session.get(PollState, 1)
@@ -604,10 +625,6 @@ class Store:
             if gap:
                 session.add(PollGap(id=str(uuid4()), gap_from=gap["from"],
                                     gap_to=gap["to"], causes=gap["causes"], detected_at=stamp))
-                session.flush()
-                retained = select(PollGap.id).order_by(
-                    insertion_order(PollGap).desc()).limit(20)
-                session.execute(delete(PollGap).where(PollGap.id.not_in(retained)))
 
     def fill_poll_gaps(self, start_iso: str, end_iso: str):
         """Trim open intervals after a successful Import, under the writer lock."""
@@ -948,7 +965,8 @@ class Store:
             observed_at=stamp, source=source))
         return True
 
-    def decision_refresh_candidates(self, *, older_than: str, limit: int) -> list[dict]:
+    def decision_refresh_candidates(self, *, older_than: str, decided_older_than: str,
+                                    limit: int) -> list[dict]:
         with Session(self.engine) as session:
             # Any archive-linked article qualifies: import also links a run-owned ("u-")
             # article to its archive id by URL, and the read checks the embedded id.
@@ -956,10 +974,15 @@ class Store:
                 ArticleRow.ref, ArticleRow.archive_id, ArticleRow.archive_audit_id,
                 ArticleRow.archive_decision_checked_at.label("checked_at")).where(
                     ArticleRow.archive_id.is_not(None),
-                    or_(ArticleRow.archive_decision.is_(None),
-                        ArticleRow.archive_decision.not_in(sorted(ARCHIVE_DECISIONS))),
-                    or_(ArticleRow.archive_decision_checked_at.is_(None),
-                        ArticleRow.archive_decision_checked_at < older_than),
+                    or_(
+                        and_(or_(ArticleRow.archive_decision.is_(None),
+                                 ArticleRow.archive_decision.not_in(sorted(ARCHIVE_DECISIONS))),
+                             or_(ArticleRow.archive_decision_checked_at.is_(None),
+                                 ArticleRow.archive_decision_checked_at < older_than)),
+                        and_(ArticleRow.archive_decision.in_(
+                                 sorted(ARCHIVE_DECISIONS - {"censored"})),
+                             or_(ArticleRow.archive_decision_checked_at.is_(None),
+                                 ArticleRow.archive_decision_checked_at < decided_older_than))),
                     select(Run.id).where(Run.article_ref == ArticleRow.ref,
                                          Run.status == "succeeded",
                                          Run.category == "live").exists(),
@@ -1074,8 +1097,10 @@ class Store:
                         row.updated_at = now()
                     counts["updated" if changed else "skipped"] += 1
                     session.flush()
-                # Every listed article carries its audit's current decision, even when its
-                # own metadata is unchanged: that is how a later human decision arrives.
+                # Observe listing decisions even when metadata is unchanged. Undated
+                # listings cannot replace dated revisions: by-article reads refresh
+                # undecided articles at most daily and decided non-censored ones
+                # at most weekly, oldest check first, within ten reads per cycle.
                 if "decision" in item:
                     counts["decisions_changed"] += self._observe_decision(
                         session, row, item.get("audit_id"), item["decision"],
@@ -1103,8 +1128,11 @@ class Store:
             if str(record.id) != (expected_archive_id or ref[3:]):
                 return False
             versions = sorted(record.versions, key=lambda v: v.check_date or 0)
+            content = versions[-1].news_text if versions else record.news_text
+            if not content.strip():
+                content = record.news_text
             values = without_nul({
-                "content": versions[-1].news_text if versions else record.news_text,
+                "content": content,
                 "language": record.language_code,
                 "snapshot": {"versions": [{"title": v.title, "check_date": v.check_date,
                     "content_hash": v.content_hash} for v in versions]},

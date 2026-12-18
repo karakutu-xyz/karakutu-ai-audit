@@ -16,8 +16,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-}
       # Host wallet paths are secret sources only; compose.wallet.yaml selects the mount.
       ARCHIVE_WALLET_PATH: ""
-      # Caller environment, then .env: `ARCHIVE_BASE_URL=<url> make live` points this
-      # stack at another archive (for example a dev server) without editing .env.
+      # Caller environment, then .env: use a separate data volume for another archive:
+      # `ARCHIVE_BASE_URL=<url> PROJECT=<name> make live`. Return with the original project.
+      # backup/restore restart the API: keep both settings in their calling shell too.
       ARCHIVE_BASE_URL: ${ARCHIVE_BASE_URL:-}
       # Same effective choice as scripts/compose_live.py (caller environment, then .env),
       # so the API never runs a provider other than the one the search profile followed.

@@ -17,7 +17,8 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `model_assignments` | Append-only step, nullable model override, author, note and timestamp. Newest insertion per step wins. |
 | `poll_state`, `poll_cycles` | Successful sync position and the last 20 metadata polling cycles. |
 | `archive_decision_changes` | Append-only archive human decision observations: article reference, audit ID, previous/new decision, archive update and local observation times, and listing/refresh source. |
-| `poll_gaps` | At most 20 open sync gaps, newest first by insertion order. |
+| `poll_gaps` | All open sync gaps; status shows the newest 20 by insertion order. |
+| `archive_identity` | Singleton archive address hash and adoption time, set by the first poll or Import. |
 | `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
 | `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
@@ -39,17 +40,18 @@ first null do not. Rows include UUID `id`, portable append `seq`, indexed
 `article_ref`, nullable `audit_id`, `previous`, `decision` and
 `archive_updated_at`, plus `observed_at` and `source` (`listing` or `refresh`).
 
-After a successful listing, paced GET-only refreshes cover undecided
-archive-linked articles (any article with an archive id, including run-owned ones
-linked by URL) with a succeeded live run, including articles outside the listing
+After a successful listing, paced GET-only refreshes cover undecided and decided
+non-censored archive-linked articles (any article with an archive id, including
+run-owned ones linked by URL) with a succeeded live run, including articles outside the listing
 window; a stored value outside the four known decisions also stays eligible. An
 observation whose archive `updated_at` is older than the newest revision already
 seen, or that has no usable `updated_at` once one is known, is ignored; an undated
 refresh answer is also dropped if the article was observed again (for example by an
 import) while it was in flight. An older answer never wins. At most ten reads run
-sequentially, one second apart; checks and failed
-reads wait at least 24 hours before another attempt. Archive failures stop that
-refresh without changing the listing outcome or retry backoff. Auto-audit may
+sequentially, one second apart, oldest check first (unchecked first). Undecided
+and unknown decisions wait at least 24 hours between checks; known non-censored
+decisions wait at least seven days. Censored decisions are not refreshed.
+Archive failures stop that refresh without changing the listing outcome or retry backoff. Auto-audit may
 remain off. No decision is written back to the archive.
 
 The private, read-only `uv run python scripts/decision_agreement.py --weeks 8`
@@ -141,8 +143,12 @@ or malformed listings register nothing, queue nothing and retain the sync
 position. Failed reads report a fixed client state (such as `unreachable`,
 `rejected` or `wallet_missing`); `archive_page_failed` is the fallback when the
 client state is `ok` or `unchecked`. `archive_page_malformed` means a malformed
-body or item. A chunk that cannot move its upper bound (no usable creation
-times, or a full chunk within one second) keeps the coverage earlier chunks
+body or item. On the current contract, `archive_tabs_changed` means `counts` is
+missing, is not an object, or has keys different from the five supported tabs.
+`archive_total_mismatch` means a naturally completed first chunk received fewer
+item objects than page 1's integer `total`. These checks fail polling; Import
+keeps readable rows but does not fill gaps. A chunk that cannot move its upper
+bound (no usable creation times, or a full chunk within one second) keeps the coverage earlier chunks
 proved; when the first chunk cannot move, there is no usable coverage. A cap with
 no usable coverage reports `archive_page_cap` and also retains the position. Import keeps readable partial rows on these failures.
 
@@ -159,8 +165,8 @@ position only after listing and import succeed. New cycles always include `gap`
 (null when absent); older saved cycles default to null. Unknown saved cause labels
 are omitted on read while their interval remains visible.
 
-`polling.gaps` holds at most 20 open gaps, newest first, with `from`, `to`, `causes`
-and `detected_at`. Retention drops the oldest inserted gap. Manual Import fills
+`polling.gaps` shows the newest 20 open gaps by insertion order, with `from`,
+`to`, `causes` and `detected_at`. All open gaps remain stored. Manual Import fills
 gaps only after its metadata import succeeds: a complete listing covers its whole
 requested range, while a capped listing covers only its known covered suffix.
 Covered gaps are deleted; partial coverage trims a boundary. If the imported range
@@ -258,10 +264,10 @@ matching `queue_stop` labels; metadata import and its position still advance,
 without archive backoff. Each candidate refreshes the latest archive
 version through `fill_archive_text`, including when text is already cached, updating
 changed title, text and version references without changing historical run inputs.
-An empty or whitespace-only refresh never blanks saved non-empty text; metadata
-and version references may still update. The saved text, the article's last
-non-empty body, stays the audit input: an empty newest snapshot usually marks the
-removal itself, which is what an audit checks. The poller then re-checks the article
+An empty or whitespace-only newest version falls back to the record's body,
+then (on refresh) to saved non-empty text. Metadata and version references may
+still update. The last readable body stays the audit input: an empty newest
+snapshot usually marks the removal itself, which is what an audit checks. The poller then re-checks the article
 and absence of any run under the shared article lock
 before submission with origin `poll`; the store checks for any earlier run again
 inside the run's own write, so an Import that merges a run-owned article into the
@@ -356,7 +362,12 @@ For every schema change, add a numbered migration; never edit an applied one. Te
 
 Migration 10 adds `poll_gaps`, with UUID identity, portable insertion order,
 interval bounds, JSON causes and detection time. Position and gap writes share
-one transaction; Import trims gaps under the same writer lock.
+one transaction; Import trims gaps under the same writer lock. Open gaps are
+retained until filled, even when more than 20 exist; status shows only the newest 20.
+
+Migration 11 adds `archive_identity`: integer primary key `singleton` (always 1),
+Text `address_key` and String(40) `adopted_at`. Adoption uses the writer lock and
+preserves existing articles, decisions and poll positions.
 
 Migration 7 adds `poll_setting_overrides` with a setting-name primary key and a
 JSON scalar value. Updates and resets use the existing transaction writer lock;
@@ -722,12 +733,20 @@ each negotiate independently. Later calls use cached tabs.
 If neither contract answers, an unknown contract stays unknown and the
 existing failure reason applies. Polling still retries a failed page once,
 using the fallback parameters if that request failed; the retry does not
-repeat the contract fallback.
+repeat the contract fallback. A fallback current body that is a legacy workflow
+view is rejected on both the first attempt and retry, without caching it.
 
 Current listings read every tab, without a status filter: `to_review`,
 `in_progress`, `ready_to_publish`, `republished`, then `closed`. Tab membership
 is undocumented, so the client de-duplicates audit IDs across tabs, keeping
-the first observation. Legacy listings continue to iterate the requested
+the first observation. Each accepted current page must have a `counts` object
+with exactly those five tab keys, or the listing reports `archive_tabs_changed`.
+Counts values are not compared with rows because their date-filter behavior is
+unknown. For a tab that finishes naturally in its first chunk, an integer `total`
+on page 1 must not exceed the number of item objects received across its pages,
+before cross-tab de-duplication, or the reason is `archive_total_mismatch`.
+Absent totals and walks that restart a continuation chunk skip that check.
+Legacy listings continue to iterate the requested
 integer statuses. Page caps, continuation chunks and coverage diagnostics
 apply independently to each tab or legacy status. Current status strings map
 to the existing stored codes: `pending` = 0, `skipped` = 1, `in_review` = 2,
@@ -746,13 +765,27 @@ By-article audit reads also normalize string statuses to the stored integers.
 
 Current listing items have no `updated_at`. Their initial decisions can be
 imported, but once a dated decision revision is known, an undated listing
-cannot replace it. Later dated revisions come from the existing by-article
-decision refresh. Keeping legacy support matters: current-only listing
+cannot replace it. Later dated revisions come from by-article decision reads:
+undecided and unknown articles are re-read at most daily, decided non-censored
+ones at most weekly, oldest check first, within ten reads per cycle. Both groups
+require a succeeded live run. Keeping legacy support matters: current-only listing
 requests can select the legacy workflow view or receive HTTP 422 on production,
 breaking polling and Import.
 A reader that only accepted nested current bodies would also reject flat
 production article reads, silently losing archive text, similarity leads and
 related-removal evidence.
+
+The first poll or Import adopts the configured archive address under the import
+lock, including on an existing database without a stored identity. Only its SHA-256
+hash is stored: normalization trims outer whitespace, lowercases scheme and host,
+drops default ports and trailing path slashes, and preserves the path. Later address
+mismatches stop polling with `archive_changed` before listing, importing, advancing
+the position, refreshing decisions or queuing audits. Import returns HTTP 409
+`{"error":{"code":"archive_changed"}}` without listing or filling gaps.
+Use another `PROJECT` to target another archive with a separate data volume;
+an explicitly configured `DATABASE_URL` must also select a separate database.
+If the same archive genuinely moved to a new address, back up first, then delete
+the one `archive_identity` row so the next poll or Import can adopt the new address.
 
 `POST /api/articles/import` accepts a `days` query parameter (default 30, range 1–90).
 It calls the archive's paginated `audits_created_between` listing for that date window
@@ -773,7 +806,7 @@ updated. Archive disabled/unavailable returns 409
 `{"error":{"code":"archive_unavailable","reason":"not_configured"}}` when disabled.
 Otherwise `reason` is the latest `archive` state from `/api/status`:
 `wallet_missing`, `wallet_unreadable`, `auth_unavailable`, `unreachable` or `rejected`.
-The success and error code contracts are unchanged. Status also permits `unchecked`
+Status also permits `unchecked`
 before a call and `ok` after successful JSON. These fixed labels contain no source
 metadata or upstream text; see [state semantics](configuration.md#archive-read-state).
 Startup catalog reads and silent lazy fill update the same state without blocking

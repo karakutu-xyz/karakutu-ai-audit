@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 
 from sqlalchemy.engine import make_url
 
+from audit.clients.karakutu import archive_address_key
 from audit.config import MODEL_STEPS, Settings, canonical_request_host
 from audit.db import ArticleStoreError, PromptStoreError, Store
 from audit.domain import AuditRequest, Verdict
@@ -881,6 +882,11 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             # The archive's audit listing filters on Unix seconds, never ISO dates.
             end = int(datetime.now(timezone.utc).timestamp())
             try:
+                if not await store_in_thread(
+                        app.state.store.claim_archive_address,
+                        archive_address_key(settings.archive_base_url)):
+                    return JSONResponse(status_code=409,
+                                        content={"error": {"code": "archive_changed"}})
                 start = end - days * 86400
                 items = await client.audits_created_between(start, end, continue_past_cap=True)
                 reason = getattr(client, "listing_reason", None)
