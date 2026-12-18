@@ -235,6 +235,10 @@ test("a model refusal names the reason for audits and benchmarks", () => {
   assert.equal(client.errorMessage(refusal), text);
   assert.equal(client.articleAuditError(new client.ApiError(409)),
     "An audit for this article is already running.");
+  const archiveImport = load(path.join(root, "components/ArchiveImport.tsx"));
+  const changedArchive = new client.ApiError(409, "archive_changed");
+  assert.equal(client.articleAuditError(changedArchive),
+    archiveImport.importError(changedArchive));
 });
 
 test("route matching decodes identifiers and rejects malformed or unknown addresses", () => {

@@ -9,9 +9,12 @@
   Record shutdown cycles in polling history and retain sweep progress on early
   exits, exceptions and cancellation.
 - Bind each database to its first synced archive address (storing only a hash),
-  and stop polling and Import when that address changes. Document separate projects
+  and refuse polling, Import, article text reads and manual audits when that address
+  changes. Document separate projects
   for other archives and address-move recovery. Detect changed archive tabs and
-  incomplete listings before advancing polling or filling Import gaps.
+  incomplete listings before advancing polling or filling Import gaps, including
+  repeated pages across chunk handoffs. At the current archive's page cap, retain
+  an uncovered gap for the final unverified chunk while returning its rows.
 - Refresh known non-censored archive decisions weekly alongside daily undecided
   checks, reject legacy workflow views during listing fallback, retain every open
   sync gap, and use the article body when its newest snapshot has blank text.

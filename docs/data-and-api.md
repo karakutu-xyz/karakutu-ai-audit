@@ -145,8 +145,10 @@ position. Failed reads report a fixed client state (such as `unreachable`,
 client state is `ok` or `unchecked`. `archive_page_malformed` means a malformed
 body or item. On the current contract, `archive_tabs_changed` means `counts` is
 missing, is not an object, or has keys different from the five supported tabs.
-`archive_total_mismatch` means a chunk that ended naturally, or the whole tab,
-received fewer distinct audits than the integer `total` on its first page. These checks fail polling; Import
+`archive_total_mismatch` means a naturally ended chunk or tab received fewer
+distinct audits than its first-page integer `total`, or a chunk handoff received
+fewer audits above its boundary than the decrease in first-page totals requires.
+These checks fail polling; Import
 keeps readable rows but does not fill gaps. A chunk that cannot move its upper
 bound (no usable creation times, or a full chunk within one second) keeps the coverage earlier chunks
 proved; when the first chunk cannot move, there is no usable coverage. A cap with
@@ -156,7 +158,12 @@ When the page budget is reached with usable coverage, polling imports all return
 rows, advances the position and continues automatic audits. The cycle remains
 `ok` with a null reason. Its `gap` records the uncovered interval as
 `{from, to, causes}` with cause `page_cap`; it starts no earlier than the saved
-position, because the resume overlap before it was read already. A saved position older than the
+position, because the resume overlap before it was read already. Current listings
+claim coverage only from the last chunk's starting upper bound: without the next
+chunk's total, that final full chunk cannot be verified. Its rows are still
+returned, but its interval remains in the gap. Legacy listings retain coverage
+from one second after the last chunk's oldest creation time.
+A saved position older than the
 lookback start records the interval from that position to the lookback start
 with cause `lookback`; a lookback shorter than the resume overlap only trims the
 overlap and opens no gap; contiguous intervals
@@ -748,8 +755,14 @@ distinct audits received across its pages (repeated pages count once; cross-tab
 de-duplication is separate), or the reason is `archive_total_mismatch`. The
 first chunk's total covers the whole tab window, so when the tab's last chunk ends
 naturally, the distinct audits across all its chunks must also reach that total.
-A chunk that ends at a page cap is checked only through that tab total; pages
-without an integer `total` skip the check.
+At a continuation handoff to boundary `b`, the decrease between the two chunks'
+first-page totals counts rows in `[b, previous upper bound]`. The preceding chunk
+must have received at least that many distinct audits with creation times at or
+above `b`, or the listing reports `archive_total_mismatch` and stops that tab.
+Rows without an ID or usable creation time count above the boundary so uncertain
+rows cannot cause a false failure. Boundary-second rows may be re-read in the next
+chunk. The handoff check is skipped if either total is not an integer; natural-end
+checks still apply wherever their first-page total is an integer.
 Legacy listings continue to iterate the requested
 integer statuses. Page caps, continuation chunks and coverage diagnostics
 apply independently to each tab or legacy status. Current status strings map
@@ -779,17 +792,25 @@ A reader that only accepted nested current bodies would also reject flat
 production article reads, silently losing archive text, similarity leads and
 related-removal evidence.
 
-The first poll or Import adopts the configured archive address under the import
-lock, including on an existing database without a stored identity. Only its SHA-256
+The first poll, Import, article text read or manual audit adopts the configured
+archive address, including on an existing database without a stored identity.
+Polling and Import hold the import lock; all these paths share the same binding
+check. Only its SHA-256
 hash is stored: normalization trims outer whitespace, lowercases scheme and host,
 drops default ports and trailing path slashes, and preserves the path. Later address
 mismatches stop polling with `archive_changed` before listing, importing, advancing
 the position, refreshing decisions or queuing audits. Import returns HTTP 409
 `{"error":{"code":"archive_changed"}}` without listing or filling gaps.
+Article text fills and refreshes also refuse reads from another address without
+recording a failed attempt: article detail still returns the saved article,
+and refresh callers receive no article. Manual audits return the same HTTP 409
+after the article lookup and before model readiness, text reads or submission,
+even when the article already has saved text.
 Use another `PROJECT` to target another archive with a separate data volume;
 an explicitly configured `DATABASE_URL` must also select a separate database.
 If the same archive genuinely moved to a new address, back up first, then delete
-the one `archive_identity` row so the next poll or Import can adopt the new address.
+the one `archive_identity` row and restart so the next binding check can adopt
+the new address.
 
 `POST /api/articles/import` accepts a `days` query parameter (default 30, range 1–90).
 It calls the archive's paginated `audits_created_between` listing for that date window

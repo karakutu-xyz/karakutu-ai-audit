@@ -2631,6 +2631,77 @@ async def test_changed_archive_stops_poll_and_import_before_reads(tmp_path, monk
         assert len(runs(app)) == 1
 
 
+@pytest.mark.parametrize('same_address', [False, True])
+@pytest.mark.parametrize('action', ['detail', 'audit', 'refresh'])
+async def test_article_reads_and_audits_require_archive_binding(
+        tmp_path, monkeypatch, same_address, action):
+    from audit.clients.karakutu import archive_address_key
+    async with service(tmp_path, archive_base_url='https://archive.example/api') as (
+            app, archive, _):
+        store = app.state.store
+        store.import_articles(archive.items[:1])
+        address = 'https://archive.example/api' if same_address else 'https://other.example/api'
+        assert store.claim_archive_address(archive_address_key(address))
+        before = store.article('ka-1')
+        assert before['content'] == ''
+        app.state.queue_paused = True
+        app.state.queue_open.clear()
+
+        async def unexpected_models():
+            raise AssertionError('Changed archive must be refused before model readiness')
+
+        if not same_address:
+            monkeypatch.setattr(app.state.audit_engine, 'available_models', unexpected_models)
+        if action == 'refresh':
+            result = await app.state.poller.fill_archive_text('ka-1', before, refresh=True)
+            assert (result is not None) == same_address
+        else:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                         base_url='http://testserver') as client:
+                if action == 'detail':
+                    response = await client.get('/api/articles/ka-1')
+                    assert response.status_code == 200
+                    assert response.json()['content'] == (
+                        'Invented prose version 1.' if same_address else '')
+                else:
+                    # Missing articles still take precedence over the binding refusal.
+                    assert (await client.post('/api/articles/missing/audit')).status_code == 404
+                    response = await client.post('/api/articles/ka-1/audit')
+                    assert response.status_code == (202 if same_address else 409)
+                    if not same_address:
+                        assert response.json() == {'error': {'code': 'archive_changed'}}
+        if same_address:
+            assert archive.reads == ['1']
+            assert store.article('ka-1')['content'] == 'Invented prose version 1.'
+            assert len(runs(app)) == (1 if action == 'audit' else 0)
+        else:
+            assert store.article('ka-1') == before
+            assert archive.reads == []
+            assert runs(app) == []
+            assert app.state.article_fill_attempts == app.state.article_fill_failures == {}
+
+
+async def test_archive_binding_retries_refusals_and_shares_success(tmp_path, monkeypatch):
+    async with service(tmp_path) as (app, archive, _):
+        store = app.state.store
+        store.import_articles(archive.items[:1])
+        claim, calls = store.claim_archive_address, []
+
+        def claim_after_two_refusals(key):
+            calls.append(key)
+            return len(calls) > 2 and claim(key)
+
+        monkeypatch.setattr(store, 'claim_archive_address', claim_after_two_refusals)
+        fill = app.state.poller.fill_archive_text
+        before = store.article('ka-1')
+        assert await fill('ka-1', before) == before
+        assert await fill('ka-1', before, refresh=True) is None
+        assert await fill('ka-1', before, refresh=True) is not None
+        # Polling uses the same successful claim, without touching the store again.
+        assert (await app.state.poller.run_cycle())['outcome'] == 'ok'
+        assert len(calls) == 3
+
+
 async def test_existing_database_migrates_and_first_poll_adopts_archive(tmp_path):
     from audit.clients.karakutu import archive_address_key
     from audit.db import ArchiveIdentity

@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import get_args
 
-from audit.clients.karakutu import ArchiveState, archive_address_key, own_read_outcome
+from audit.clients.karakutu import ArchiveState, own_read_outcome
 from audit.db import ArticleStoreError
 from audit.poll_controls import PollControls
 
@@ -71,9 +71,11 @@ def sweep_key(ref):
 
 class ArchivePoller:
     def __init__(self, settings, state, client, fill_archive_text, submit, *,
-                 model_ready=None, model_signature=None, clock=utc_now, sleep=asyncio.sleep, startup_delay=1):
+                 archive_bound, model_ready=None, model_signature=None, clock=utc_now,
+                 sleep=asyncio.sleep, startup_delay=1):
         self.settings, self.state, self.client = settings, state, client
         self.fill_archive_text, self.submit = fill_archive_text, submit
+        self.archive_bound = archive_bound
         self.model_ready = model_ready
         # The current workflow's model assignments; readiness holds only for those.
         self.model_signature = model_signature
@@ -393,9 +395,7 @@ class ArchivePoller:
         if lock.locked():
             return "import_in_progress"
         async with lock:
-            if not await store_in_thread(
-                    self.state.store.claim_archive_address,
-                    archive_address_key(self.settings.archive_base_url)):
+            if not await self.archive_bound():
                 return "archive_changed"
             end = self.clock()
             oldest = end - timedelta(days=values.lookback_days)

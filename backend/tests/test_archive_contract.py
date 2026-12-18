@@ -607,17 +607,18 @@ async def test_current_continues_chunks_and_dedups_per_tab(archive_client):
 
 async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
     calls = {tab: 0 for tab in AUDIT_TABS}
-    oldest = {}
+    starts = {}
 
     def handle(request):
         params = request.url.params
         tab, page = params['tab'], int(params['page'])
         upper = int(params['date_to'])
         calls[tab] += 1
-        oldest[tab] = upper - page * 100 - AUDIT_TABS.index(tab) * 10
+        starts[tab] = upper
+        oldest = upper - page * 100 - AUDIT_TABS.index(tab) * 10
         return [current_audit(
             AUDIT_TABS.index(tab) * 10000000 + upper * 1000 + page * 100 + i,
-            created_at=oldest[tab] + i, article=current_article(i),
+            created_at=oldest + i, article=current_article(i),
         ) for i in range(100)]
 
     client = await archive_client(current_server(handle))
@@ -626,7 +627,75 @@ async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
     assert len(rows) == 150000
     assert list(calls.values()) == [300] * 5
     assert client.listing_reason == 'archive_page_cap'
-    assert client.listing_covered_from == max(oldest.values()) + 1
+    assert client.listing_covered_from == max(starts.values())
+
+
+@pytest.mark.parametrize('repeat_page', [False, True])
+@pytest.mark.parametrize('per_second', [1, 3])
+async def test_current_capped_walk_verifies_handoffs_and_preserves_boundary_overlap(
+        archive_client, repeat_page, per_second):
+    calls = []
+    top, total = 100000, 40000
+
+    def handle(request):
+        params = request.url.params
+        upper, page = int(params['date_to']), int(params['page'])
+        if params['tab'] != AUDIT_TABS[0]:
+            items, remaining = [], 0
+        else:
+            calls.append((upper, page))
+            start = max(0, (top - upper) * per_second)
+            remaining = total - start
+            # An early repeated page leaves a hole above the handoff boundary,
+            # even though all ten chunks would otherwise reach the 300-page cap.
+            index = 1 if repeat_page and upper == top + 1 and page == 2 else page
+            items = [current_audit(i, created_at=top - i // per_second)
+                     for i in range(start + (index - 1) * 100, start + index * 100)]
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = remaining
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(handle, contract='current')
+    rows = await client.audits_created_between(
+        0, top + 1, require_complete=True, continue_past_cap=True)
+    if repeat_page:
+        assert rows is None
+        assert client.listing_reason == 'archive_total_mismatch'
+        assert client.listing_covered_from is None
+        assert len(calls) == 31
+    else:
+        assert rows is not None
+        assert len(calls) == 300
+        assert client.listing_reason == 'archive_page_cap'
+        assert client.listing_covered_from == calls[-30][0]
+        # Last-chunk rows remain returned below the conservative coverage boundary.
+        assert min(row['created_at'] for row in rows) < client.listing_covered_from
+        # Multiple rows in each boundary second are re-read without a mismatch.
+        assert len(rows) < 30000
+
+
+@pytest.mark.parametrize('unknown', ['id', 'created_at'])
+async def test_current_handoff_counts_unknown_identity_or_stamp_conservatively(
+        archive_client, unknown):
+    def handle(request):
+        upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        if upper == 10001:
+            items = [current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
+                     for i in range(100)]
+            if page == 30:
+                items[-1][unknown] = None
+            # One uncertain row can cover a potential miss above the boundary.
+            total = 2999 if unknown == 'id' else 2998
+        else:
+            items, total = [], 0
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = total
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(handle, contract='current')
+    assert await client.audits_created_between(
+        0, 10001, require_complete=True, continue_past_cap=True) is not None
+    assert client.listing_reason is None
 
 
 @pytest.mark.parametrize('lookup', ['url', 'id'])
@@ -860,7 +929,7 @@ async def test_current_total_counts_all_pages(archive_client):
 
 
 @pytest.mark.parametrize('last_total,reason', [
-    (1, None), (2, 'archive_total_mismatch'),
+    (3, None), (4, 'archive_total_mismatch'),
 ])
 async def test_current_total_checked_per_continuation_chunk(
         archive_client, last_total, reason):
@@ -868,9 +937,11 @@ async def test_current_total_checked_per_continuation_chunk(
         upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
         first_chunk = upper == 10001
         items = ([current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
-                  for i in range(100)] if first_chunk else [current_audit(9999)])
+                  for i in range(100)] if first_chunk else [
+                      current_audit(3098, created_at=6902),
+                      current_audit(3099, created_at=6901), current_audit(9999)])
         body = listing_page(request, items, workflow=CURRENT_TABS).json()
-        # A capped chunk is checked only through the tab total (3000 + 1 distinct).
+        # The next chunk re-reads both rows at/below the inclusive handoff boundary.
         body['total'] = 3001 if first_chunk else last_total
         return httpx.Response(200, json=body)
 

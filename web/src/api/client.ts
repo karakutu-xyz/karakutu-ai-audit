@@ -97,6 +97,10 @@ export function auditArticle(ref: string, token: string, signal: AbortSignal) {
 
 export function articleAuditError(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.code === "archive_changed") {
+      return "This database is bound to another archive address. Use a separate " +
+        "PROJECT (archive_changed).";
+    }
     if (error.status === 409) {
       return "An audit for this article is already running.";
     }

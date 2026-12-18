@@ -303,6 +303,7 @@ class KarakutuClient:
             # The first chunk's total covers the whole tab window, so the tab's
             # distinct audits across all chunks must reach it too.
             first_total, chunk_ids, chunk_anonymous = None, set(), 0
+            chunk_observations, handoff = [], None
             tab_total, tab_ids, tab_anonymous = None, set(), 0
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = audit_listing_params(contract, partition, date_from, upper, page)
@@ -371,12 +372,21 @@ class KarakutuClient:
                     if page == 1:
                         value = body.get('total')
                         first_total = value if type(value) is int else None
+                        if handoff is not None and first_total is not None:
+                            previous_total, received = handoff
+                            if (previous_total is not None
+                                    and received < previous_total - first_total):
+                                reason = reason or 'archive_total_mismatch'
+                                break
                         if upper == date_to:
                             tab_total = first_total
                 items = body['items']
                 for item in items:
                     if isinstance(item, dict):
                         audit_id = item.get('id')
+                        if contract == 'current' and continue_past_cap:
+                            chunk_observations.append((
+                                audit_id, listing_timestamp(item.get('created_at'))))
                         if isinstance(audit_id, (str, int, float)):
                             chunk_ids.add(audit_id)
                             tab_ids.add(audit_id)
@@ -437,8 +447,19 @@ class KarakutuClient:
                         capped.append(upper if upper < date_to else None)
                         break
                     if total_page == 300:
-                        capped.append(boundary)
+                        # The final full chunk has no next total to verify its rows.
+                        capped.append(upper if contract == 'current' else boundary)
                         break
+                    if contract == 'current':
+                        above, anonymous = set(), 0
+                        for audit_id, stamp in chunk_observations:
+                            # Unknown identities/times can hide a miss, never prove one.
+                            if not isinstance(audit_id, (str, int, float)):
+                                anonymous += 1
+                            elif stamp is None or stamp >= boundary:
+                                above.add(audit_id)
+                        handoff = first_total, len(above) + anonymous
+                        chunk_observations = []
                     upper, page, chunk_times = boundary, 1, []
                     first_total, chunk_ids, chunk_anonymous = None, set(), 0
                     continue
