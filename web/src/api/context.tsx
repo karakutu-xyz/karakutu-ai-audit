@@ -49,6 +49,10 @@ export function ApiProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let controller: AbortController | null = null;
+    let timer: number | undefined;
+    let stopped = false;
+    // The next read starts 5 s after this one settles, so a slow status
+    // answer (it probes the model server) is never aborted by the next poll.
     async function load() {
       controller?.abort();
       const current = new AbortController();
@@ -70,11 +74,14 @@ export function ApiProvider({ children }: { children: ReactNode }) {
           setServiceError(errorMessage(error));
         }
       }
+      if (!stopped && !current.signal.aborted) {
+        timer = window.setTimeout(() => void load(), 5000);
+      }
     }
     void load();
-    const timer = window.setInterval(() => void load(), 5000);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      window.clearTimeout(timer);
       controller?.abort();
     };
   }, [token, retry]);

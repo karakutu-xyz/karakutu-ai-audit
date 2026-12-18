@@ -9,7 +9,10 @@ export class ApiError extends Error {
     public runId: string | null = null,
   ) {
     super(
-      status === 401
+      code === "model_unavailable"
+        ? "The model is not reachable, so no audit was started. " +
+          "Try again once it answers (model_unavailable)."
+        : status === 401
         ? "Access requires an API token. Add it in Settings."
         : status === 422
           ? "The request could not be accepted. Check the required fields and try again."

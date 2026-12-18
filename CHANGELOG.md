@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Start the live API while automatic model discovery is unavailable and retry in
+  the background. Report model readiness in status and refuse audits with HTTP 503
+  until the model is available. Settings shows the model as not reachable and search
+  as down, and refused audits and benchmarks say why. Restart search automatically
+  with the live stack; document its permanent-checkout requirement.
+
 - Skip automatic audits while the model is disabled or unavailable, retaining
   metadata imports. Keep sweep progress when batches fill, grow unreadable and
   submit retry cooldowns from ten minutes to 24 hours, treat archive 404/410 reads

@@ -460,6 +460,21 @@ The generated [OpenAPI contract](../openapi.yaml) (YAML; the running API still s
 
 Run submission accepts `removed_article: {url, title, content, published_at?}`, `similar_articles` (up to five), optional `label`, and optional `expected_verdict`. Poll `GET /api/runs/{id}` using the returned `run.id` until `run.status` is `succeeded`, `failed` or `cancelled`. `AUDIT_FAILED` is a failed execution, not a substantive finding.
 
+`GET /api/status` includes `model_state`: `disabled` when model use is off or
+the service is in test mode, `ready` when all current workflow models are listed
+by the provider, and `unavailable` otherwise. Model-list requests have a ten-second
+timeout. The API starts even when `MODEL_NAME=auto` cannot resolve a chat model;
+discovery retries after 10 seconds, doubling the delay up to 300 seconds. Until
+resolution, the workflow retains `auto`; successful discovery saves a new snapshot
+with the resolved model and current prompts and step assignments.
+
+When `model_state` is `unavailable`, `POST /api/articles/{ref}/audit` and
+`POST /api/benchmarks/runs` return HTTP 503 with
+`{"error": {"code": "model_unavailable"}}` and create no run. Article audits
+check this after confirming the article exists and before reading archive text.
+Disabled models retain synthetic runs recording that the model is disabled;
+test mode remains offline with its demo engine.
+
 Every `AuditResult` carries `experimental: true` (results go live marked experimental;
 `run.workflow_id` names the producing workflow) and `needs_human_check`, true for
 `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag and otherwise false; false is not a

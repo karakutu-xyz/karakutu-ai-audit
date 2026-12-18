@@ -28,7 +28,7 @@ const searchLabels: Record<SearchState, string> = {
   disabled: "Disabled",
   unchecked: "Search · not checked yet",
   ok: "Search · reachable",
-  unreachable: "Search · unreachable",
+  unreachable: "Search · down (not reachable)",
   rejected: "Search · refused the request",
   capped: "Search · monthly cap reached",
   degraded: "Search · reachable, but its search engines are not answering (blocked or rate-limited)",
@@ -132,7 +132,11 @@ export function SettingsPage() {
             },
             {
               label: "Model",
-              value: status.model_enabled ? status.model_name : "Disabled",
+              value: !status.model_enabled
+                ? "Disabled"
+                : status.model_state === "unavailable"
+                  ? "Not reachable · audits are refused until the model answers"
+                  : status.model_name,
             },
             { label: "Provider", value: status.model_provider },
             { label: "Response format", value: status.response_format },

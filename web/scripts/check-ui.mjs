@@ -226,6 +226,17 @@ function resultFixture(run = baseRun) {
   };
 }
 
+test("a model refusal names the reason for audits and benchmarks", () => {
+  const client = load(path.join(root, "api/client.ts"));
+  const refusal = new client.ApiError(503, "model_unavailable");
+  const text = "The model is not reachable, so no audit was started. " +
+    "Try again once it answers (model_unavailable).";
+  assert.equal(client.articleAuditError(refusal), text);
+  assert.equal(client.errorMessage(refusal), text);
+  assert.equal(client.articleAuditError(new client.ApiError(409)),
+    "An audit for this article is already running.");
+});
+
 test("route matching decodes identifiers and rejects malformed or unknown addresses", () => {
   for (const name of ["articles", "runs", "benchmarks", "settings"]) {
     assert.equal(router.matchRoute(`/${name}`).name, name);
@@ -1306,8 +1317,8 @@ test("API provider replaces the query cache before rendering a new mode or token
     },
     {
       window: {
-        setInterval(callback) { return timers.push(callback); },
-        clearInterval() {},
+        setTimeout(callback) { return timers.push(callback); },
+        clearTimeout() {},
       },
     },
   );
@@ -1315,6 +1326,8 @@ test("API provider replaces the query cache before rendering a new mode or token
     () => provider.ApiProvider({ children: null }).props.value,
   );
   let api = renderProvider();
+  // A slow status answer is not cut short: the next read waits for it.
+  assert.equal(timers.length, 0);
   const initialCache = api.runsCache;
   initialCache.set("/api/runs?limit=50", { items: [baseRun], total: 1 });
   requests.at(-1).resolve({ mode: "live" });
@@ -1586,7 +1599,7 @@ test("Settings waits for service and workflow content, or ends on either error",
     disabled: "Disabled",
     unchecked: "Search · not checked yet",
     ok: "Search · reachable",
-    unreachable: "Search · unreachable",
+    unreachable: "Search · down (not reachable)",
     rejected: "Search · refused the request",
     capped: "Search · monthly cap reached",
     degraded: "Search · reachable, but its search engines are not answering (blocked or rate-limited)",
@@ -1596,6 +1609,20 @@ test("Settings waits for service and workflow content, or ends on either error",
     const html = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
     assert.ok(html.includes(label), search);
     assert.ok(!html.includes(">searxng</"), search);
+  }
+  for (const [modelStatus, label] of [
+    [{ model_enabled: false, model_state: "disabled" }, "Disabled"],
+    [{ model_enabled: true, model_state: "ready" }, "fictional-model"],
+    [{ model_enabled: true, model_state: "unavailable" },
+      "Not reachable · audits are refused until the model answers"],
+  ]) {
+    status = { mode: "live", model_name: "fictional-model", ...modelStatus,
+      polling: pollingFixture };
+    const html = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
+    assert.ok(html.includes(label), modelStatus.model_state);
+    if (modelStatus.model_state === "unavailable") {
+      assert.ok(!html.includes("fictional-model"));
+    }
   }
   for (const [polling, expected] of [
     [pollingFixture, ["Every 5 min", "Off", "Not yet"]],

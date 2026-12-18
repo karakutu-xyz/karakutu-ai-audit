@@ -10,6 +10,16 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("filename", ["compose.yaml", "compose.search.yaml"])
+def test_live_services_restart_unless_stopped(filename):
+    import yaml
+
+    services = yaml.safe_load((ROOT / filename).read_text())["services"]
+    assert services
+    for name, service in services.items():
+        assert service.get("restart") == "unless-stopped", name
+
+
 def load_fake_model():
     spec = importlib.util.spec_from_file_location("fake_model", ROOT / "scripts/smoke/fake_model.py")
     module = importlib.util.module_from_spec(spec)

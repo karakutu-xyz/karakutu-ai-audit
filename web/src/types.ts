@@ -210,6 +210,7 @@ export interface ServiceStatus {
   service: string;
   mode: RunMode;
   model_enabled: boolean;
+  model_state: "disabled" | "ready" | "unavailable";
   model_name: string;
   model_provider: "lmstudio" | "openai_compatible";
   response_format: "json_schema" | "json_object" | "auto";

@@ -367,6 +367,7 @@ def test_configured_host_and_origin_keep_guards_and_auth(tmp_path, database_url)
 
 
 def test_empty_allowed_environment_preserves_local_guards(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODEL_ENABLED", "false")
     monkeypatch.setenv("ALLOWED_HOSTS", "")
     monkeypatch.setenv("ALLOWED_ORIGINS", "")
     monkeypatch.setenv("API_AUTH_TOKEN", "")

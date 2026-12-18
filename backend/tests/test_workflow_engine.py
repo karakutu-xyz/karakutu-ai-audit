@@ -226,7 +226,8 @@ async def test_auto_model_resolution_skips_embeddings(monkeypatch):
     class Client:
         def __init__(self, **kwargs):
             self.models = self
-        async def list(self):
+        async def list(self, *, timeout):
+            assert timeout == 10
             return SimpleNamespace(data=[SimpleNamespace(id='text-embedding-model'), SimpleNamespace(id='chat-model')])
         async def close(self):
             pass

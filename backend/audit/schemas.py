@@ -227,6 +227,7 @@ class ServiceStatus(BaseModel):
     service: str
     mode: RunMode
     model_enabled: bool
+    model_state: Literal["disabled", "ready", "unavailable"]
     model_name: str
     model_provider: Literal["lmstudio", "openai_compatible"]
     response_format: Literal["json_schema", "json_object", "auto"]
