@@ -373,7 +373,17 @@ class KarakutuClient:
                         value = body.get('total')
                         first_total = value if type(value) is int else None
                         if handoff is not None and first_total is not None:
-                            previous_total, received = handoff
+                            previous_total, received, at_boundary = handoff
+                            # Newest first: an archive whose date_to is inclusive lists
+                            # the boundary second at the top of this page, and then those
+                            # audits belong to this window's total, not the earlier one.
+                            relisted = any(
+                                isinstance(item, dict) and (stamp := listing_timestamp(
+                                    item.get('created_at'))) is not None
+                                and math.floor(stamp) == upper
+                                for item in body['items'])
+                            if not relisted:
+                                received += at_boundary
                             if (previous_total is not None
                                     and received < previous_total - first_total):
                                 reason = reason or 'archive_total_mismatch'
@@ -451,14 +461,17 @@ class KarakutuClient:
                         capped.append(upper if contract == 'current' else boundary)
                         break
                     if contract == 'current':
-                        above, anonymous = set(), 0
+                        above, at_boundary, anonymous = set(), set(), 0
                         for audit_id, stamp in chunk_observations:
                             # Unknown identities/times can hide a miss, never prove one.
                             if not isinstance(audit_id, (str, int, float)):
                                 anonymous += 1
-                            elif stamp is None or stamp >= boundary:
+                            elif stamp is None or stamp >= boundary + 1:
                                 above.add(audit_id)
-                        handoff = first_total, len(above) + anonymous
+                            elif stamp >= boundary:
+                                at_boundary.add(audit_id)
+                        handoff = (first_total, len(above) + anonymous,
+                                   len(at_boundary - above))
                         chunk_observations = []
                     upper, page, chunk_times = boundary, 1, []
                     first_total, chunk_ids, chunk_anonymous = None, set(), 0

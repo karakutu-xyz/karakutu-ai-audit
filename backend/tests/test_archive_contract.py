@@ -631,9 +631,10 @@ async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
 
 
 @pytest.mark.parametrize('repeat_page', [False, True])
-@pytest.mark.parametrize('per_second', [1, 3])
+@pytest.mark.parametrize('per_second', [1, 3, 100])
+@pytest.mark.parametrize('inclusive', [True, False])
 async def test_current_capped_walk_verifies_handoffs_and_preserves_boundary_overlap(
-        archive_client, repeat_page, per_second):
+        archive_client, repeat_page, per_second, inclusive):
     calls = []
     top, total = 100000, 40000
 
@@ -644,7 +645,9 @@ async def test_current_capped_walk_verifies_handoffs_and_preserves_boundary_over
             items, remaining = [], 0
         else:
             calls.append((upper, page))
-            start = max(0, (top - upper) * per_second)
+            # An inclusive date_to also lists the boundary second in the next window,
+            # where those audits must not also vouch for rows above it.
+            start = max(0, (top - upper + (0 if inclusive else 1)) * per_second)
             remaining = total - start
             # An early repeated page leaves a hole above the handoff boundary,
             # even though all ten chunks would otherwise reach the 300-page cap.

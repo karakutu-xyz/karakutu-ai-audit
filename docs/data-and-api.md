@@ -756,12 +756,14 @@ de-duplication is separate), or the reason is `archive_total_mismatch`. The
 first chunk's total covers the whole tab window, so when the tab's last chunk ends
 naturally, the distinct audits across all its chunks must also reach that total.
 At a continuation handoff to boundary `b`, the decrease between the two chunks'
-first-page totals counts rows in `[b, previous upper bound]`. The preceding chunk
-must have received at least that many distinct audits with creation times at or
-above `b`, or the listing reports `archive_total_mismatch` and stops that tab.
-Rows without an ID or usable creation time count above the boundary so uncertain
-rows cannot cause a false failure. Boundary-second rows may be re-read in the next
-chunk. The handoff check is skipped if either total is not an integer; natural-end
+first-page totals counts the rows the next window no longer lists. The preceding
+chunk must have received at least that many distinct audits created after second
+`b`, plus those created within second `b` when the next chunk's first page
+(newest first) does not list that second again; otherwise the listing reports
+`archive_total_mismatch` and stops that tab. An archive whose `date_to` is
+inclusive re-lists the boundary second, so those audits count for the next window
+and cannot vouch for missing rows above it. Rows without an ID or usable creation
+time count above the boundary so uncertain rows cannot cause a false failure. The handoff check is skipped if either total is not an integer; natural-end
 checks still apply wherever their first-page total is an integer.
 Legacy listings continue to iterate the requested
 integer statuses. Page caps, continuation chunks and coverage diagnostics
