@@ -375,12 +375,11 @@ class KarakutuClient:
                         if handoff is not None and first_total is not None:
                             previous_total, received, at_boundary = handoff
                             # Newest first: an archive whose date_to is inclusive lists
-                            # the boundary second at the top of this page, and then those
-                            # audits belong to this window's total, not the earlier one.
+                            # audits created exactly at the boundary at the top of this
+                            # page; they belong to this window's total, not the earlier one.
                             relisted = any(
-                                isinstance(item, dict) and (stamp := listing_timestamp(
-                                    item.get('created_at'))) is not None
-                                and math.floor(stamp) == upper
+                                isinstance(item, dict) and listing_timestamp(
+                                    item.get('created_at')) == upper
                                 for item in body['items'])
                             if not relisted:
                                 received += at_boundary
@@ -454,11 +453,14 @@ class KarakutuClient:
                     if boundary is None or boundary >= upper:
                         # A stalled chunk proves nothing new; earlier chunks still
                         # cover every time from their boundary. A first chunk does not.
-                        capped.append(upper if upper < date_to else None)
+                        # A current handoff verifies only what follows its boundary
+                        # instant: audits created exactly at it may belong to this window.
+                        verified = upper + 1 if contract == 'current' else upper
+                        capped.append(verified if upper < date_to else None)
                         break
                     if total_page == 300:
                         # The final full chunk has no next total to verify its rows.
-                        capped.append(upper if contract == 'current' else boundary)
+                        capped.append(upper + 1 if contract == 'current' else boundary)
                         break
                     if contract == 'current':
                         above, at_boundary, anonymous = set(), set(), 0
@@ -466,9 +468,9 @@ class KarakutuClient:
                             # Unknown identities/times can hide a miss, never prove one.
                             if not isinstance(audit_id, (str, int, float)):
                                 anonymous += 1
-                            elif stamp is None or stamp >= boundary + 1:
+                            elif stamp is None or stamp > boundary:
                                 above.add(audit_id)
-                            elif stamp >= boundary:
+                            elif stamp == boundary:
                                 at_boundary.add(audit_id)
                         handoff = (first_total, len(above) + anonymous,
                                    len(at_boundary - above))

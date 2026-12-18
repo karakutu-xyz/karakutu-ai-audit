@@ -627,7 +627,8 @@ async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
     assert len(rows) == 150000
     assert list(calls.values()) == [300] * 5
     assert client.listing_reason == 'archive_page_cap'
-    assert client.listing_covered_from == max(starts.values())
+    # Audits created exactly at a handoff instant stay outside verified coverage.
+    assert client.listing_covered_from == max(starts.values()) + 1
 
 
 @pytest.mark.parametrize('repeat_page', [False, True])
@@ -670,11 +671,55 @@ async def test_current_capped_walk_verifies_handoffs_and_preserves_boundary_over
         assert rows is not None
         assert len(calls) == 300
         assert client.listing_reason == 'archive_page_cap'
-        assert client.listing_covered_from == calls[-30][0]
+        assert client.listing_covered_from == calls[-30][0] + 1
         # Last-chunk rows remain returned below the conservative coverage boundary.
         assert min(row['created_at'] for row in rows) < client.listing_covered_from
         # Multiple rows in each boundary second are re-read without a mismatch.
         assert len(rows) < 30000
+
+
+def filtered_archive(stamps, *, inclusive, repeat=None):
+    """A first tab holding `stamps` (newest first), filtered and paged like the archive."""
+    def handle(request):
+        params = request.url.params
+        upper, page = int(params['date_to']), int(params['page'])
+        if params['tab'] != AUDIT_TABS[0]:
+            window = []
+        else:
+            window = [(i, stamp) for i, stamp in enumerate(stamps)
+                      if (stamp <= upper if inclusive else stamp < upper)]
+        index = 1 if repeat is not None and (upper, page) == repeat else page
+        items = [current_audit(i, created_at=stamp)
+                 for i, stamp in window[(index - 1) * 100:index * 100]]
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = len(window)
+        return httpx.Response(200, json=body)
+    return handle
+
+
+@pytest.mark.parametrize('inclusive', [True, False])
+async def test_current_handoff_accepts_fractional_boundary_stamps(archive_client, inclusive):
+    # Half-second spacing: an inclusive bound re-lists the boundary instant only.
+    stamps = [10000 - i / 2 for i in range(4000)]
+    client = await archive_client(filtered_archive(stamps, inclusive=inclusive),
+                                  contract='current')
+    rows = await client.audits_created_between(
+        0, 10001, require_complete=True, continue_past_cap=True)
+    assert client.listing_reason is None
+    assert len({row['audit_id'] for row in rows}) == 4000
+
+
+async def test_current_capped_coverage_leaves_unverified_boundary_instant_out(
+        archive_client):
+    # Many audits share each second; an inclusive handoff cannot vouch for the
+    # audits created exactly at its boundary, so coverage starts after it.
+    stamps = [100000 - i // 1501 for i in range(40000)]
+    client = await archive_client(
+        filtered_archive(stamps, inclusive=True, repeat=(100000, 2)), contract='current')
+    await client.audits_created_between(
+        0, 100001, require_complete=True, continue_past_cap=True)
+    assert client.listing_reason == 'archive_page_cap'
+    assert client.listing_covered_from == 100001
 
 
 @pytest.mark.parametrize('unknown', ['id', 'created_at'])

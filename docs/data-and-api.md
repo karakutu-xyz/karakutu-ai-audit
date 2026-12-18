@@ -159,9 +159,10 @@ rows, advances the position and continues automatic audits. The cycle remains
 `ok` with a null reason. Its `gap` records the uncovered interval as
 `{from, to, causes}` with cause `page_cap`; it starts no earlier than the saved
 position, because the resume overlap before it was read already. Current listings
-claim coverage only from the last chunk's starting upper bound: without the next
-chunk's total, that final full chunk cannot be verified. Its rows are still
-returned, but its interval remains in the gap. Legacy listings retain coverage
+claim coverage only from one second after the last chunk's starting upper bound
+(also when a later chunk stalls): without the next chunk's total, that final full
+chunk cannot be verified, and audits created exactly at the handoff instant may
+belong to it. Its rows are still returned, but its interval remains in the gap. Legacy listings retain coverage
 from one second after the last chunk's oldest creation time.
 A saved position older than the
 lookback start records the interval from that position to the lookback start
@@ -758,8 +759,8 @@ naturally, the distinct audits across all its chunks must also reach that total.
 At a continuation handoff to boundary `b`, the decrease between the two chunks'
 first-page totals counts the rows the next window no longer lists. The preceding
 chunk must have received at least that many distinct audits created after second
-`b`, plus those created within second `b` when the next chunk's first page
-(newest first) does not list that second again; otherwise the listing reports
+`b`, plus those created exactly at `b` when the next chunk's first page
+(newest first) does not list that instant again; otherwise the listing reports
 `archive_total_mismatch` and stops that tab. An archive whose `date_to` is
 inclusive re-lists the boundary second, so those audits count for the next window
 and cannot vouch for missing rows above it. Rows without an ID or usable creation
