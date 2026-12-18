@@ -870,8 +870,8 @@ async def test_current_total_checked_per_continuation_chunk(
         items = ([current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
                   for i in range(100)] if first_chunk else [current_audit(9999)])
         body = listing_page(request, items, workflow=CURRENT_TABS).json()
-        # A chunk that never ends naturally is not checked; the last one is.
-        body['total'] = 99999 if first_chunk else last_total
+        # A capped chunk is checked only through the tab total (3000 + 1 distinct).
+        body['total'] = 3001 if first_chunk else last_total
         return httpx.Response(200, json=body)
 
     client = await archive_client(current_server(handle), contract='current')
@@ -879,6 +879,27 @@ async def test_current_total_checked_per_continuation_chunk(
                                                continue_past_cap=True)
     assert client.listing_reason == reason
     assert rows is None if reason else len(rows) == 3001
+
+
+async def test_current_total_checked_across_chunks(archive_client):
+    def handle(request):
+        upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        if upper == 10001:
+            # Page 2 repeats page 1: the first chunk hides 100 audits.
+            index = 1 if page == 2 else page
+            items = [current_audit(index * 100 + i, created_at=10000 - index * 100 - i)
+                     for i in range(100)]
+            total = 3001
+        else:
+            items, total = [current_audit(9999)], 1
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = total
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 10001, require_complete=True,
+                                               continue_past_cap=True)
+    assert rows is None and client.listing_reason == 'archive_total_mismatch'
 
 
 async def test_current_total_counts_distinct_audits_within_a_tab(archive_client):

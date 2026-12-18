@@ -300,7 +300,10 @@ class KarakutuClient:
             status = partition if contract == 'legacy' else None
             upper, page, chunk_times, seen = date_to, 1, [], set()
             # Each chunk is its own window: its page-1 total counts distinct audits.
+            # The first chunk's total covers the whole tab window, so the tab's
+            # distinct audits across all chunks must reach it too.
             first_total, chunk_ids, chunk_anonymous = None, set(), 0
+            tab_total, tab_ids, tab_anonymous = None, set(), 0
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = audit_listing_params(contract, partition, date_from, upper, page)
                 outcome, retried = {}, False
@@ -368,14 +371,18 @@ class KarakutuClient:
                     if page == 1:
                         value = body.get('total')
                         first_total = value if type(value) is int else None
+                        if upper == date_to:
+                            tab_total = first_total
                 items = body['items']
                 for item in items:
                     if isinstance(item, dict):
                         audit_id = item.get('id')
                         if isinstance(audit_id, (str, int, float)):
                             chunk_ids.add(audit_id)
+                            tab_ids.add(audit_id)
                         else:
                             chunk_anonymous += 1
+                            tab_anonymous += 1
                 for item in items:
                     if not isinstance(item, dict):
                         reason = reason or 'archive_page_malformed'
@@ -410,8 +417,11 @@ class KarakutuClient:
                         'publish_date': art.get('publish_date'),
                     })
                 if len(items) < 100:
-                    if (contract == 'current' and first_total is not None
-                            and len(chunk_ids) + chunk_anonymous < first_total):
+                    if contract == 'current' and (
+                            (first_total is not None
+                             and len(chunk_ids) + chunk_anonymous < first_total)
+                            or (tab_total is not None
+                                and len(tab_ids) + tab_anonymous < tab_total)):
                         reason = reason or 'archive_total_mismatch'
                     break
                 if not continue_past_cap:
