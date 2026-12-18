@@ -202,6 +202,32 @@ def test_exposure_probability_counts_case_variants_unknown_prefixes_and_unlisted
     assert relevance.field_probabilities(stream)["exposure_not_none"] == pytest.approx(0.3)
 
 
+@pytest.mark.parametrize("word", ["nonetheless", "nonexistent", "None2"])
+def test_words_that_only_start_with_none_count_as_possible_exposure(word):
+    alternatives = [{"token": "none", "logprob": math.log(0.55)},
+                    {"token": word, "logprob": math.log(0.45)}]
+    q = relevance.field_probabilities(_one_exposure("none", alternatives))["exposure_not_none"]
+    assert q == pytest.approx(0.45)
+
+
+def test_none_with_trailing_syntax_still_counts_as_none():
+    alternatives = [{"token": "none", "logprob": math.log(0.9)},
+                    {"token": 'none".', "logprob": math.log(0.05)},
+                    {"token": "some", "logprob": math.log(0.05)}]
+    q = relevance.field_probabilities(_one_exposure("none", alternatives))["exposure_not_none"]
+    assert q == pytest.approx(0.05)
+
+
+def test_exposure_that_differs_from_the_validated_answer_leaves_every_field_unavailable():
+    measured = answer(relevant=True).model_copy(update={"exposure": "none",
+                                                         "exposes_powerful_party": False})
+    stream = logprobs_for(measured, (0.99, 0.001, 0.001), exposure_not_none=0.45)
+    validated = measured.model_copy(update={"exposure": "Fictional allegation."})
+    probabilities = relevance.field_probabilities(stream, validated)
+    assert all(value is None for value in probabilities.values())
+    assert relevance.decide(validated, probabilities).details["decision"] == "kept_no_confidence"
+
+
 def test_exposure_probability_accepts_an_opening_quote_in_the_value_token():
     alternatives = [{"token": ' "none', "logprob": math.log(0.95)},
                     {"token": ' "some', "logprob": math.log(0.05)}]

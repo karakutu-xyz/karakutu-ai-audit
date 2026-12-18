@@ -109,6 +109,48 @@ async def test_unchecked_related_removals_keep_low_interest_article_in_full_pipe
     assert decided(False).reasoning in findings
     assert 'Private failure body' not in str(result)
 
+
+
+async def test_unchecked_related_removals_sentence_survives_a_later_audit_failure(monkeypatch):
+    from types import SimpleNamespace
+    from audit.workflow import source, web_search
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='No catalog')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence(reason='No archive candidates')
+
+    async def rel(*args, **kwargs):
+        return decided(False)
+
+    async def related(*args, **kwargs):
+        return related_removals.RelatedRemovalsEvidence(reason='archive client disabled')
+
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(reasoning='No source evidence')
+
+    async def web(*args, **kwargs):
+        raise web_search.WebSearchModelFailure('Private model failure body')
+
+    for module, fn in ((classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, related), (source, src), (web_search, web)):
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                    source=None, web_search=None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=Article(
+            url='https://fictional.example/story', title='Fictional report',
+            content='Fabricated text')))
+    finally:
+        await engine.close()
+    response = result['response']
+    assert response['verdict'] == 'AUDIT_FAILED'
+    assert result['steps'][3]['output']['details']['kept_unchecked'] is True
+    assert ('the related-removals check could not run (archive client disabled), so the '
+            'article had stayed in the audit.') in response['findings']
+
 @pytest.mark.asyncio
 async def test_model_adapter_captures_complete_call_and_failure():
     from types import SimpleNamespace

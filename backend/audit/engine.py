@@ -388,6 +388,11 @@ class AuditEngine:
         cls = state.get('classification')
         if state.get('failure'):
             response = pipeline._audit_failed(state['failure'], stages=stages, classification=cls)
+            if state.get('related') and state['related'].kept_unchecked:
+                response.findings += (
+                    " The public-interest screen had judged this article out of scope, but the "
+                    f"related-removals check could not run ({state['related'].reason}), so the "
+                    "article had stayed in the audit.")
         elif state.get('low_interest'):
             response = pipeline._low_interest_response(
                 state['similarity'], state['relevance'], state['related'],

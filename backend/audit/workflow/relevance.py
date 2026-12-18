@@ -124,6 +124,13 @@ def _is_none_exposure(value) -> bool:
     return isinstance(value, str) and value.strip().strip('"\'.').lower() == "none"
 
 
+def _is_none_token(text: str) -> bool:
+    """A token that can only continue as the value "none": the word itself, then nothing or a
+    non-letter ("none", "none\"", "None."). "nonetheless" or "nonexistent" is not "none"."""
+    rest = text.lower()
+    return rest.startswith("none") and not rest[4:5].isalnum()
+
+
 def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     """Bound the unmeasured exposure branches from the emitted 'none' value token."""
     matches = list(re.finditer(r'"exposure"\s*:\s*"', text))
@@ -136,7 +143,7 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
         return None
     start, token = span
     chosen = _get(token, "token", "")
-    if not chosen[content_start - start:].lower().startswith("none"):
+    if not _is_none_token(chosen[content_start - start:]):
         return None
     own = _get(token, "logprob")
     if not isinstance(own, (int, float)) or not math.isfinite(own) or own > 0:
@@ -152,7 +159,7 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
         mass = max(raw, _SMALLEST_MASS)
         total += mass
         chosen_listed = chosen_listed or (alternative_text == chosen and raw > 0)
-        if alternative_text.lstrip().removeprefix('"').lower().startswith("none"):
+        if _is_none_token(alternative_text.lstrip().removeprefix('"')):
             none_mass += mass
         else:
             other_mass += mass
@@ -194,6 +201,10 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
     if len(pairs) != 1 or not isinstance(decoded, dict) or len(keys) != len(set(keys)) \
             or set(keys) != set(RelevanceAnswer.model_fields) \
             or any(text.count(f'"{key}"') != 1 for key in keys):
+        return probabilities
+    # The decision branches on the validated exposure; a token stream that says otherwise
+    # cannot supply its probabilities.
+    if answer is not None and decoded.get("exposure") != answer.exposure:
         return probabilities
     matches = {}
     for match in re.finditer(r'"(\w+)"\s*:\s*(true|false)', text):
