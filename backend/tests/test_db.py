@@ -529,3 +529,86 @@ def test_fill_poll_gaps_partial_ranges(database_url, start, end, remaining):
             (iso(lower), iso(upper)) for lower, upper in remaining]
     finally:
         store.close()
+
+
+def test_restart_retains_only_queued_poll_runs(database_url):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from audit.db import Run
+
+    store = Store(database_url)
+    workflow(store)
+    queued = []
+    interrupted = []
+    for origin, running in [
+            ("poll", False), ("article", False), ("poll", True),
+            ("article", True), ("poll", False)]:
+        run = store.create_run(workflow_id="wf_test", category="live",
+                               origin=origin, input=INPUT)
+        if running:
+            store.start_run(run["id"])
+        (queued if origin == "poll" and not running else interrupted).append(run["id"])
+        # Equal creation times exercise the stable id tiebreaker too.
+        with Session(store.engine) as session, session.begin():
+            session.execute(update(Run).where(Run.id == run["id"]).values(
+                created_at="2026-01-01T00:00:00+00:00"))
+    assert store.interrupt_incomplete() == sorted(queued)
+    for run_id in queued:
+        run = store.run(run_id)
+        assert run["status"] == "queued" and run["error"] is None
+    for run_id in interrupted:
+        run = store.run(run_id)
+        assert run["status"] == "failed"
+        assert run["error"]["code"] == "interrupted"
+    store.close()
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_requeue_clears_partial_execution_only(database_url, running):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from audit.db import Run
+
+    store = Store(database_url)
+    workflow(store)
+    run = create(store)
+    run_id = run["id"]
+    if running:
+        store.start_run(run_id)
+    store.append_step(run_id, {"name": "classification"})
+    with Session(store.engine) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_id).values(model={"partial": True}))
+    assert store.requeue_run(run_id)
+    saved = store.run(run_id)
+    assert saved["status"] == "queued"
+    assert saved["steps"] == [] and saved["model"] == {}
+    assert all(saved[key] is None for key in ("finished_at", "output", "verdict", "error"))
+    assert saved["input"] == run["input"] and saved["workflow_id"] == run["workflow_id"]
+    store.cancel_run(run_id)
+    assert not store.requeue_run(run_id)
+    assert store.run(run_id)["status"] == "cancelled"
+    assert not store.requeue_run("missing")
+    store.close()
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "manual", "reacted"])
+def test_withdraw_only_unreviewed_queued_poll_runs(database_url, state):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        run = store.create_run(
+            workflow_id="wf_test", category="live", input=INPUT,
+            origin="article" if state == "manual" else "poll")
+        run_id = run["id"]
+        if state == "running":
+            store.start_run(run_id)
+        if state == "reacted":
+            store.add_reaction(run_id, {
+                "reaction": "agree", "reviewer": "Invented reviewer", "note": "",
+                "expected_verdict": None})
+        saved = store.run(run_id)
+        assert store.withdraw_queued_run(run_id) == (state == "queued")
+        assert store.run(run_id) == (None if state == "queued" else saved)
+        assert not store.withdraw_queued_run("missing")
+    finally:
+        store.close()

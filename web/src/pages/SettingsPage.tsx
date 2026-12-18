@@ -47,6 +47,7 @@ const pollReasons: Record<PollHistoryReason, string> = {
   queue_paused: "Queue paused",
   model_disabled: "Model disabled",
   model_unavailable: "Model not reachable",
+  shutdown: "Service shutdown",
 };
 
 const gapCauses: Record<PollGapCause, string> = {

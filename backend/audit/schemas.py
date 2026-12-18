@@ -99,7 +99,7 @@ class SafeErrorResponse(BaseModel):
 PollReason = ArchiveState | Literal[
     "archive_page_failed", "archive_page_malformed", "archive_page_cap",
     "archive_error", "poll_error", "import_in_progress", "queue_paused",
-    "model_disabled", "model_unavailable"]
+    "model_disabled", "model_unavailable", "shutdown"]
 
 # Only saved history accepts the retired label and the fallback for unknown labels.
 PollHistoryReason = PollReason | Literal["archive_incomplete", "unknown_reason"]
@@ -215,6 +215,7 @@ class PollingStatus(BaseModel):
     source: dict[PollSettingName, Literal["env", "ui"]]
     interval_minutes: int = Field(ge=0, le=1440)
     auto_audit_enabled: bool
+    auto_audit_pause_reason: Literal["repeated_run_failures"] | None = None
     auto_audit_max_per_poll: int = Field(ge=1, le=50)
     last: PollCycle | None
     lookback_days: int = Field(ge=1, le=30)

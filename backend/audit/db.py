@@ -648,10 +648,16 @@ class Store:
     def close(self):
         self.engine.dispose()
 
-    def interrupt_incomplete(self):
+    def interrupt_incomplete(self) -> list[str]:
         with Session(self.engine) as session, session.begin():
-            session.execute(update(Run).where(Run.status.in_(["queued", "running"])).values(
-                status="failed", finished_at=now(), error={"code": "interrupted", "message": ERRORS["interrupted"]}))
+            resumable = (Run.origin == "poll") & (Run.status == "queued")
+            queued = list(session.scalars(select(Run.id).where(resumable)
+                                          .order_by(Run.created_at, Run.id)))
+            session.execute(update(Run).where(
+                Run.status.in_(["queued", "running"]), ~resumable).values(
+                    status="failed", finished_at=now(), error={
+                        "code": "interrupted", "message": ERRORS["interrupted"]}))
+            return queued
 
     def save_workflow(self, snapshot: dict) -> dict:
         with Session(self.engine) as session, session.begin():
@@ -712,6 +718,20 @@ class Store:
 
     def start_run(self, run_id: str):
         return self._update(run_id, statuses=("queued",), status="running")
+
+    def withdraw_queued_run(self, run_id: str) -> bool:
+        """Remove unstarted automatic work only when no review references it."""
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            result = session.execute(delete(Run).where(
+                Run.id == run_id, Run.status == "queued", Run.origin == "poll",
+                ~select(Reaction.id).where(Reaction.run_id == Run.id).exists()))
+            return result.rowcount > 0
+
+    def requeue_run(self, run_id: str) -> bool:
+        """Restart active work without changing its captured input or workflow."""
+        return self._update(run_id, status="queued", steps=[], model={},
+                            finished_at=None, output=None, verdict=None, error=None)
 
     def append_step(self, run_id: str, step: dict):
         with Session(self.engine) as session, session.begin():

@@ -308,3 +308,299 @@ async def test_model_change_during_check_or_read_is_checked(tmp_path, monkeypatc
         assert len(reads) == (route == "article")
         # Startup discovery, the first check, and for articles the re-check after the read.
         assert len(probes) == (3 if route == "article" else 2)
+
+
+@pytest.mark.parametrize("operator_cancel", [False, True])
+async def test_poll_waits_for_current_models_without_starting(
+        tmp_path, monkeypatch, operator_cancel):
+    from unittest.mock import Mock
+    from test_api import ModelEngine
+
+    engine = ModelEngine()
+    app = api.create_app(Settings(data_dir=tmp_path, model_enabled=True), engine)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def sleep(seconds):
+        assert seconds == api.POLL_MODEL_RETRY_SECONDS == 60
+        waiting.set()
+        await release.wait()
+
+    async with app.router.lifespan_context(app):
+        app.state.model_wait_sleep = sleep
+        store = app.state.store
+        start = Mock(wraps=store.start_run)
+        monkeypatch.setattr(store, "start_run", start)
+        ref = add_article(store, category="live")
+        run_id = app.state.poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        engine.models_error = "models_unavailable"
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert store.run(run_id)["status"] == "queued"
+        start.assert_not_called()
+        assert app.state.poller.consecutive_run_failures == 0
+        assert not app.state.semaphore.locked()
+        if operator_cancel:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                         base_url="http://testserver") as client:
+                response = await client.post(f"/api/runs/{run_id}/cancel")
+            assert response.status_code == 200
+            assert store.run(run_id)["status"] == "cancelled"
+            assert app.state.poller.consecutive_run_failures == 0
+        else:
+            engine.models_error = None
+            release.set()
+            await asyncio.wait_for(app.state.run_tasks[run_id], timeout=5)
+            assert store.run(run_id)["status"] == "succeeded"
+            assert start.call_count == 1
+            assert len(engine.received_models) == 1
+
+
+@pytest.mark.parametrize("failure", ["verdict", "exception"])
+@pytest.mark.parametrize("recover", [False, True])
+async def test_poll_outage_requeues_partial_run_with_bounded_retries(
+        tmp_path, failure, recover):
+    from test_api import ModelEngine
+
+    class OutageEngine(ModelEngine):
+        async def run(self, *args, **kwargs):
+            result = await super().run(*args, **kwargs)
+            if not recover or len(self.received_models) == 1:
+                self.models_error = "models_unavailable"
+                if failure == "exception":
+                    raise RuntimeError("PRIVATE fabricated model failure")
+                result["response"]["verdict"] = "AUDIT_FAILED"
+            return result
+
+    engine = OutageEngine()
+    app = api.create_app(Settings(data_dir=tmp_path, model_enabled=True), engine)
+    delays = []
+
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        ref = add_article(store, category="live")
+        run_id = app.state.poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        original = store.run(run_id)
+
+        async def sleep(seconds):
+            delays.append(seconds)
+            run = store.run(run_id)
+            assert run["status"] == "queued" and run["steps"] == []
+            assert run["model"] == {} and run["error"] is None
+            assert run["finished_at"] is None and run["output"] is None
+            assert run["verdict"] is None
+            assert run["input"] == original["input"]
+            assert run["workflow_id"] == original["workflow_id"]
+            assert app.state.poller.consecutive_run_failures == 0
+            assert not app.state.semaphore.locked()
+            engine.models_error = None
+            await asyncio.sleep(0)
+
+        app.state.model_wait_sleep = sleep
+        await asyncio.wait_for(app.state.run_tasks[run_id], timeout=5)
+        run = store.run(run_id)
+        assert delays == [60] * (1 if recover else 3)
+        assert len(engine.received_models) == (2 if recover else 4)
+        assert run["status"] == ("succeeded" if recover else "failed")
+        assert app.state.poller.consecutive_run_failures == (0 if recover else 1)
+        assert store.runs()["total"] == 1
+
+
+async def test_waiting_poll_is_withdrawn_after_model_assignment(
+        tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from test_api import ModelEngine
+
+    engine = ModelEngine()
+    app = api.create_app(Settings(
+        data_dir=tmp_path, model_enabled=True, api_auth_token=TOKEN), engine)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def sleep(_seconds):
+        waiting.set()
+        await release.wait()
+        release.clear()
+
+    async with app.router.lifespan_context(app):
+        app.state.model_wait_sleep = sleep
+        store = app.state.store
+        start = Mock(wraps=store.start_run)
+        outcome = AsyncMock()
+        monkeypatch.setattr(store, "start_run", start)
+        monkeypatch.setattr(app.state.poller, "record_run_outcome", outcome)
+        ref = add_article(store, category="live", archive_id="1", ref="ka-1")
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        engine.models_error = "models_unavailable"
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        workflow_id = store.run(run_id)["workflow_id"]
+        engine.models_error = None
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app),
+                base_url="http://testserver", headers=AUTH) as client:
+            response = await client.post("/api/models/steps", json={
+                "step": "source", "model": "fabricated-screen",
+                "author": "Invented reviewer"})
+        assert response.status_code == 200
+        assert app.state.workflow["id"] != workflow_id
+        # The captured model is available, but the current model must be ready.
+        original = engine.available_models
+
+        async def missing_current():
+            return ["fabricated"], None
+
+        engine.available_models = missing_current
+        waiting.clear()
+        release.set()
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        release.clear()
+        assert store.run(run_id)["status"] == "queued"
+        engine.available_models = original
+        task = app.state.run_tasks[run_id]
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert task.exception() is None
+        assert store.run(run_id) is None
+        assert ref in store.unaudited_archive_refs()
+        assert engine.received_models == []
+        start.assert_not_called()
+        outcome.assert_not_awaited()
+
+
+async def test_poll_outage_is_judged_by_the_captured_models(tmp_path, monkeypatch):
+    """A failure while the run's own model is gone is an outage, even when the
+    operator has already moved every step to an available model."""
+    from test_api import ModelEngine
+
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class SwapEngine(ModelEngine):
+        available = ["fabricated", "fabricated-screen"]
+
+        async def available_models(self):
+            return list(self.available), None
+
+        async def run(self, *args, **kwargs):
+            result = await super().run(*args, **kwargs)
+            started.set()
+            await release.wait()
+            result["response"]["verdict"] = "AUDIT_FAILED"
+            return result
+
+    engine = SwapEngine()
+    app = api.create_app(Settings(
+        data_dir=tmp_path, model_enabled=True, api_auth_token=TOKEN), engine)
+    async with app.router.lifespan_context(app):
+        app.state.model_wait_sleep = AsyncMock()
+        store = app.state.store
+        outcome = AsyncMock()
+        monkeypatch.setattr(app.state.poller, "record_run_outcome", outcome)
+        ref = add_article(store, category="live", archive_id="1", ref="ka-1")
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        task = app.state.run_tasks[run_id]
+        await asyncio.wait_for(started.wait(), timeout=5)
+        captured = store.workflow(store.run(run_id)["workflow_id"])
+        steps = captured["definition"]["models"]["steps"]
+        assert set(steps.values()) == {"fabricated"}
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app),
+                base_url="http://testserver", headers=AUTH) as client:
+            for step in steps:
+                response = await client.post("/api/models/steps", json={
+                    "step": step, "model": "fabricated-screen",
+                    "author": "Invented reviewer"})
+                assert response.status_code == 200
+        engine.available = ["fabricated-screen"]
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        # Re-queued as an outage, then withdrawn because its workflow is stale.
+        assert store.run(run_id) is None
+        assert ref in store.unaudited_archive_refs()
+        outcome.assert_not_awaited()
+
+
+async def test_poll_readiness_probe_does_not_hold_a_slot(tmp_path):
+    from test_api import ModelEngine
+
+    probing, answer = asyncio.Event(), asyncio.Event()
+
+    class SlowEngine(ModelEngine):
+        slow = False
+
+        async def available_models(self):
+            if self.slow:
+                probing.set()
+                await answer.wait()
+            return await super().available_models()
+
+    engine = SlowEngine()
+    app = api.create_app(Settings(
+        data_dir=tmp_path, model_enabled=True, max_concurrent_runs=1), engine)
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        ref = add_article(store, category="live")
+        engine.slow = True
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        task = app.state.run_tasks[run_id]
+        await asyncio.wait_for(probing.wait(), timeout=5)
+        assert not app.state.semaphore.locked()
+        assert store.run(run_id)["status"] == "queued"
+        engine.slow = False
+        answer.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert store.run(run_id)["status"] == "succeeded"
+
+
+async def test_poll_probes_again_after_a_long_wait_for_a_slot(
+        tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from test_api import ModelEngine
+
+    class CountingEngine(ModelEngine):
+        probes = 0
+
+        async def available_models(self):
+            self.probes += 1
+            return await super().available_models()
+
+    engine = CountingEngine()
+    app = api.create_app(Settings(
+        data_dir=tmp_path, model_enabled=True, max_concurrent_runs=1), engine)
+    now = [0.0]
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def sleep(_seconds):
+        waiting.set()
+        await release.wait()
+
+    async with app.router.lifespan_context(app):
+        app.state.model_ready_clock = lambda: now[0]
+        app.state.model_wait_sleep = sleep
+        store = app.state.store
+        start = Mock(wraps=store.start_run)
+        monkeypatch.setattr(store, "start_run", start)
+        ref = add_article(store, category="live")
+        await app.state.semaphore.acquire()  # Another audit holds the only slot.
+        before = engine.probes
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        task = app.state.run_tasks[run_id]
+        for _ in range(50):
+            if engine.probes > before:
+                break
+            await asyncio.sleep(0)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        # The model goes down while the run waits for the slot.
+        engine.models_error = "models_unavailable"
+        now[0] += api.POLL_READY_MAX_AGE_SECONDS + 1
+        app.state.semaphore.release()
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert store.run(run_id)["status"] == "queued"
+        start.assert_not_called()
+        assert not app.state.semaphore.locked()
+        engine.models_error = None
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert store.run(run_id)["status"] == "succeeded"
+        assert start.call_count == 1

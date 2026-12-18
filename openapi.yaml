@@ -924,6 +924,7 @@ components:
             - queue_paused
             - model_disabled
             - model_unavailable
+            - shutdown
             type: string
           - type: "null"
           title: Reason
@@ -1055,6 +1056,7 @@ components:
             - queue_paused
             - model_disabled
             - model_unavailable
+            - shutdown
             type: string
           - enum:
             - archive_incomplete
@@ -1214,6 +1216,12 @@ components:
           minimum: 1.0
           title: Auto Audit Max Per Poll
           type: integer
+        auto_audit_pause_reason:
+          anyOf:
+          - const: repeated_run_failures
+            type: string
+          - type: "null"
+          title: Auto Audit Pause Reason
         enabled:
           title: Enabled
           type: boolean

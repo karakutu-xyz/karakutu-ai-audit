@@ -136,7 +136,7 @@ export type SearchState =
 export type PollReason = ArchiveState | "archive_error" | "poll_error"
   | "archive_page_failed" | "archive_page_malformed" | "archive_page_cap"
   | "import_in_progress" | "queue_paused"
-  | "model_disabled" | "model_unavailable";
+  | "model_disabled" | "model_unavailable" | "shutdown";
 
 // Retired and unknown labels are accepted only when reading saved history.
 export type PollHistoryReason = PollReason | "archive_incomplete" | "unknown_reason";
@@ -198,6 +198,7 @@ export interface PollingStatus {
   source: Record<PollSettingName, "env" | "ui">;
   interval_minutes: number;
   auto_audit_enabled: boolean;
+  auto_audit_pause_reason?: "repeated_run_failures" | null;
   auto_audit_max_per_poll: number;
   last: PollCycle | null;
   lookback_days: number;

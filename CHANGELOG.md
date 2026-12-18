@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Preserve queued automatic audits across graceful restarts when their workflow
+  is still current; withdraw stale work for fresh intake. Wait through model
+  outages with bounded re-queues, and persistently pause auto-audit after three
+  consecutive failures, retrying failed pause writes and honoring enable resets.
+  Record shutdown cycles in polling history and retain sweep progress on early
+  exits, exceptions and cancellation.
+
 - Polling no longer refreshes an article that already has a run, and an automatic
   audit cannot start on an article that an Import just merged with an earlier run.
   The archive listing stops overwriting a title once the article's text was read.
