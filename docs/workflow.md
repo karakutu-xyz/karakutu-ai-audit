@@ -380,10 +380,12 @@ maintained from the archive's own removal records later. Any edit to them or to 
 changes what gets closed: re-measure before merging. The source default's SHA-256 is pinned in
 a test for that reason.
 
-Measured with the shipped prompt, the reference line and this decision rule at the 0.90
-cutoff, identical in forward and reverse run order: on 78 unseen archive cases (44 human
-discards, 34 censored) 30 discards closed and no censored article; on the 108-case iteration
-set (77 / 31) 46 discards closed and no censored article. Relevance cannot separate
+Measured with the shipped prompt, the reference line and this decision rule (the whole-chain
+bound) at the 0.90 cutoff: on 78 unseen archive cases (44 human discards, 34 censored) 27
+discards closed and no censored article; on the 108-case iteration set (77 / 31) 42 discards
+closed and no censored article. The earlier product rule closed 30 and 46 on the same
+probabilities; the difference is discards whose "no powerful party" or exposure "none" answer
+was itself unsure. The most likely censored case stays at P(out) 0.78, below the cutoff. Relevance cannot separate
 discards that themselves expose a powerful party or touch a restricted subject; those need
 removal evidence from the later steps.
 
