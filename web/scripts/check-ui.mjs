@@ -1317,8 +1317,8 @@ test("API provider replaces the query cache before rendering a new mode or token
     },
     {
       window: {
-        setInterval(callback) { return timers.push(callback); },
-        clearInterval() {},
+        setTimeout(callback) { return timers.push(callback); },
+        clearTimeout() {},
       },
     },
   );
@@ -1326,6 +1326,8 @@ test("API provider replaces the query cache before rendering a new mode or token
     () => provider.ApiProvider({ children: null }).props.value,
   );
   let api = renderProvider();
+  // A slow status answer is not cut short: the next read waits for it.
+  assert.equal(timers.length, 0);
   const initialCache = api.runsCache;
   initialCache.set("/api/runs?limit=50", { items: [baseRun], total: 1 });
   requests.at(-1).resolve({ mode: "live" });

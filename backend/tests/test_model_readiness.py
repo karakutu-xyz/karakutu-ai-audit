@@ -215,3 +215,96 @@ async def test_test_mode_readiness_remains_offline(tmp_path, monkeypatch):
             assert (await client.get("/api/status")).json()["model_state"] == "disabled"
             assert (await client.post("/api/benchmarks/runs", json=BODY)).status_code == 202
         engine.available_models.assert_not_awaited()
+
+
+async def test_snapshot_save_failure_keeps_model_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setattr(api, "MODEL_DISCOVERY_RETRY_SECONDS", 0.001)
+    monkeypatch.setattr(api, "MODEL_DISCOVERY_MAX_RETRY_SECONDS", 0.001)
+    ready = False
+
+    def handler(request):
+        return httpx.Response(200, json={"data": (
+            [{"id": "fabricated-chat"}] if ready else [])})
+
+    config = Settings(data_dir=tmp_path, model_enabled=True, api_auth_token=TOKEN)
+    engine = AuditEngine(config.engine_config(), client=client_for(handler))
+    app = api.create_app(config, engine)
+    async with app.router.lifespan_context(app):
+        app.state.queue_paused = True
+        app.state.queue_open.clear()
+        task, = app.state.tasks
+        store = app.state.store
+        real_save = store.save_workflow
+        failures = []
+        allow_save = asyncio.Event()
+
+        def save(snapshot):
+            if not allow_save.is_set():
+                failures.append(snapshot["definition"]["models"]["default"])
+                raise RuntimeError("PRIVATE fabricated write failure")
+            return real_save(snapshot)
+
+        monkeypatch.setattr(store, "save_workflow", save)
+        ready = True
+        for _ in range(500):
+            if failures:
+                break
+            await asyncio.sleep(0.002)
+        assert failures and failures[0] == "fabricated-chat"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url="http://testserver", headers=AUTH) as client:
+            assert engine.model_pending
+            assert app.state.model_defaults["default"] == "auto"
+            assert (await client.get("/api/status")).json()["model_state"] == "unavailable"
+            refused = await client.post("/api/benchmarks/runs", json=BODY)
+            assert refused.status_code == 503
+            allow_save.set()
+            await asyncio.wait_for(task, timeout=5)
+            assert app.state.workflow["definition"]["models"]["default"] == "fabricated-chat"
+            assert (await client.get("/api/status")).json()["model_state"] == "ready"
+            assert (await client.post("/api/benchmarks/runs", json=BODY)).status_code == 202
+        assert store.runs()["total"] == 1
+
+
+@pytest.mark.parametrize("route", ["benchmark", "article"])
+async def test_model_change_during_check_or_read_is_checked(tmp_path, monkeypatch, route):
+    probes = []
+
+    def handler(request):
+        probes.append(1)
+        if route == "benchmark" and len(probes) == 2:
+            # An operator assigns an unlisted model while the first readiness probe runs.
+            app.state.model_assignments = {**app.state.model_assignments,
+                                           "source": "fabricated-missing"}
+        return httpx.Response(200, json={"data": [{"id": "fabricated-chat"}]})
+
+    config = Settings(data_dir=tmp_path, model_enabled=True, api_auth_token=TOKEN)
+    engine = AuditEngine(config.engine_config(), client=client_for(handler))
+    app = api.create_app(config, engine)
+    async with app.router.lifespan_context(app):
+        assert not engine.model_pending
+        app.state.queue_paused = True
+        app.state.queue_open.clear()
+        ref = add_article(app.state.store, category="live", content="", archive_id="1",
+                          ref="ka-1")
+        reads = []
+
+        async def read_and_reassign(_archive_id):
+            reads.append(1)
+            app.state.model_assignments = {**app.state.model_assignments,
+                                           "source": "fabricated-missing"}
+            return None
+
+        monkeypatch.setattr(engine.archive, "enabled", True)
+        monkeypatch.setattr(engine.archive, "get_article", read_and_reassign)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url="http://testserver", headers=AUTH) as client:
+            path = ("/api/benchmarks/runs" if route == "benchmark"
+                    else f"/api/articles/{ref}/audit")
+            response = await client.post(path, json=BODY)
+        assert response.status_code == 503
+        assert response.json() == {"error": {"code": "model_unavailable"}}
+        assert app.state.store.runs()["total"] == 0
+        assert len(reads) == (route == "article")
+        # Startup discovery, the first check, and for articles the re-check after the read.
+        assert len(probes) == (3 if route == "article" else 2)
