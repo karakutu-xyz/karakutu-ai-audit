@@ -55,11 +55,17 @@ def archive_output(path, body):
     if path == '/audits' and isinstance(body, dict):
         result['items'] = len(body.get('items') or [])
     elif (path == '/articles' or path.startswith('/articles/')) and isinstance(body, dict):
-        if 'id' in body:
-            result.update({key: _scalar(body.get(key)) for key in ('id', 'title', 'publish_date')})
-            result['url'] = _scalar(body.get('link') or body.get('url'))
-        if isinstance(body.get('news_text'), str):
-            result['news_text'] = text_summary(body['news_text'])
+        article, text = body, body.get('news_text')
+        if isinstance(body.get('article'), dict):
+            article = body['article']
+            latest = body.get('latest_version')
+            text = latest.get('news_text') if isinstance(latest, dict) else None
+        if 'id' in article:
+            result.update({key: _scalar(article.get(key)) for key in
+                           ('id', 'title', 'publish_date')})
+            result['url'] = _scalar(article.get('link') or article.get('url'))
+        if isinstance(text, str):
+            result['news_text'] = text_summary(text)
     return {'summary': result}
 
 

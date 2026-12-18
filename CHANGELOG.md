@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Support both legacy and current Karakutu archive reads. Detect and remember
+  the listing contract, scan all current tabs, and normalize nested articles,
+  similarity results and string statuses while preserving stored status codes.
+
 - Start the live API while automatic model discovery is unavailable and retry in
   the background. Report model readiness in status and refuse audits with HTTP 503
   until the model is available. Settings shows the model as not reachable and search

@@ -288,7 +288,8 @@ async def test_client_audit_path_and_identity(body, expected):
 
     client.http = httpx.AsyncClient(transport=httpx.MockTransport(reply))
     try:
-        assert (await client.audit_for_article("7")) == (body if expected else None)
+        assert (await client.audit_for_article("7")) == (
+            {**body, "status": body.get("status")} if expected else None)
         assert paths == ["/audits/by-article/7"]
         for invalid in ("bad", None, "7.2", 7.2):
             assert await client.audit_for_article(invalid) is None
@@ -299,8 +300,10 @@ async def test_client_audit_path_and_identity(body, expected):
 
 async def test_listing_copies_decision_updated_at():
     client = KarakutuClient("https://archive.example")
+    client.audit_contract = "legacy"
 
-    async def get(path, params):
+    async def get(path, params, outcome):
+        outcome["status"] = 200
         return {"items": [{"id": 12, "decision": "censored", "updated_at": 123,
                            "article": {"id": 7, "link": "https://news.example/a7"}}]}
 

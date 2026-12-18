@@ -112,6 +112,13 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    must be able to read the wallet; do not make it world-readable. See
    [archive configuration](configuration.md#archive-read-state).
 
+   To point the stack at another archive for a while, such as a development
+   server, pass the address when starting instead of editing `.env`:
+   `ARCHIVE_BASE_URL=https://archive.example/api make live`. The calling shell's
+   value wins over `.env`; run `make live` without it to go back. The client
+   reads both the older (0.2.81-beta) and the newer (0.2.92-beta) archive API
+   versions; see [archive import](data-and-api.md#read-only-archive-import-and-detail-enrichment).
+
    In `GET /api/status` (with a bearer token when configured),
    `archive_reads_enabled` indicates that an endpoint is configured and
    `archive` reports its state, including `ok` or

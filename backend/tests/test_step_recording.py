@@ -127,6 +127,7 @@ def offline_recording(monkeypatch):
                                          'title': 'Transient paid hit title',
                                          'description': 'Transient paid hit snippet'}]},
                 })))
+        engine.archive.audit_contract = "legacy"
         await engine.archive.http.aclose()
         engine.archive.http = httpx.AsyncClient(transport=httpx.MockTransport(archive))
         engine.catalog = ConceptCatalog([

@@ -626,6 +626,60 @@ failed query. These descriptions do not change verdicts, thresholds or prompts.
 
 ### Read-only archive import and detail enrichment
 
+The GET-only client supports Karakutu Server 0.2.81-beta (legacy, production)
+and 0.2.92-beta (current). Each client starts with an unknown listing contract.
+It first requests `/audits` with legacy `view=public` and an integer `status`,
+the date window, page, page size 100 and descending `created_at` order. Legacy
+also accepts `tab` and defaults to `view=workflow`, returning HTTP 200 inbox
+rows with `audit_status` instead of public audit rows with `status`. Starting
+with legacy parameters avoids mistaking that workflow view for the current
+contract; a current archive rejects those parameters with HTTP 422.
+
+Each listing call keeps its own contract and request outcomes, independently
+of concurrent listings and article reads. HTTP 422 triggers one fallback on
+that page while the call has no accepted contract, or on its first request
+with a cached contract. A cached current contract also falls back when a
+legacy workflow response is recognized, including an empty inbox's legacy
+tab counts. An accepted HTTP 200 body selects and caches the contract and
+restarts its partitions. This lets a client heal after an archive upgrade or
+downgrade in the same call. Against a stable current archive, sequential
+calls incur one HTTP 422 per client lifetime; concurrent first-use calls
+each negotiate independently. Later calls use cached tabs.
+If neither contract answers, an unknown contract stays unknown and the
+existing failure reason applies. Polling still retries a failed page once,
+using the fallback parameters if that request failed; the retry does not
+repeat the contract fallback.
+
+Current listings read every tab, without a status filter: `to_review`,
+`in_progress`, `ready_to_publish`, `republished`, then `closed`. Tab membership
+is undocumented, so the client de-duplicates audit IDs across tabs, keeping
+the first observation. Legacy listings continue to iterate the requested
+integer statuses. Page caps, continuation chunks and coverage diagnostics
+apply independently to each tab or legacy status. Current status strings map
+to the existing stored codes: `pending` = 0, `skipped` = 1, `in_review` = 2,
+`investigated` = 3 and `published` = 4. Publisher objects become their display
+name, falling back to their slug; legacy publisher strings pass through.
+
+Article and similarity reads accept either response shape independently of
+the listing contract. Current article reads nest identity and metadata under
+`article`, with body text in `latest_version.news_text`; the client projects
+them onto the existing article fields and maps version `id` to `details_id`.
+Nullable text becomes empty text, and expanded checks remain at the top level
+for removal-date detection. Current similarity responses use `items`, with
+each candidate under `article` and its scores alongside it; legacy responses
+use flat `articles`. A malformed similarity item is skipped individually.
+By-article audit reads also normalize string statuses to the stored integers.
+
+Current listing items have no `updated_at`. Their initial decisions can be
+imported, but once a dated decision revision is known, an undated listing
+cannot replace it. Later dated revisions come from the existing by-article
+decision refresh. Keeping legacy support matters: current-only listing
+requests can select the legacy workflow view or receive HTTP 422 on production,
+breaking polling and Import.
+A reader that only accepted nested current bodies would also reject flat
+production article reads, silently losing archive text, similarity leads and
+related-removal evidence.
+
 `POST /api/articles/import` accepts a `days` query parameter (default 30, range 1–90).
 It calls the archive's paginated `audits_created_between` listing for that date window
 and imports URL/title/publisher display name/publication date and archive ID as live
