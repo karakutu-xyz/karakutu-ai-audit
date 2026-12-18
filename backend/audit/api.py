@@ -44,6 +44,8 @@ from audit.schemas import (
 from audit.workflow.prompt_registry import DEFAULTS, REGISTRY, validation_codes
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
+POLL_MODEL_RETRY_SECONDS = 60
+POLL_INFRA_RETRIES = 3
 MODEL_DISCOVERY_RETRY_SECONDS = 10
 MODEL_DISCOVERY_MAX_RETRY_SECONDS = 300
 
@@ -280,7 +282,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             app.state.article_fill_attempts = {}
             app.state.article_fill_failures = {}
             app.state.article_fill_clock = time.monotonic
-            store.interrupt_incomplete()
+            resume_ids = store.interrupt_incomplete()
             if test_mode:
                 # After interrupt_incomplete, so demo runs keep their queued/running state.
                 seed_demo_data(settings.database_url)
@@ -294,6 +296,18 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 model_ready=model_ready,
                 model_signature=model_signature)
             await app.state.poller.load_state()
+            for run_id in resume_ids:
+                run = store.run(run_id)
+                snapshot = store.workflow(run["workflow_id"])
+                try:
+                    request = AuditRequest.model_validate(run["input"])
+                    definition = snapshot["definition"] if snapshot else None
+                    if definition is None:
+                        raise ValueError("missing_workflow")
+                except (ValueError, TypeError):
+                    store.fail_run(run_id, "interrupted")
+                    continue
+                schedule_run(run, request, definition)
             if app.state.poller.can_run:
                 enable_cycle_log()
                 task = asyncio.create_task(app.state.poller.run())
@@ -449,18 +463,18 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                     "error": {"code": "model_unavailable"}}), checked
         return None, checked
 
-    async def model_ready():
+    async def model_ready(needed: set[str] | None = None):
         if test_mode or not settings.model_enabled:
             return "model_disabled"
-        if getattr(app.state.audit_engine, "model_pending", False):
+        if (getattr(app.state.audit_engine, "model_pending", False)
+                and (needed is None or "auto" in needed)):
             return "model_unavailable"
-        # Every model the current workflow uses must be listed; an answering server
-        # without them cannot run an audit either.
+        # Probe the captured models when supplied, otherwise the current workflow.
         try:
             available, error = await available_models()
         except Exception:
             return "model_unavailable"
-        needed = set(current_models()["steps"].values())
+        needed = set(current_models()["steps"].values()) if needed is None else needed
         if error is not None or not available or not needed <= set(available):
             return "model_unavailable"
         return None
@@ -623,47 +637,80 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return Response(content=json.dumps(RunDetail.model_validate(result).model_dump(mode="json"), ensure_ascii=False, indent=2), media_type="application/json",
                         headers={"Content-Disposition": f'attachment; filename="{result["id"]}.json"'})
 
-    async def execute_run(run_id: str, request: AuditRequest, definition: dict):
+    async def execute_run(run_id: str, request: AuditRequest, definition: dict,
+                          origin: str):
         store = app.state.store
+        poll = origin == "poll"
+        retries = 0
         try:
+            needed = set(definition["models"]["steps"].values())
             while True:
                 await app.state.queue_open.wait()
                 async with app.state.semaphore:
                     # A pause can arrive while this task waits for a slot.
                     if app.state.queue_paused:
                         continue
-                    if not store.start_run(run_id):
-                        return
+                    if poll and await model_ready(needed) == "model_unavailable":
+                        wait_for_model = True
+                    else:
+                        wait_for_model = False
+                        # Readiness probes yield; a queue pause may have arrived.
+                        if app.state.queue_paused:
+                            continue
+                        if not store.start_run(run_id):
+                            return
 
-                    async def on_step(step):
-                        store.append_step(run_id, step)
+                        async def on_step(step):
+                            store.append_step(run_id, step)
 
-                    result = await app.state.audit_engine.run(
-                        request, on_step=on_step, prompts=definition["prompts"],
-                        models=definition["models"])
-                    store.complete_run(run_id, result)
-                    return
+                        try:
+                            result = await app.state.audit_engine.run(
+                                request, on_step=on_step,
+                                prompts=definition["prompts"],
+                                models=definition["models"])
+                            failed = (result["response"].get("verdict")
+                                      == "AUDIT_FAILED")
+                        except Exception:
+                            # Never retain raw engine errors, even during outages.
+                            result, failed = None, True
+                        if (poll and failed and retries < POLL_INFRA_RETRIES
+                                and await model_ready(needed) == "model_unavailable"):
+                            if not store.requeue_run(run_id):
+                                return
+                            retries += 1
+                            wait_for_model = True
+                        else:
+                            if result is None:
+                                store.fail_run(run_id)
+                            else:
+                                store.complete_run(run_id, result)
+                            if poll:
+                                await app.state.poller.record_run_outcome(failed=failed)
+                            return
+                if wait_for_model:
+                    # Waiting for infrastructure must not hold an execution slot.
+                    sleep = getattr(app.state, "model_wait_sleep", asyncio.sleep)
+                    await sleep(POLL_MODEL_RETRY_SECONDS)
         except asyncio.CancelledError:
             if run_id in app.state.operator_cancels:
                 store.cancel_run(run_id)
+            elif poll:
+                store.requeue_run(run_id)
             else:
                 store.fail_run(run_id, "interrupted")
             raise
         except Exception:
             # Never store or log raw exception text; model/server exceptions can
             # contain article content, prompts or authorization information.
-            store.fail_run(run_id)
+            run = store.run(run_id)
+            if run and run["status"] in {"queued", "running"}:
+                store.fail_run(run_id)
+                if poll:
+                    await app.state.poller.record_run_outcome(failed=True)
 
-    def submit(body: RunInput | None, category: str, origin: str, article_ref: str | None = None):
-        workflow = app.state.workflow
-        run = app.state.store.create_run(
-            workflow_id=workflow["id"], category=category, origin=origin,
-            input=body.model_dump(mode="json", include={"removed_article", "similar_articles"}) if body else {},
-            label=body.label if body else None,
-            expected_verdict=body.expected_verdict.value if body and body.expected_verdict else None,
-            synthetic=not settings.model_enabled, article_ref=article_ref)
-        request = AuditRequest.model_validate(run["input"])
-        task = asyncio.create_task(execute_run(run["id"], request, workflow["definition"]))
+    def schedule_run(run: dict, request: AuditRequest, definition: dict):
+        task = asyncio.create_task(execute_run(
+            run["id"], request, definition, run["origin"]))
         app.state.tasks.add(task)
         app.state.run_tasks[run["id"]] = task
 
@@ -677,6 +724,20 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 completed.exception()
 
         task.add_done_callback(task_finished)
+
+    def submit(body: RunInput | None, category: str, origin: str,
+               article_ref: str | None = None):
+        workflow = app.state.workflow
+        run = app.state.store.create_run(
+            workflow_id=workflow["id"], category=category, origin=origin,
+            input=body.model_dump(mode="json", include={
+                "removed_article", "similar_articles"}) if body else {},
+            label=body.label if body else None,
+            expected_verdict=(body.expected_verdict.value
+                              if body and body.expected_verdict else None),
+            synthetic=not settings.model_enabled, article_ref=article_ref)
+        request = AuditRequest.model_validate(run["input"])
+        schedule_run(run, request, workflow["definition"])
         return lean_result(run)
 
     async def cancel_active_run(run_id: str) -> dict | None:

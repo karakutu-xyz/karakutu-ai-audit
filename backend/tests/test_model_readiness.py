@@ -308,3 +308,99 @@ async def test_model_change_during_check_or_read_is_checked(tmp_path, monkeypatc
         assert len(reads) == (route == "article")
         # Startup discovery, the first check, and for articles the re-check after the read.
         assert len(probes) == (3 if route == "article" else 2)
+
+
+@pytest.mark.parametrize("operator_cancel", [False, True])
+async def test_poll_waits_for_captured_models_without_starting(
+        tmp_path, monkeypatch, operator_cancel):
+    from unittest.mock import Mock
+    from test_api import ModelEngine
+
+    engine = ModelEngine()
+    app = api.create_app(Settings(data_dir=tmp_path, model_enabled=True), engine)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def sleep(seconds):
+        assert seconds == api.POLL_MODEL_RETRY_SECONDS == 60
+        waiting.set()
+        await release.wait()
+
+    async with app.router.lifespan_context(app):
+        app.state.model_wait_sleep = sleep
+        store = app.state.store
+        start = Mock(wraps=store.start_run)
+        monkeypatch.setattr(store, "start_run", start)
+        ref = add_article(store, category="live")
+        run_id = app.state.poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        engine.models_error = "models_unavailable"
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert store.run(run_id)["status"] == "queued"
+        start.assert_not_called()
+        assert app.state.poller.consecutive_run_failures == 0
+        assert not app.state.semaphore.locked()
+        if operator_cancel:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                         base_url="http://testserver") as client:
+                response = await client.post(f"/api/runs/{run_id}/cancel")
+            assert response.status_code == 200
+            assert store.run(run_id)["status"] == "cancelled"
+            assert app.state.poller.consecutive_run_failures == 0
+        else:
+            # Current assignments differ; this queued run still needs only fabricated.
+            app.state.model_assignments = {"source": "unlisted-fabricated"}
+            engine.models_error = None
+            release.set()
+            await asyncio.wait_for(app.state.run_tasks[run_id], timeout=5)
+            assert store.run(run_id)["status"] == "succeeded"
+            assert start.call_count == 1
+            assert len(engine.received_models) == 1
+
+
+@pytest.mark.parametrize("failure", ["verdict", "exception"])
+@pytest.mark.parametrize("recover", [False, True])
+async def test_poll_outage_requeues_partial_run_with_bounded_retries(
+        tmp_path, failure, recover):
+    from test_api import ModelEngine
+
+    class OutageEngine(ModelEngine):
+        async def run(self, *args, **kwargs):
+            result = await super().run(*args, **kwargs)
+            if not recover or len(self.received_models) == 1:
+                self.models_error = "models_unavailable"
+                if failure == "exception":
+                    raise RuntimeError("PRIVATE fabricated model failure")
+                result["response"]["verdict"] = "AUDIT_FAILED"
+            return result
+
+    engine = OutageEngine()
+    app = api.create_app(Settings(data_dir=tmp_path, model_enabled=True), engine)
+    delays = []
+
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        ref = add_article(store, category="live")
+        run_id = app.state.poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        original = store.run(run_id)
+
+        async def sleep(seconds):
+            delays.append(seconds)
+            run = store.run(run_id)
+            assert run["status"] == "queued" and run["steps"] == []
+            assert run["model"] == {} and run["error"] is None
+            assert run["finished_at"] is None and run["output"] is None
+            assert run["verdict"] is None
+            assert run["input"] == original["input"]
+            assert run["workflow_id"] == original["workflow_id"]
+            assert app.state.poller.consecutive_run_failures == 0
+            assert not app.state.semaphore.locked()
+            engine.models_error = None
+            await asyncio.sleep(0)
+
+        app.state.model_wait_sleep = sleep
+        await asyncio.wait_for(app.state.run_tasks[run_id], timeout=5)
+        run = store.run(run_id)
+        assert delays == [60] * (1 if recover else 3)
+        assert len(engine.received_models) == (2 if recover else 4)
+        assert run["status"] == ("succeeded" if recover else "failed")
+        assert app.state.poller.consecutive_run_failures == (0 if recover else 1)
+        assert store.runs()["total"] == 1

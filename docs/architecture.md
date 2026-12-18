@@ -67,9 +67,14 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
 6. An operator may stop a queued/running audit as terminal `cancelled`, without a
    verdict or output. Queue pause holds queued work and leaves running work alone;
    it resets on restart. See [run controls](data-and-api.md#run-and-queue-controls).
-7. If the process stops mid-run, the next start marks the run `failed` with error
-   `interrupted` (`Store.interrupt_incomplete` in [`db.py`](../backend/audit/db.py#L288)). Runs are
-   never replayed silently; submit again to retry.
+7. Graceful shutdown returns automatic (`poll`) work to `queued`; startup resumes
+   queued poll runs with their captured workflow. A poll run still `running` after
+   a crash becomes `failed` / `interrupted` and counts as its automatic attempt.
+   Other incomplete runs also fail with `interrupted`; submit again to retry.
+   Poll runs wait queued for their captured models and can re-queue up to three
+   times per process after a failure during a model outage. Three consecutive
+   failed poll runs persistently disable auto-audit. See
+   [Archive polling](data-and-api.md#archive-polling).
 
 ## The six steps
 

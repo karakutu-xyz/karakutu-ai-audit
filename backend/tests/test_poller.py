@@ -81,6 +81,8 @@ async def test_model_change_during_reads_is_checked_before_submit(tmp_path, chan
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         poller, probes = app.state.poller, []
+        # This test checks submission; leave execution behind the queue gate.
+        app.state.queue_open.clear()
 
         async def available_models():
             probes.append(dict(app.state.model_assignments))
@@ -134,6 +136,8 @@ async def test_model_readiness_keeps_import_but_gates_queue(tmp_path, caplog, mo
     async with service(tmp_path, auto_audit_enabled=True,
                        model_enabled=model != "disabled") as (app, archive, _):
         calls = []
+        # Isolate intake readiness from the execution-time probe on queued runs.
+        app.state.queue_open.clear()
 
         async def available_models():
             calls.append(True)
@@ -194,6 +198,7 @@ async def test_register_only_and_status_and_windows(tmp_path):
         ) as client:
             status = (await client.get("/api/status")).json()["polling"]
         assert status == {"enabled": True, "interval_minutes": 5, "auto_audit_enabled": False,
+                          "auto_audit_pause_reason": None,
                           "auto_audit_max_per_poll": 5, "last": cycle,
                           "lookback_days": 7, "last_success_at": stamp.isoformat(),
                           "history": [{**cycle, "updated": 0}], "gaps": [],
@@ -438,6 +443,7 @@ async def test_dormant_task_when_off_and_no_task_when_unavailable(tmp_path, case
         poller = app.state.poller
         assert poller.status() == {
             "enabled": False, "interval_minutes": 0, "auto_audit_enabled": False,
+            "auto_audit_pause_reason": None,
             "auto_audit_max_per_poll": 5, "last": None,
             "lookback_days": 7, "history": [], "last_success_at": None, "gaps": [],
             "polling_enabled": case != "off", "paused": case == "off", "running": False,
@@ -2434,3 +2440,61 @@ async def test_partial_import_never_fills_unknown_coverage(tmp_path, reason, cov
         assert response.status_code == 200 and response.json()["imported"] == 8
         assert app.state.poller.status()["gaps"] == before
         assert app.state.store.poll_status()["gaps"] == before
+
+
+@pytest.mark.parametrize("save_fails", [False, True])
+async def test_cancelled_cycle_records_shutdown_history(tmp_path, monkeypatch, save_fails):
+    async with service(tmp_path) as (app, archive, _):
+        entered = asyncio.Event()
+
+        async def listing(*args, **kwargs):
+            entered.set()
+            await asyncio.Event().wait()
+
+        archive.audits_created_between = listing
+        store = app.state.store
+        if save_fails:
+            def fail(*args):
+                raise RuntimeError("PRIVATE history write failure")
+            monkeypatch.setattr(store, "save_poll_cycle", fail)
+        task = asyncio.create_task(app.state.poller.run_cycle())
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        cycle = app.state.poller.history[0]
+        assert cycle["outcome"] == "skipped" and cycle["reason"] == "shutdown"
+        assert cycle["finished_at"] is not None
+        assert cycle["history_error"] == save_fails
+        if not save_fails:
+            assert store.poll_status()["history"][0] == cycle
+            # The typed response preserves the shutdown label.
+            from audit.schemas import PollHistoryCycle
+            assert PollHistoryCycle.model_validate(cycle).reason == "shutdown"
+
+
+@pytest.mark.parametrize("exit_at", ["before_read", "after_read"])
+async def test_sweep_keeps_position_on_queue_pause(tmp_path, monkeypatch, exit_at):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=5) as (app, archive, _):
+        poller = app.state.poller
+        poller.sweep_after = "ka-3"
+        original = app.state.store.unaudited_archive_refs
+        if exit_at == "before_read":
+            def candidates():
+                refs = original()
+                app.state.queue_paused = True
+                return refs
+            monkeypatch.setattr(app.state.store, "unaudited_archive_refs", candidates)
+        else:
+            read = archive.get_article
+
+            async def pause_during_read(article_id):
+                app.state.queue_paused = True
+                return await read(article_id)
+            archive.get_article = pause_during_read
+        cycle = await poller.run_cycle()
+        assert cycle["reason"] == "queue_paused"
+        assert poller.sweep_after == ("ka-3" if exit_at == "before_read" else "ka-4")
+        assert cycle["queued"] == 0
+        assert archive.reads == ([] if exit_at == "before_read" else ["4"])

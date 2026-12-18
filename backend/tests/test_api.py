@@ -1414,3 +1414,165 @@ def test_url_owned_article_result_includes_attached_archive_identity(tmp_path, d
         assert response.status_code == 200
         assert response.json()["article"]["ref"] == ref
         assert response.json()["article"]["archive_id"] == "42"
+
+
+async def await_run_tasks(app):
+    tasks = list(app.state.run_tasks.values())
+    assert tasks
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=5)
+
+
+@pytest.mark.parametrize("running", [False, True])
+async def test_poll_shutdown_requeues_and_restart_uses_captured_workflow(
+        tmp_path, database_url, running):
+    from test_articles import add_article
+
+    config = settings(tmp_path, database_url=database_url)
+    first = FakeEngine(wait=True)
+    app = create_app(config, first)
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        ref = add_article(store, category="live")
+        if not running:
+            app.state.queue_open.clear()
+            app.state.queue_paused = True
+        run_id = app.state.poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        captured = store.run(run_id)
+        definition = store.workflow(captured["workflow_id"])["definition"]
+        for _ in range(500):
+            if not running or first.active:
+                break
+            await asyncio.sleep(0.002)
+        assert bool(first.active) == running
+        await asyncio.sleep(0)
+    store = Store(database_url)
+    saved = store.run(run_id)
+    assert saved["status"] == "queued"
+    assert saved["steps"] == [] and saved["model"] == {}
+    assert saved["error"] is None and saved["finished_at"] is None
+    store.close()
+
+    second = FakeEngine()
+    second.public_config = {**second.public_config, "model_name": "new-fabricated"}
+    app = create_app(config, second)
+    async with app.router.lifespan_context(app):
+        assert app.state.workflow["id"] != captured["workflow_id"]
+        await await_run_tasks(app)
+        saved = app.state.store.run(run_id)
+        assert saved["status"] == "succeeded"
+        assert saved["input"] == captured["input"]
+        assert saved["workflow_id"] == captured["workflow_id"]
+        assert second.received_models == [definition["models"]]
+        assert second.received_prompts == [definition["prompts"]]
+        assert app.state.store.runs()["total"] == 1
+        assert app.state.store.article(ref)["run_count"] == 1
+
+
+@pytest.mark.parametrize("broken", ["snapshot", "input"])
+async def test_restart_fails_unresumable_poll_safely(tmp_path, database_url, broken):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from audit.db import Run
+
+    config = settings(tmp_path, database_url=database_url)
+    app = create_app(config, FakeEngine())
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        snapshot = app.state.workflow
+        if broken == "snapshot":
+            # A present workflow row whose snapshot is unavailable to the reader.
+            from audit.db import Workflow
+            with Session(store.engine) as session, session.begin():
+                row = session.get(Workflow, snapshot["id"])
+                row.snapshot = {}
+        run = store.create_run(workflow_id=snapshot["id"], category="live",
+                               origin="poll", input=BODY)
+        if broken == "input":
+            with Session(store.engine) as session, session.begin():
+                session.execute(update(Run).where(Run.id == run["id"]).values(
+                    input={"removed_article": {"content": "PRIVATE invalid input"}}))
+    app = create_app(config, FakeEngine())
+    async with app.router.lifespan_context(app):
+        saved = app.state.store.run(run["id"])
+        assert saved["status"] == "failed"
+        assert saved["error"]["code"] == "interrupted"
+        assert "PRIVATE" not in json.dumps(saved["error"])
+        assert not app.state.run_tasks
+
+
+@pytest.mark.parametrize("failure", ["verdict", "exception"])
+async def test_poll_failures_pause_and_controls_clear_reason(
+        tmp_path, database_url, caplog, failure):
+    from test_articles import add_article
+
+    caplog.set_level("INFO", logger="audit.poller")
+
+    class FailingEngine(ModelEngine):
+        async def run(self, *args, **kwargs):
+            result = await super().run(*args, **kwargs)
+            result["response"]["verdict"] = "AUDIT_FAILED"
+            return result
+
+    engine = FailingEngine(fail=failure == "exception")
+    config = settings(tmp_path, database_url=database_url, auto_audit_enabled=True,
+                      model_enabled=True)
+    app = create_app(config, engine)
+    async with app.router.lifespan_context(app):
+        poller = app.state.poller
+        for index in range(3):
+            ref = add_article(app.state.store, category="live",
+                              url=f"https://paper.example/failure-{index}")
+            poller.submit(None, "live", "poll", article_ref=ref)
+            await await_run_tasks(app)
+            assert poller.controls.effective.auto_audit_enabled == (index < 2)
+        assert poller.status()["auto_audit_pause_reason"] == "repeated_run_failures"
+        assert poller.consecutive_run_failures == 3
+        assert app.state.store.poll_overrides()["auto_audit_enabled"] is False
+        assert caplog.text.count("auto-audit paused: repeated_run_failures") == 1
+        assert "PRIVATE" not in caplog.text
+    # The disable override survives a restart; the consecutive counter is local.
+    app = create_app(config, FakeEngine())
+    async with app.router.lifespan_context(app):
+        poller = app.state.poller
+        assert not poller.controls.effective.auto_audit_enabled
+        assert poller.consecutive_run_failures == 0
+        poller.auto_audit_pause_reason = "repeated_run_failures"
+        await poller.update_controls({"auto_audit_enabled": True})
+        assert poller.status()["auto_audit_pause_reason"] is None
+        assert poller.consecutive_run_failures == 0
+
+
+async def test_poll_success_resets_failures_but_manual_and_stops_do_not(tmp_path):
+    from test_articles import add_article
+    from audit.schemas import RunInput
+
+    engine = FakeEngine(fail=True)
+    app = create_app(settings(tmp_path, auto_audit_enabled=True), engine)
+    async with app.router.lifespan_context(app):
+        poller = app.state.poller
+        ref = add_article(app.state.store, category="live")
+        poller.submit(None, "live", "poll", article_ref=ref)
+        await await_run_tasks(app)
+        assert poller.consecutive_run_failures == 1
+        body = RunInput.model_validate(BODY)
+        for fail in (True, False):
+            engine.fail = fail
+            poller.submit(body, "benchmark", "benchmark")
+            await await_run_tasks(app)
+            assert poller.consecutive_run_failures == 1
+        app.state.queue_open.clear()
+        ref = add_article(app.state.store, category="live",
+                          url="https://paper.example/stopped")
+        run_id = poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        import httpx
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url="http://testserver") as client:
+            assert (await client.post(f"/api/runs/{run_id}/cancel")).status_code == 200
+        assert poller.consecutive_run_failures == 1
+        app.state.queue_open.set()
+        ref = add_article(app.state.store, category="live",
+                          url="https://paper.example/succeeded")
+        poller.submit(None, "live", "poll", article_ref=ref)
+        await await_run_tasks(app)
+        assert poller.consecutive_run_failures == 0
+        assert poller.controls.effective.auto_audit_enabled

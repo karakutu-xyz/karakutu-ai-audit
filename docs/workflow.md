@@ -244,8 +244,16 @@ listing outcome or backoff. Only counts enter the cycle log.
 
 Submission stores `queued` before execution. A free concurrency slot moves a run
 to `running`; a completed workflow becomes `succeeded`, or `failed` for
-`AUDIT_FAILED`. Shutdown/restart still marks incomplete work failed with
-`interrupted`; it never silently replays work.
+`AUDIT_FAILED`. Graceful shutdown returns active poll work to `queued`; startup
+resumes queued poll runs with their captured workflow. A poll run still running
+after a crash becomes failed with `interrupted` and consumes its automatic attempt.
+Other incomplete runs also fail with `interrupted`. Poll work waits queued while
+its captured models are unavailable and re-queues up to three times per process
+when a failure coincides with model unavailability. Three consecutive recorded
+failed poll runs persistently turn auto-audit off; enabling it clears the pause
+reason and count. The consecutive count and sweep position reset on restart.
+Cancelled polling cycles save skipped history with reason `shutdown`. See
+[Archive polling](data-and-api.md#archive-polling) for the full recovery contract.
 
 A person can stop a queued or running audit from a Runs ledger row, run detail or the
 [cancel API](data-and-api.md#run-and-queue-controls). It becomes terminal

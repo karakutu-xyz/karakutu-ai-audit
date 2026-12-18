@@ -20,6 +20,8 @@ def enable_cycle_log():
         logger.addHandler(handler)
     logger.setLevel(logging.INFO)
 
+# Consecutive terminal automatic failures before persisting a pause.
+POLL_FAILURE_PAUSE = 3
 # Initial retry delay for failed text reads or articles that cannot be submitted.
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
 DECISION_REFRESH_MAX_READS = 10
@@ -78,6 +80,9 @@ class ArchivePoller:
         self.clock, self.sleep, self.startup_delay = clock, sleep, startup_delay
         self.controls = PollControls(settings, state.store)
         self.controls_lock = asyncio.Lock()
+        self.run_outcome_lock = asyncio.Lock()
+        self.consecutive_run_failures = 0
+        self.auto_audit_pause_reason = None
         self.wake = asyncio.Event()
         self.next_poll_at = None
         self.schedule_revision = 0
@@ -95,6 +100,7 @@ class ArchivePoller:
         self.queue_stop = None
         # Where the last bounded sweep stopped; the next sweep resumes after it so
         # unreadable older articles cannot use up every cycle's reads.
+        # This position lives in memory and resets on restart.
         self.sweep_after = None
         self.cycle_lock = asyncio.Lock()
 
@@ -120,6 +126,12 @@ class ArchivePoller:
             await store_in_thread(self.state.store.update_poll_overrides, values, reset)
             self.controls.apply(values, reset)
             current = self.controls.effective
+            if current.auto_audit_enabled and (
+                    values.get("auto_audit_enabled") is True
+                    or not previous.auto_audit_enabled
+                    or (reset is not None and (not reset or "auto_audit_enabled" in reset))):
+                self.auto_audit_pause_reason = None
+                self.consecutive_run_failures = 0
             if (previous.polling_enabled != current.polling_enabled
                     or previous.interval_minutes != current.interval_minutes):
                 self.schedule_revision += 1
@@ -127,6 +139,18 @@ class ArchivePoller:
                 self.schedule(self.next_wait)
                 self.wake.set()
             return self.controls.describe()
+
+    async def record_run_outcome(self, *, failed: bool):
+        """Count only terminal automatic results, in this process."""
+        async with self.run_outcome_lock:
+            if not failed:
+                self.consecutive_run_failures = 0
+                return
+            self.consecutive_run_failures += 1
+            if self.consecutive_run_failures == POLL_FAILURE_PAUSE:
+                await self.update_controls({"auto_audit_enabled": False})
+                self.auto_audit_pause_reason = "repeated_run_failures"
+                logger.info("auto-audit paused: repeated_run_failures")
 
     def schedule(self, seconds):
         self.next_poll_at = (self.clock() + timedelta(seconds=seconds)
@@ -144,6 +168,7 @@ class ArchivePoller:
             "source": {name: field["source"] for name, field in self.controls.describe().items()},
             "interval_minutes": values.interval_minutes if self.enabled else 0,
             "auto_audit_enabled": self.enabled and values.auto_audit_enabled,
+            "auto_audit_pause_reason": self.auto_audit_pause_reason,
             "auto_audit_max_per_poll": values.auto_audit_max_per_poll,
             "last": self.last,
             "lookback_days": values.lookback_days,
@@ -265,6 +290,14 @@ class ArchivePoller:
                         raise RuntimeError("poll_error")
                     reason = await self._cycle(cycle, values, manual=manual)
                 except asyncio.CancelledError:
+                    cycle.update(outcome="skipped", reason="shutdown",
+                                 finished_at=self.clock().isoformat())
+                    try:
+                        await store_in_thread(self.state.store.save_poll_cycle, cycle)
+                    except Exception:
+                        cycle["history_error"] = True
+                    finally:
+                        self.history = [cycle, *self.history][:20]
                     raise
                 except Exception:
                     # Do not retain exceptions or log their text, including persistence errors.
@@ -419,8 +452,8 @@ class ArchivePoller:
             after = sweep_key(self.sweep_after)
             candidates = ([ref for ref in candidates if sweep_key(ref) > after]
                           + [ref for ref in candidates if sweep_key(ref) <= after])
+        last_tried = self.sweep_after
         self.sweep_after = None
-        last_tried = None
         # Reads per cycle are bounded by the batch size: a run of unreadable texts can leave
         # a cycle with nothing queued, and the next cycle resumes after them.
         for ref in candidates:
@@ -433,9 +466,11 @@ class ArchivePoller:
                 self.queue_stop = "read_limit"
                 break
             if not self.auto_queue_enabled:
+                self.sweep_after = last_tried
                 self.queue_stop = "auto_audit_off"
                 return None
             if self.state.queue_paused:
+                self.sweep_after = last_tried
                 return "queue_paused"
             article = store.article(ref)
             if article is None:
@@ -470,16 +505,20 @@ class ArchivePoller:
                     # is the last await before submission, so every check below holds.
                     reason = await self.model_reason()
                     if reason is not None:
+                        self.sweep_after = last_tried
                         self.queue_stop = reason
                         return reason
                 # Manual audits may win while the archive read is in flight. Even a
                 # completed/failed/stopped manual run prevents an automatic retry.
                 if not self.auto_queue_enabled:
+                    self.sweep_after = last_tried
                     self.queue_stop = "auto_audit_off"
                     return None
                 if self.state.queue_paused:
+                    self.sweep_after = last_tried
                     return "queue_paused"
                 if store.active_poll_runs() >= values.auto_audit_max_per_poll:
+                    self.sweep_after = last_tried
                     self.queue_stop = "batch_running"
                     break
                 article = store.article(ref)
