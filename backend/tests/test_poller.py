@@ -1226,7 +1226,8 @@ async def test_concurrent_partial_read_cannot_clear_poll_incomplete_reason(monke
     archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     waiting, release = asyncio.Event(), asyncio.Event()
 
-    async def get(_path, params):
+    async def get(_path, params, outcome):
+        outcome["status"] = 200
         if params["date_from"] == 0:
             if params["status"] == 0:
                 return {"items": [None]}
@@ -1238,13 +1239,14 @@ async def test_concurrent_partial_read_cannot_clear_poll_incomplete_reason(monke
     try:
         poll = asyncio.create_task(archive.audits_created_between(
             0, 1, statuses=(0, 1), require_complete=True))
-        await waiting.wait()
+        await asyncio.wait_for(waiting.wait(), 2)
         assert await archive.audits_created_between(2, 3, statuses=(0,)) == []
         release.set()
         assert await poll is None
         assert archive.listing_reason == "archive_page_malformed"
     finally:
         release.set()
+        await asyncio.gather(poll, return_exceptions=True)
         await archive.close()
 
 
@@ -1253,9 +1255,12 @@ async def test_partial_read_does_not_retry_failed_page(monkeypatch):
     archive.audit_contract = "legacy"  # These fakes exercise legacy paging.
     calls = []
 
-    async def get(_path, params):
+    async def get(_path, params, outcome):
         calls.append((params["status"], params["page"]))
-        return None if params["status"] == 0 else {"items": [{"article": {"id": 2}}]}
+        if params["status"] == 0:
+            return None
+        outcome["status"] = 200
+        return {"items": [{"article": {"id": 2}}]}
 
     monkeypatch.setattr(archive, "_get", get)
     try:

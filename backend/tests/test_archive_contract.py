@@ -1,4 +1,5 @@
 """Both archive contracts, using fabricated inline responses and offline transports."""
+import asyncio
 from copy import deepcopy
 
 import httpx
@@ -54,6 +55,82 @@ def current_read(**values):
     }
 
 
+CURRENT_TABS = ('to_review', 'in_progress', 'ready_to_publish', 'republished', 'closed')
+CURRENT_STATUSES = ('pending', 'skipped', 'in_review', 'investigated', 'published')
+LEGACY_TABS = ('to_review', 'in_progress', 'done', 'skipped')
+
+
+def problem():
+    return httpx.Response(422, json={
+        'type': 'about:blank', 'title': 'Unprocessable Entity', 'status': 422,
+    }, headers={'content-type': 'application/problem+json'})
+
+
+def listing_page(request, items, *, workflow=None):
+    """Paginated public or workflow envelope; deliberate faults may override it."""
+    if isinstance(items, httpx.Response):
+        return items
+    page = int(request.url.params.get('page', 1))
+    has_more = len(items) == 100
+    body = {
+        'items': items, 'total': (page - 1) * 100 + len(items) + int(has_more),
+        'page': page, 'page_size': 100, 'total_pages': page + int(has_more),
+        'has_more': has_more,
+    }
+    if workflow:
+        body.update(counts=dict.fromkeys(workflow, 0),
+                    unread_counts=dict.fromkeys(workflow, 0))
+        if workflow == CURRENT_TABS:
+            body['facets'] = {key: {} for key in (
+                'term_facets', 'range_facets', 'histogram_facets', 'exhaustive_facets')}
+    return httpx.Response(200, json=body)
+
+
+def current_server(page=None, *, requests=None):
+    """Current archive rejects legacy params before serving workflow pages."""
+    def handle(request):
+        assert request.method == 'GET' and request.url.path == '/audits'
+        params = dict(request.url.params)
+        if requests is not None:
+            requests.append(params)
+        if (params.get('tab') not in CURRENT_TABS or 'view' in params
+                or ('status' in params and params['status'] not in CURRENT_STATUSES)):
+            return problem()
+        index = CURRENT_TABS.index(params['tab'])
+        items = page(request) if page else [current_audit(
+            index + 10, CURRENT_STATUSES[index], article=current_article(index + 1))]
+        return listing_page(request, items, workflow=CURRENT_TABS)
+    return handle
+
+
+def legacy_server(page=None, *, requests=None, empty_workflow=False):
+    """Legacy defaults to workflow even with tab; public uses integer status."""
+    def handle(request):
+        assert request.method == 'GET' and request.url.path == '/audits'
+        params = dict(request.url.params)
+        if requests is not None:
+            requests.append(params)
+        raw = params.get('status')
+        if raw is not None and not raw.lstrip('-').isdigit():
+            return problem()
+        code = int(raw or 0)
+        if params.get('view', 'workflow') == 'public':
+            items = page(request) if page else [{
+                **current_audit(code + 10, code, article=current_article(
+                    code + 1, newspaper='Invented paper')),
+                'news_link_id': code + 1, 'decision': 'preservation', 'updated_at': 120,
+            }]
+            return listing_page(request, items)
+        if params.get('tab') not in LEGACY_TABS:
+            return problem()
+        item = current_audit(article=current_article(newspaper='Invented paper'))
+        item.pop('status')
+        item['audit_status'] = 0
+        return listing_page(request, [] if empty_workflow else [item],
+                            workflow=(*LEGACY_TABS, 'ready_to_publish'))
+    return handle
+
+
 @pytest.fixture
 async def archive_client():
     clients = []
@@ -69,6 +146,175 @@ async def archive_client():
     yield create
     for client in clients:
         await client.close()
+
+
+@pytest.mark.parametrize('params', [
+    {}, {'tab': 'to_review', 'view': 'public'},
+    {'tab': 'to_review', 'status': '0'}, {'tab': 'done'},
+])
+def test_current_server_rejects_legacy_parameters(params):
+    response = current_server()(httpx.Request('GET', 'https://archive.example/audits',
+                                              params=params))
+    assert response.status_code == 422
+    assert response.headers['content-type'] == 'application/problem+json'
+    assert response.json()['status'] == 422
+
+
+@pytest.mark.parametrize('status', [None, *AUDIT_STATUSES])
+def test_current_server_workflow_shape(status):
+    params = {'tab': 'to_review'}
+    if status is not None:
+        params['status'] = status
+    response = current_server()(httpx.Request('GET', 'https://archive.example/audits',
+                                              params=params))
+    assert response.status_code == 200
+    assert set(response.json()) == {
+        'items', 'total', 'page', 'page_size', 'total_pages', 'has_more',
+        'counts', 'unread_counts', 'facets',
+    }
+    assert response.json()['items'][0]['status'] in CURRENT_STATUSES
+    assert tuple(response.json()['counts']) == CURRENT_TABS
+
+
+@pytest.mark.parametrize('tab', [*LEGACY_TABS, 'ready_to_publish', 'republished', 'closed'])
+def test_legacy_server_tab_defaults_to_workflow(tab):
+    response = legacy_server()(httpx.Request('GET', 'https://archive.example/audits',
+                                             params={'tab': tab}))
+    assert response.status_code == (200 if tab in LEGACY_TABS else 422)
+    if tab in LEGACY_TABS:
+        item = response.json()['items'][0]
+        assert item['audit_status'] == 0 and 'status' not in item
+        assert item['article']['newspaper'] == 'Invented paper'
+    else:
+        assert response.headers['content-type'] == 'application/problem+json'
+
+
+@pytest.mark.parametrize('status', AUDIT_STATUSES)
+def test_legacy_server_rejects_string_status(status):
+    response = legacy_server()(httpx.Request('GET', 'https://archive.example/audits',
+                                             params={'view': 'public', 'status': status}))
+    assert response.status_code == 422
+    assert response.headers['content-type'] == 'application/problem+json'
+
+
+async def test_unknown_current_negotiates_once_then_lists_all_tabs(archive_client):
+    requests = []
+    client = await archive_client(current_server(requests=requests))
+    rows = await client.audits_created_between(0, 200)
+    assert client.audit_contract == 'current'
+    assert [r['audit_id'] for r in rows] == list(range(10, 15))
+    assert [r['status'] for r in rows] == list(range(5))
+    assert len(requests) == 6
+    assert requests[0]['view'] == 'public' and requests[0]['status'] == '0'
+    assert [p['tab'] for p in requests[1:]] == list(AUDIT_TABS)
+    assert all('view' not in p and 'status' not in p for p in requests[1:])
+    assert await client.audits_created_between(0, 200) == rows
+    assert [p['tab'] for p in requests[6:]] == list(AUDIT_TABS)
+
+
+@pytest.mark.parametrize('empty_workflow', [False, True])
+@pytest.mark.parametrize('cached,server,expected', [
+    ('legacy', current_server, 'current'), ('current', legacy_server, 'legacy'),
+])
+async def test_cached_contract_heals_after_archive_change(
+        archive_client, cached, server, expected, empty_workflow):
+    requests = []
+    handle = (server(requests=requests, empty_workflow=empty_workflow)
+              if server is legacy_server else server(requests=requests))
+    client = await archive_client(handle, cached)
+    rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert client.audit_contract == expected
+    assert [r['audit_id'] for r in rows] == list(range(10, 15))
+    assert [r['status'] for r in rows] == list(range(5))
+    assert client.listing_reason is None
+    if expected == 'current':
+        assert requests[0]['view'] == 'public' and requests[0]['status'] == '0'
+        assert [p['tab'] for p in requests[1:]] == list(AUDIT_TABS)
+    else:
+        assert len(requests) == 6 and requests[0]['tab'] == 'to_review'
+        assert [p['status'] for p in requests[1:]] == list(map(str, range(5)))
+        assert all(p['view'] == 'public' and 'tab' not in p for p in requests[1:])
+    before = len(requests)
+    assert await client.audits_created_between(0, 200) == rows
+    assert len(requests) == before + 5
+
+
+@pytest.mark.parametrize('failure', ['timeout', '500'])
+async def test_concurrent_article_success_cannot_negotiate_failed_listing(
+        archive_client, failure):
+    held, release = asyncio.Event(), asyncio.Event()
+    requests = []
+    server = current_server(requests=requests)
+    fail_listing = True
+    failed_requests = []
+
+    async def handle(request):
+        if request.url.path == '/articles/7':
+            return httpx.Response(200, json=current_read())
+        if fail_listing:
+            failed_requests.append(dict(request.url.params))
+            held.set()
+            await release.wait()
+            if failure == 'timeout':
+                raise httpx.ReadTimeout('Invented timeout', request=request)
+            return httpx.Response(500)
+        return server(request)
+
+    client = await archive_client(handle)
+    listing = asyncio.create_task(client.audits_created_between(0, 200))
+    try:
+        await asyncio.wait_for(held.wait(), 2)
+        article = await client.get_article(7)
+        assert article.id == 7 and client.state == 'ok'
+        assert not listing.done() and client.audit_contract is None
+    finally:
+        release.set()
+        failed_rows = await asyncio.wait_for(listing, 2)
+    assert failed_rows is None and client.audit_contract is None
+    assert client.listing_reason == 'unreachable'
+    assert len(failed_requests) == 5
+    assert all(p['view'] == 'public' and 'tab' not in p for p in failed_requests)
+    fail_listing = False
+    rows = await client.audits_created_between(0, 200)
+    assert [r['audit_id'] for r in rows] == list(range(10, 15))
+    assert client.audit_contract == 'current'
+    assert len(requests) == 6 and requests[0]['view'] == 'public'
+    assert [p['tab'] for p in requests[1:]] == list(AUDIT_TABS)
+
+
+async def test_concurrent_first_use_listings_keep_contract_per_call(archive_client):
+    held, release = asyncio.Event(), asyncio.Event()
+    requests = []
+    server = current_server(requests=requests)
+
+    async def handle(request):
+        if request.url.params.get('tab') == 'to_review' and not held.is_set():
+            held.set()
+            await release.wait()
+        return server(request)
+
+    client = await archive_client(handle)
+    first = asyncio.create_task(client.audits_created_between(0, 200, require_complete=True))
+    try:
+        await asyncio.wait_for(held.wait(), 2)
+        second = await asyncio.wait_for(
+            client.audits_created_between(0, 200, require_complete=True), 2)
+        assert client.audit_contract == 'current' and not first.done()
+    finally:
+        release.set()
+        first_rows = await asyncio.wait_for(first, 2)
+    assert first_rows == second
+    assert [r['audit_id'] for r in first_rows] == list(range(10, 15))
+    assert [r['status'] for r in first_rows] == list(range(5))
+    assert len(requests) == 12
+    assert sum('view' in p for p in requests) == 2
+    for params in requests:
+        if 'tab' in params:
+            assert params['tab'] in AUDIT_TABS
+            assert 'status' not in params and 'view' not in params
+        else:
+            assert params['view'] == 'public' and params['status'] == '0'
+    assert [p['tab'] for p in requests if 'tab' in p] == list(AUDIT_TABS) * 2
 
 
 @pytest.mark.parametrize('value,expected', [
@@ -87,11 +333,10 @@ async def test_current_listing_tabs_statuses_newspaper_and_dedup(archive_client)
 
     def handle(request):
         params = dict(request.url.params)
-        requests.append(params)
         assert request.method == 'GET'
         assert 'view' not in params and 'status' not in params
         assert params == {
-            'tab': AUDIT_TABS[(len(requests) - 1) % 5], 'date_from': '10',
+            'tab': AUDIT_TABS[(len(requests) - 2) % 5], 'date_from': '10',
             'date_to': '200', 'page': '1', 'page_size': '100',
             'sort_by': 'created_at', 'sort_order': 'desc',
         }
@@ -105,11 +350,9 @@ async def test_current_listing_tabs_statuses_newspaper_and_dedup(archive_client)
             item['article']['newspaper'] = 'Invented legacy publisher'
         if index == 3:
             item['article']['newspaper'] = {}
-        return httpx.Response(200, json={'items': [
-            current_audit(99, 'in_review', decision='relocated'), item,
-        ]})
+        return [current_audit(99, 'in_review', decision='relocated'), item]
 
-    client = await archive_client(handle)
+    client = await archive_client(current_server(handle, requests=requests))
     rows = await client.audits_created_between(10, 200)
     assert client.audit_contract == 'current'
     assert [r['audit_id'] for r in rows] == [99, 1, 2, 3, 4, 5]
@@ -122,18 +365,21 @@ async def test_current_listing_tabs_statuses_newspaper_and_dedup(archive_client)
     assert rows[0]['decision'] == 'relocated'
     assert client.listing_reason is client.listing_covered_from is None
     await client.audits_created_between(10, 200)
-    assert len(requests) == 10
+    assert len(requests) == 11
+    assert requests[0] == {
+        'view': 'public', 'status': '0', 'date_from': '10', 'date_to': '200',
+        'page': '1', 'page_size': '100', 'sort_by': 'created_at', 'sort_order': 'desc',
+    }
+    assert [p['tab'] for p in requests[1:]] == list(AUDIT_TABS) * 2
 
 
 async def test_current_dedup_keeps_first_observation(archive_client):
-    def handle(request):
+    def page(request):
         first = request.url.params['tab'] == AUDIT_TABS[0]
-        return httpx.Response(200, json={'items': [current_audit(
-            status='pending' if first else 'published',
-            decision=None if first else 'censored',
-        )]})
+        return [current_audit(status='pending' if first else 'published',
+                              decision=None if first else 'censored')]
 
-    client = await archive_client(handle)
+    client = await archive_client(current_server(page))
     rows = await client.audits_created_between(0, 200)
     assert len(rows) == 1
     assert rows[0]['status'] == 0 and rows[0]['decision'] is None
@@ -141,37 +387,45 @@ async def test_current_dedup_keeps_first_observation(archive_client):
 
 async def test_legacy_detection_and_remembered_contract(archive_client):
     requests = []
-
-    def handle(request):
-        params = dict(request.url.params)
-        requests.append(params)
-        if 'tab' in params:
-            assert 'view' not in params and 'status' not in params
-            return httpx.Response(422, json={'type': 'about:blank'})
-        assert params['view'] == 'public'
-        code = int(params['status'])
-        return httpx.Response(200, json={'items': [{
-            'id': code + 10, 'status': code, 'decision': 'preservation',
-            'created_at': 100, 'updated_at': 120,
-            'article': {'id': code + 1, 'link': f'https://news.example/a{code}',
-                        'title': 'Invented report', 'newspaper': 'Invented paper'},
-        }]})
-
-    client = await archive_client(handle)
+    client = await archive_client(legacy_server(requests=requests))
     for _ in range(2):
         rows = await client.audits_created_between(0, 200)
         assert [r['status'] for r in rows] == list(range(5))
+        assert [r['audit_id'] for r in rows] == list(range(10, 15))
+        assert all(r['decision'] == 'preservation' for r in rows)
         assert all(r['newspaper'] == 'Invented paper' for r in rows)
         assert all(r['updated_at'] == 120 for r in rows)
     assert client.audit_contract == 'legacy'
-    assert len(requests) == 11
-    assert sum('tab' in p for p in requests) == 1
-    assert {k: v for k, v in requests[0].items() if k != 'tab'} == {
-        k: v for k, v in requests[1].items() if k not in ('view', 'status')}
+    assert len(requests) == 10
+    assert all('tab' not in p and p['view'] == 'public' for p in requests)
+    assert [p['status'] for p in requests] == list(map(str, range(5))) * 2
     # The selected status subset and missing/invalid row-status fallback remain legacy.
-    client.http = await replace_transport(client.http, lambda request: httpx.Response(
-        200, json={'items': [{'article': current_article(), 'status': True}]}))
+    client.http = await replace_transport(client.http, legacy_server(
+        lambda request: [{'article': current_article(), 'status': True}]))
     assert (await client.audits_created_between(0, 200, statuses=(3,)))[0]['status'] == 3
+
+
+async def test_legacy_listing_preserves_repeated_ids_across_statuses(archive_client):
+    client = await archive_client(legacy_server(lambda request: [current_audit(
+        status=int(request.url.params['status']),
+        article=current_article(newspaper='Invented paper'))]))
+    rows = await client.audits_created_between(0, 200)
+    assert [r['audit_id'] for r in rows] == [12] * 5
+    assert [r['status'] for r in rows] == list(range(5))
+
+
+@pytest.mark.parametrize('complete', [False, True])
+async def test_failed_downgrade_never_imports_workflow_rows(archive_client, complete):
+    requests = []
+    client = await archive_client(legacy_server(
+        lambda request: httpx.Response(503), requests=requests), 'current')
+    assert await client.audits_created_between(0, 200, require_complete=complete) is None
+    assert client.audit_contract == 'current'
+    assert client.listing_reason == 'unreachable'
+    assert len([p for p in requests if 'view' in p]) == 1 + int(complete)
+    if complete:
+        assert requests[1] == requests[2]
+    assert requests[1]['view'] == 'public' and requests[1]['status'] == '0'
 
 
 async def replace_transport(http, handle):
@@ -185,51 +439,96 @@ async def test_both_contracts_rejected_stay_unknown(archive_client, complete):
 
     def handle(request):
         requests.append(dict(request.url.params))
-        return httpx.Response(422, json={'type': 'about:blank'},
-                              headers={'content-type': 'application/problem+json'})
+        return problem()
 
     client = await archive_client(handle)
     assert await client.audits_created_between(0, 200, require_complete=complete) is None
-    assert client.audit_contract is None and client.last_status == 422
+    assert client.audit_contract is None
     assert client.state == client.listing_reason == 'unreachable'
     # Each failed page gets one contract fallback, plus the existing complete-read retry.
     per_page = 3 if complete else 2
     assert len(requests) == len(AUDIT_TABS) * per_page
     for start in range(0, len(requests), per_page):
-        assert 'tab' in requests[start]
-        assert requests[start + 1]['view'] == 'public'
+        assert requests[start]['view'] == 'public'
+        assert requests[start]['status'] == str(start // per_page)
+        assert requests[start + 1]['tab'] == AUDIT_TABS[0]
+        assert {k: v for k, v in requests[start].items()
+                if k not in ('view', 'status')} == {
+                    k: v for k, v in requests[start + 1].items() if k != 'tab'}
         if complete:
             assert requests[start + 1] == requests[start + 2]
 
 
 @pytest.mark.parametrize('contract', ['current', 'legacy'])
-async def test_remembered_contract_never_reprobes(archive_client, contract):
+async def test_remembered_contract_rejected_fallback_does_not_replace_cache(
+        archive_client, contract):
     requests = []
 
     def handle(request):
         requests.append(dict(request.url.params))
-        return httpx.Response(422)
+        return problem()
 
     client = await archive_client(handle, contract)
     assert await client.audits_created_between(0, 200) is None
     assert client.audit_contract == contract
-    assert len(requests) == 5
-    assert all(('tab' in p) == (contract == 'current') for p in requests)
+    assert len(requests) == 6
+    assert ('tab' in requests[1]) == (contract == 'legacy')
+    assert all(('tab' in p) == (contract == 'current')
+               for p in [requests[0], *requests[2:]])
 
 
+@pytest.mark.parametrize('contract', [None, 'legacy', 'current'])
 @pytest.mark.parametrize('status', [403, 404, 500, 503])
-async def test_other_failures_do_not_negotiate(archive_client, status):
+async def test_other_failures_do_not_negotiate(archive_client, status, contract):
     requests = []
 
     def handle(request):
         requests.append(dict(request.url.params))
         return httpx.Response(status)
 
-    client = await archive_client(handle)
+    client = await archive_client(handle, contract)
     assert await client.audits_created_between(0, 200) is None
-    assert client.audit_contract is None
-    assert len(requests) == 5 and all('tab' in p for p in requests)
+    assert client.audit_contract == contract
+    assert len(requests) == 5
+    if contract == 'current':
+        assert [p['tab'] for p in requests] == list(AUDIT_TABS)
+        assert all('status' not in p and 'view' not in p for p in requests)
+    else:
+        assert all(p['view'] == 'public' and 'tab' not in p for p in requests)
+        assert [p['status'] for p in requests] == list(map(str, range(5)))
     assert client.listing_reason == ('rejected' if status == 403 else 'unreachable')
+
+
+@pytest.mark.parametrize('transient', [False, True])
+async def test_current_negotiation_retries_failed_fallback_page(archive_client, transient):
+    requests = []
+    attempts = 0
+
+    def page(request):
+        nonlocal attempts
+        attempts += 1
+        if not transient or attempts == 1:
+            return httpx.Response(503)
+        index = CURRENT_TABS.index(request.url.params['tab'])
+        return [current_audit(index + 10, CURRENT_STATUSES[index])]
+
+    client = await archive_client(current_server(page, requests=requests))
+    rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert requests[0]['view'] == 'public' and requests[0]['status'] == '0'
+    assert requests[1] == requests[2] and requests[1]['tab'] == 'to_review'
+    if transient:
+        assert [r['audit_id'] for r in rows] == list(range(10, 15))
+        assert client.audit_contract == 'current' and client.listing_reason is None
+        assert len(requests) == 7
+        assert [p['tab'] for p in requests[2:]] == list(CURRENT_TABS)
+    else:
+        assert rows is None and client.audit_contract is None
+        assert client.listing_reason == 'unreachable'
+        assert len(requests) == 15
+        for index in range(5):
+            primary, fallback, retry = requests[index * 3:index * 3 + 3]
+            assert primary['view'] == 'public' and primary['status'] == str(index)
+            assert fallback == retry and fallback['tab'] == 'to_review'
 
 
 @pytest.mark.parametrize('failure', ['transient', 'failed', 'malformed'])
@@ -239,15 +538,18 @@ async def test_current_failed_page_retry_and_reason(archive_client, failure):
     def handle(request):
         params = dict(request.url.params)
         requests.append(params)
-        if params['tab'] == 'to_review':
-            if failure == 'failed' or (failure == 'transient' and len(requests) == 1):
+        if params['tab'] == 'in_progress':
+            if failure == 'failed' or (failure == 'transient' and len(requests) == 2):
                 return httpx.Response(503)
             if failure == 'malformed':
-                return httpx.Response(200, json={'items': [None]})
-        return httpx.Response(200, json={'items': []})
+                return [None]
+        return []
 
-    client = await archive_client(handle)
+    all_requests = []
+    client = await archive_client(current_server(handle, requests=all_requests))
     rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert all_requests[0]['view'] == 'public'
+    assert len(all_requests) == len(requests) + 1
     assert client.audit_contract == 'current'
     if failure == 'transient':
         assert rows == [] and client.listing_reason is None
@@ -257,7 +559,7 @@ async def test_current_failed_page_retry_and_reason(archive_client, failure):
             'unreachable' if failure == 'failed' else 'archive_page_malformed')
     assert len(requests) == (5 if failure == 'malformed' else 6)
     if failure != 'malformed':
-        assert requests[0] == requests[1]
+        assert requests[1] == requests[2]
 
 
 @pytest.mark.parametrize('complete', [False, True])
@@ -268,12 +570,12 @@ async def test_current_page_cap_per_tab(archive_client, complete):
         params = request.url.params
         tab, page = params['tab'], int(params['page'])
         requests[tab].append(page)
-        return httpx.Response(200, json={'items': [current_audit(
+        return [current_audit(
             AUDIT_TABS.index(tab) * 10000 + page * 100 + i,
             created_at=10000 - page * 100 - i,
-        ) for i in range(100)]})
+        ) for i in range(100)]
 
-    client = await archive_client(handle)
+    client = await archive_client(current_server(handle))
     rows = await client.audits_created_between(0, 10001, require_complete=complete)
     assert rows is None if complete else len(rows) == 15000
     assert all(pages == list(range(1, 31)) for pages in requests.values())
@@ -290,11 +592,11 @@ async def test_current_continues_chunks_and_dedups_per_tab(archive_client):
         upper = int(params['date_to'])
         requests[tab].append((upper, page))
         available = [i for i in range(3105) if 10000 - i <= upper]
-        return httpx.Response(200, json={'items': [current_audit(
+        return [current_audit(
             AUDIT_TABS.index(tab) * 10000 + i, created_at=10000 - i,
-        ) for i in available[(page - 1) * 100:page * 100]]})
+        ) for i in available[(page - 1) * 100:page * 100]]
 
-    client = await archive_client(handle)
+    client = await archive_client(current_server(handle))
     rows = await client.audits_created_between(
         0, 10001, require_complete=True, continue_past_cap=True)
     assert len(rows) == len({row['audit_id'] for row in rows}) == 3105 * 5
@@ -313,12 +615,12 @@ async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
         upper = int(params['date_to'])
         calls[tab] += 1
         oldest[tab] = upper - page * 100 - AUDIT_TABS.index(tab) * 10
-        return httpx.Response(200, json={'items': [
-            {'id': f'{tab}-{upper}-{page}-{i}', 'status': 'pending',
-             'created_at': oldest[tab] + i, 'article': current_article(i)}
-            for i in range(100)]})
+        return [current_audit(
+            AUDIT_TABS.index(tab) * 10000000 + upper * 1000 + page * 100 + i,
+            created_at=oldest[tab] + i, article=current_article(i),
+        ) for i in range(100)]
 
-    client = await archive_client(handle)
+    client = await archive_client(current_server(handle))
     rows = await client.audits_created_between(
         0, 100000, require_complete=True, continue_past_cap=True)
     assert len(rows) == 150000
@@ -457,10 +759,9 @@ async def test_current_poll_import_stores_decision(tmp_path, archive_client):
     def handle(request):
         assert request.url.path == '/audits'
         tab = request.url.params['tab']
-        return httpx.Response(200, json={'items': [current_audit()]
-                              if tab == 'to_review' else []})
+        return [current_audit()] if tab == 'to_review' else []
 
-    client = await archive_client(handle)
+    client = await archive_client(current_server(handle))
     async with service(tmp_path, archive=client) as (app, _, _):
         cycle = await app.state.poller.run_cycle()
         assert cycle['new'] == cycle['found'] == 1

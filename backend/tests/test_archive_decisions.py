@@ -302,7 +302,8 @@ async def test_listing_copies_decision_updated_at():
     client = KarakutuClient("https://archive.example")
     client.audit_contract = "legacy"
 
-    async def get(path, params):
+    async def get(path, params, outcome):
+        outcome["status"] = 200
         return {"items": [{"id": 12, "decision": "censored", "updated_at": 123,
                            "article": {"id": 7, "link": "https://news.example/a7"}}]}
 

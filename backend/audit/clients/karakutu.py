@@ -86,8 +86,9 @@ class KarakutuClient:
 
         self.listing_reason = None
         self.listing_covered_from = None
+        # Cache of the listing contract the archive last accepted; each listing call
+        # keeps its own copy, so concurrent calls never mix tabs and statuses.
         self.audit_contract: Literal['current', 'legacy'] | None = None
-        self.last_status: int | None = None
         self.state: ArchiveState = (
             (self.auth.wallet_state if self.auth else None) or "unchecked"
         ) if self.enabled else "disabled"
@@ -115,8 +116,8 @@ class KarakutuClient:
     async def close(self):
         await self.http.aclose()
 
-    async def _get(self, path, params=None):
-        self.last_status = None
+    async def _get(self, path, params=None, outcome=None):
+        """`outcome`, when given, receives this request's own final HTTP status."""
         if not self.enabled:
             return None
         # A recorded copy only: the request itself always sends the real parameters.
@@ -136,7 +137,8 @@ class KarakutuClient:
             headers = {'Authorization': f'Bearer {token}'} if token else {}
             result = await self.http.get(self.base_url + path, params=params, headers=headers)
             event['status'] = result.status_code
-            self.last_status = result.status_code
+            if outcome is not None:
+                outcome['status'] = result.status_code
             if result.status_code in (401, 403) and self.auth:
                 token = await self.auth.get_token(force=True, rejected_token=token)
                 if not token:
@@ -147,7 +149,8 @@ class KarakutuClient:
                     return None
                 result = await self.http.get(self.base_url + path, params=params, headers={'Authorization': f'Bearer {token}'})
                 event['retry_status'] = result.status_code
-                self.last_status = result.status_code
+                if outcome is not None:
+                    outcome['status'] = result.status_code
             result.raise_for_status()
             body = result.json()
             try:
@@ -240,39 +243,61 @@ class KarakutuClient:
         reason = None
         capped = []
         statuses = tuple(statuses)
-        partitions = iter(statuses if self.audit_contract == 'legacy' else AUDIT_TABS)
+        # This call's contract: read once from the cache, changed only by this call's
+        # own accepted (HTTP 200) listing page. An unknown archive is asked with legacy
+        # parameters first: a legacy archive also accepts `tab` (its workflow view), so
+        # only legacy parameters tell the two apart; the current one answers them 422.
+        negotiated = self.audit_contract
+        contract = negotiated or ('legacy' if statuses else 'current')
+        partitions = iter(statuses if contract == 'legacy' else AUDIT_TABS)
         seen_audits = set()
+        first_request = True
         while (partition := next(partitions, None)) is not None:
-            status = partition if self.audit_contract == 'legacy' else None
+            status = partition if contract == 'legacy' else None
             upper, page, chunk_times, seen = date_to, 1, [], set()
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
-                params = {
-                    'date_from': date_from,
-                    'date_to': upper, 'page': page, 'page_size': 100,
-                    'sort_by': 'created_at', 'sort_order': 'desc',
-                }
-                contract = self.audit_contract or 'current'
-                if contract == 'legacy':
-                    params.update(view='public', status=status)
-                else:
-                    params['tab'] = partition
-                body = await self._get('/audits', params)
-                if (self.audit_contract is None and self.last_status == 422
-                        and statuses):
-                    # Probe the same page once with the first selected legacy status.
-                    # A failed probe never changes the contract for future reads.
-                    contract = 'legacy'
-                    params.pop('tab')
-                    params.update(view='public', status=statuses[0])
-                    body = await self._get('/audits', params)
-                if body is None and require_complete:
+                params = audit_listing_params(contract, partition, date_from, upper, page)
+                outcome, retried = {}, False
+                body = await self._get('/audits', params, outcome)
+                legacy_workflow = contract == 'current' and is_legacy_workflow(body)
+                if legacy_workflow:
+                    # A downgraded archive accepts tab but returns its workflow view,
+                    # whose audit_status rows must never become public listing rows.
+                    body = None
+                if ((outcome.get('status') == 422 or legacy_workflow)
+                        and (negotiated is None or first_request)):
+                    # Try the other contract once on the same page, including when a
+                    # cached current contract encounters the legacy workflow default.
+                    other = 'legacy' if contract == 'current' else 'current'
+                    other_partitions = statuses if other == 'legacy' else AUDIT_TABS
+                    if other_partitions:
+                        other_params = audit_listing_params(
+                            other, other_partitions[0], date_from, upper, page)
+                        other_outcome = {}
+                        other_body = await self._get('/audits', other_params, other_outcome)
+                        if other_body is None and require_complete:
+                            # Retry the fallback page, not the rejected primary contract.
+                            other_outcome, retried = {}, True
+                            other_body = await self._get(
+                                '/audits', other_params, other_outcome)
+                        if other_outcome.get('status') == 200 and other_body is not None:
+                            # Only page 1 of a partition reaches here: restart the
+                            # partitions under the accepted contract.
+                            contract, params, body, outcome = (
+                                other, other_params, other_body, other_outcome)
+                            partition = other_partitions[0]
+                            partitions = iter(other_partitions[1:])
+                            status = partition if other == 'legacy' else None
+                first_request = False
+                if body is None and require_complete and not retried:
                     # Polling retries once; partial reads retain their existing behavior.
-                    body = await self._get('/audits', params)
-                if self.audit_contract is None and self.last_status == 200:
-                    self.audit_contract = contract
-                    if contract == 'legacy':
-                        status = statuses[0]
-                        partitions = iter(statuses[1:])
+                    outcome = {}
+                    body = await self._get('/audits', params, outcome)
+                    if contract == 'current' and is_legacy_workflow(body):
+                        body = None
+                if (negotiated != contract and outcome.get('status') == 200
+                        and body is not None):
+                    negotiated = self.audit_contract = contract
                 if body is None:
                     # Keep this page's failure even if a later status succeeds.
                     reason = reason or (self.state if self.state not in ('ok', 'unchecked')
@@ -300,7 +325,7 @@ class KarakutuClient:
                             if audit_id in seen:
                                 continue
                             seen.add(audit_id)
-                    if self.audit_contract == 'current' and isinstance(
+                    if contract == 'current' and isinstance(
                             audit_id, (str, int, float)):
                         if audit_id in seen_audits:
                             continue
@@ -348,6 +373,32 @@ class KarakutuClient:
                 continue_past_cap and reason == 'archive_page_cap' and coverage is not None):
             return None
         return rows if any_ok else None
+
+
+def is_legacy_workflow(body):
+    """Legacy tab requests succeed, but their inbox is not a public audit list."""
+    if not isinstance(body, dict):
+        return False
+    counts = body.get('counts')
+    if isinstance(counts, dict) and ('done' in counts or 'skipped' in counts):
+        return True
+    items = body.get('items')
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and 'audit_status' in item and 'status' not in item
+        for item in items)
+
+
+def audit_listing_params(contract, partition, date_from, date_to, page):
+    """One `/audits` page: a tab (current) or a `view=public` integer status (legacy)."""
+    params = {
+        'date_from': date_from, 'date_to': date_to, 'page': page, 'page_size': 100,
+        'sort_by': 'created_at', 'sort_order': 'desc',
+    }
+    if contract == 'legacy':
+        params.update(view='public', status=partition)
+    else:
+        params['tab'] = partition
+    return params
 
 
 def listing_timestamp(value):
