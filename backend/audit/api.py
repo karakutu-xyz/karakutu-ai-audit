@@ -637,6 +637,23 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return Response(content=json.dumps(RunDetail.model_validate(result).model_dump(mode="json"), ensure_ascii=False, indent=2), media_type="application/json",
                         headers={"Content-Disposition": f'attachment; filename="{result["id"]}.json"'})
 
+    async def model_wait():
+        sleep = getattr(app.state, "model_wait_sleep", asyncio.sleep)
+        await sleep(POLL_MODEL_RETRY_SECONDS)
+
+    async def models_listed(definition: dict) -> bool:
+        """True when the model server lists every model a captured workflow uses."""
+        if test_mode or not settings.model_enabled:
+            return True
+        if getattr(app.state.audit_engine, "model_pending", False):
+            return False
+        needed = set(((definition.get("models") or {}).get("steps") or {}).values())
+        try:
+            available, error = await available_models()
+        except Exception:
+            return False
+        return error is None and bool(available) and needed <= set(available)
+
     async def execute_run(run_id: str, request: AuditRequest, definition: dict,
                           origin: str, workflow_id: str):
         store = app.state.store
@@ -645,58 +662,56 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         try:
             while True:
                 await app.state.queue_open.wait()
+                # Probe before taking a slot: a slow or missing model server must not
+                # hold an execution slot ahead of other queued work.
+                if poll and await model_ready() == "model_unavailable":
+                    await model_wait()
+                    continue
                 async with app.state.semaphore:
                     # A pause can arrive while this task waits for a slot.
                     if app.state.queue_paused:
                         continue
-                    if poll and await model_ready() == "model_unavailable":
-                        wait_for_model = True
+                    if poll and workflow_id != app.state.workflow["id"]:
+                        if not store.withdraw_queued_run(run_id):
+                            run = store.run(run_id)
+                            if run and run["status"] == "queued":
+                                store.fail_run(run_id, "interrupted")
+                        return
+                    if not store.start_run(run_id):
+                        return
+
+                    async def on_step(step):
+                        store.append_step(run_id, step)
+
+                    try:
+                        result = await app.state.audit_engine.run(
+                            request, on_step=on_step,
+                            prompts=definition["prompts"],
+                            models=definition["models"])
+                        failed = (result["response"].get("verdict")
+                                  == "AUDIT_FAILED")
+                    except Exception:
+                        # Never retain raw engine errors, even during outages.
+                        result, failed = None, True
+                    # An outage is judged by the models this run used, not by the
+                    # current assignments, which an operator may have changed.
+                    if (poll and failed and retries < POLL_INFRA_RETRIES
+                            and not await models_listed(definition)):
+                        if not store.requeue_run(run_id):
+                            return
+                        retries += 1
                     else:
-                        wait_for_model = False
-                        # Readiness probes yield; a queue pause may have arrived.
-                        if app.state.queue_paused:
-                            continue
-                        if poll and workflow_id != app.state.workflow["id"]:
-                            if not store.withdraw_queued_run(run_id):
-                                run = store.run(run_id)
-                                if run and run["status"] == "queued":
-                                    store.fail_run(run_id, "interrupted")
-                            return
-                        if not store.start_run(run_id):
-                            return
-
-                        async def on_step(step):
-                            store.append_step(run_id, step)
-
-                        try:
-                            result = await app.state.audit_engine.run(
-                                request, on_step=on_step,
-                                prompts=definition["prompts"],
-                                models=definition["models"])
-                            failed = (result["response"].get("verdict")
-                                      == "AUDIT_FAILED")
-                        except Exception:
-                            # Never retain raw engine errors, even during outages.
-                            result, failed = None, True
-                        if (poll and failed and retries < POLL_INFRA_RETRIES
-                                and await model_ready() == "model_unavailable"):
-                            if not store.requeue_run(run_id):
-                                return
-                            retries += 1
-                            wait_for_model = True
+                        if result is None:
+                            store.fail_run(run_id)
                         else:
-                            if result is None:
-                                store.fail_run(run_id)
-                            else:
-                                store.complete_run(run_id, result)
-                            if poll:
-                                await app.state.poller.record_run_outcome(
-                                    failed=failed)
-                            return
-                if wait_for_model:
-                    # Waiting for infrastructure must not hold an execution slot.
-                    sleep = getattr(app.state, "model_wait_sleep", asyncio.sleep)
-                    await sleep(POLL_MODEL_RETRY_SECONDS)
+                            store.complete_run(run_id, result)
+                        if poll:
+                            await app.state.poller.record_run_outcome(
+                                failed=failed)
+                        return
+                # Re-queued after an outage: wait outside the slot, then check the
+                # current models and workflow again before restarting.
+                await model_wait()
         except asyncio.CancelledError:
             if run_id in app.state.operator_cancels:
                 store.cancel_run(run_id)

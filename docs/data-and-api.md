@@ -289,9 +289,11 @@ use the normal engine, including real model/search calls when configured; they
 never write to the archive.
 
 A saved poll run waits `queued` while the current workflow models are unavailable,
-checking every 60 seconds without holding a concurrency slot. A disabled model
-(including test mode) does not block execution. If a poll run raises or produces
-`AUDIT_FAILED` and the current models are unavailable at that point, it returns to
+checking every 60 seconds before it takes a concurrency slot, so a slow or
+missing model server never holds a slot. A disabled model (including test mode)
+does not block execution. If a poll run raises or produces `AUDIT_FAILED` and the
+models that run used (its captured workflow's, not the current assignments) are
+not all listed at that point, it returns to
 `queued`, clearing partial steps and model metadata but keeping its input and
 workflow. Before every start, including after a re-queue, the workflow ID must
 still match; otherwise the withdrawal rule above applies. Each run can re-queue

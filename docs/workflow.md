@@ -251,8 +251,9 @@ cycle can capture the current workflow and fresh archive text; reviewed queued
 rows instead fail with `interrupted`. A poll run still running after a crash
 becomes failed with `interrupted` and consumes its automatic attempt.
 Other incomplete runs also fail with `interrupted`. Poll work waits queued while
-the current workflow models are unavailable and re-queues up to three times per
-process when a failure coincides with model unavailability. Three consecutive
+the current workflow models are unavailable, probing before it takes a slot,
+and re-queues up to three times per process when a failure coincides with the
+run's own captured models being unavailable. Three consecutive
 recorded failed poll runs attempt to persistently turn auto-audit off; failed
 writes retry on later failures and set no pause reason until successful. Already-off controls
 are left alone. Enabling clears the pause reason and count under the same lock as
