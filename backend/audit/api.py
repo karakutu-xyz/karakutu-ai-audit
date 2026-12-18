@@ -305,6 +305,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            lock = getattr(app.state, "article_import_lock", None)
+            if lock is not None:
+                async with lock:
+                    pass
             await audit_engine.close()
             store.close()
 

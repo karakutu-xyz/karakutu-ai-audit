@@ -1,4 +1,6 @@
 """Optional, GET-only archive integration; never writes to the archive."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import math
 import re
@@ -15,6 +17,19 @@ ArchiveState = Literal[
     "disabled", "unchecked", "ok", "wallet_missing", "wallet_unreadable",
     "auth_unavailable", "unreachable", "rejected",
 ]
+
+read_outcome: ContextVar[dict | None] = ContextVar('read_outcome', default=None)
+
+
+@contextmanager
+def own_read_outcome():
+    """Collect only the reads made within this caller's context."""
+    outcome = {}
+    token = read_outcome.set(outcome)
+    try:
+        yield outcome
+    finally:
+        read_outcome.reset(token)
 
 
 # Only a direct article read can name one missing article; nested routes such as
@@ -78,6 +93,8 @@ def normalize_article(body) -> dict | None:
 
 
 class KarakutuClient:
+    reports_read_state = True
+
     def __init__(self, base_url="", wallet_path="", wallet_json=""):
         self.base_url = base_url.rstrip("/")
         self.enabled = bool(self.base_url)
@@ -93,31 +110,40 @@ class KarakutuClient:
             (self.auth.wallet_state if self.auth else None) or "unchecked"
         ) if self.enabled else "disabled"
 
-    def _record_state(self, event):
+    def _state_for(self, event):
         """Project call outcomes to fixed public labels, never upstream messages."""
         if event['error_type'] == 'AuthenticationUnavailable':
-            self.state = (getattr(self.auth, 'wallet_state', None)
-                          or getattr(self.auth, 'failure_kind', None) or 'auth_unavailable')
+            return (getattr(self.auth, 'wallet_state', None)
+                    or getattr(self.auth, 'failure_kind', None) or 'auth_unavailable')
         elif event['error_type'] == 'AuthenticationRejected':
-            self.state = 'rejected'
+            return 'rejected'
         elif event['error_type']:
             status = event.get('retry_status') or event['status']
             if (event['error_type'] == 'HTTPStatusError' and status in (404, 410)
                     and ARTICLE_PATH.fullmatch(event['path'])):
                 # One missing article: the archive answered. A missing listing or
                 # other endpoint stays a failure.
-                self.state = 'ok'
+                return 'ok'
             else:
-                self.state = ('rejected' if event['error_type'] == 'HTTPStatusError'
-                              and status in (401, 403) else 'unreachable')
+                return ('rejected' if event['error_type'] == 'HTTPStatusError'
+                        and status in (401, 403) else 'unreachable')
         else:
-            self.state = 'ok'
+            return 'ok'
+
+    def _record_state(self, event, outcome=None):
+        state = self._state_for(event)
+        self.state = state
+        if outcome is not None:
+            outcome['state'] = state
+        owned = read_outcome.get()
+        if owned is not None:
+            owned['state'] = state
 
     async def close(self):
         await self.http.aclose()
 
     async def _get(self, path, params=None, outcome=None):
-        """`outcome`, when given, receives this request's own final HTTP status."""
+        """`outcome`, when given, receives this request's final status and state."""
         if not self.enabled:
             return None
         # A recorded copy only: the request itself always sends the real parameters.
@@ -130,7 +156,7 @@ class KarakutuClient:
         # Explicit wallet configuration must fail closed, rather than silently becoming public.
         if self.auth and not token:
             event['error_type'] = 'AuthenticationUnavailable'
-            self._record_state(event)
+            self._record_state(event, outcome)
             return None
         completed = True
         try:
@@ -167,7 +193,7 @@ class KarakutuClient:
             raise
         finally:
             if completed:
-                self._record_state(event)
+                self._record_state(event, outcome)
 
     async def get_article_by_url(self, url):
         body = await self._get('/articles', {'url': url})
@@ -288,6 +314,8 @@ class KarakutuClient:
                             partition = other_partitions[0]
                             partitions = iter(other_partitions[1:])
                             status = partition if other == 'legacy' else None
+                        elif other_body is None:
+                            outcome = other_outcome
                 first_request = False
                 if body is None and require_complete and not retried:
                     # Polling retries once; partial reads retain their existing behavior.
@@ -300,7 +328,8 @@ class KarakutuClient:
                     negotiated = self.audit_contract = contract
                 if body is None:
                     # Keep this page's failure even if a later status succeeds.
-                    reason = reason or (self.state if self.state not in ('ok', 'unchecked')
+                    state = outcome.get('state')
+                    reason = reason or (state if state not in (None, 'ok', 'unchecked')
                                         else 'archive_page_failed')
                     break
                 any_ok = True

@@ -243,8 +243,9 @@ exported environment without printing them.
   `MODEL_MAX_TOKENS`, `MODEL_NAME`, `MODEL_NAME_CLASSIFICATION`,
   `MODEL_NAME_RELATED_REMOVALS`, `MODEL_NAME_RELEVANCE`, `MODEL_NAME_SOURCE`,
   `MODEL_NAME_WEB_SEARCH`, `MODEL_PROVIDER`, `MODEL_RESPONSE_FORMAT`,
-  `MODEL_TEMPERATURE`, `MODEL_THINKING_CONTROL`, `MODEL_TIMEOUT`, `SEARXNG_URL`
-  → backend/audit/config.py.
+  `MODEL_TEMPERATURE`, `MODEL_THINKING_CONTROL`, `MODEL_TIMEOUT`, `SEARXNG_URL`,
+  `POLL_INTERVAL_MINUTES`, `POLL_LOOKBACK_DAYS`, `AUTO_AUDIT_ENABLED`,
+  `AUTO_AUDIT_MAX_PER_POLL` → backend/audit/config.py.
 - `KARAKUTU_BIND_ADDRESS` → backend/audit/config.py, compose.yaml.
 - `API_AUTH_TOKEN` → backend/audit/config.py, scripts/benchmark.py.
 - `RUN_MODE`, `SEARCH_PROVIDER` → backend/audit/config.py, scripts/run-local.sh.

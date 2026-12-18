@@ -45,7 +45,8 @@ the previous ledger address in history state so its Back link restores filters.
 A directly opened run defaults to a Back to Runs link.
 
 The origin filter maps Benchmark/Live (all) to API `category` and API/Webhook/
-Article audit to API `origin`; All omits both. The Benchmarks page always forces
+Article audit/Live · Auto-audit to API `origin` (`poll` for automatic audits); All
+omits both. The Benchmarks page always forces
 `category=benchmark` and hides the origin filter. The API also handles status,
 verdict, workflow version, a 50-run limit and offset, so totals and navigation
 match every filter. Changing a filter resets the offset.
@@ -132,7 +133,10 @@ The mode pill stays in the sticky top bar. Service capabilities and
 the in-memory API token control live in Settings; 401 errors link there.
 Settings shows fixed search health labels (disabled, not checked, reachable,
 unreachable at SEARXNG_URL, or refused with a JSON-output hint) alongside archive
-state. Its Polling block loads effective settings through `api/hooks.ts` and
+state. Its status rows add Polling (interval or off), Auto-audit (on with the
+per-poll limit, or off), Sync lookback, Last poll (outcome, counts and a note when
+its history could not be saved) and, while one is open, Sync gap; recent cycles
+follow in a sync history table. Its Polling block loads effective settings through `api/hooks.ts` and
 supports persisted local overrides, per-field resets, pause/resume and a manual
 one-off cycle. Number drafts reset on service/token changes; mutations are aborted
 and their feedback discarded on those changes. Status supplies scheduling and

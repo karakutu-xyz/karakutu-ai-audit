@@ -279,6 +279,86 @@ async def test_overlapping_cycles_and_manual_audit_race(tmp_path):
         assert len(runs(app)) == 1 and runs(app)[0].origin == "article"
 
 
+@pytest.mark.parametrize("timing", ["query", "read"])
+async def test_manual_run_before_refresh_keeps_audited_article(tmp_path, monkeypatch, timing):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        archive.items = archive.items[:1]
+        store, poller = app.state.store, app.state.poller
+        store.import_articles(archive.items)
+        await poller.fill_archive_text("ka-1", store.article("ka-1"), refresh=True)
+        audited = None
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://testserver",
+        ) as client:
+            async def manual_audit():
+                nonlocal audited
+                assert (await client.post("/api/articles/ka-1/audit")).status_code == 202
+                audited = store.article("ka-1")
+                archive.version = 2
+
+            if timing == "query":
+                query = store.unaudited_archive_refs
+                loop = asyncio.get_running_loop()
+
+                def query_then_audit():
+                    candidates = query()
+                    asyncio.run_coroutine_threadsafe(manual_audit(), loop).result(timeout=5)
+                    return candidates
+
+                monkeypatch.setattr(store, "unaudited_archive_refs", query_then_audit)
+            else:
+                fill = poller.fill_archive_text
+
+                async def audit_then_fill(*args, **kwargs):
+                    await manual_audit()
+                    return await fill(*args, **kwargs)
+
+                monkeypatch.setattr(poller, "fill_archive_text", audit_then_fill)
+            cycle = await poller.run_cycle()
+        assert cycle["queued"] == cycle["unreadable"] == 0
+        assert archive.reads == (["1"] if timing == "query" else ["1", "1"])
+        article = store.article("ka-1")
+        manual, = runs(app)
+        assert manual.origin == "article"
+        for field in ("title", "content", "snapshot"):
+            assert article[field] == audited[field]
+        for field in ("title", "content"):
+            assert article[field] == manual.input["removed_article"][field]
+        assert app.state.article_fill_attempts[("ka-1", article["url"])] is None
+
+
+async def test_import_merge_before_poll_submit_skips_without_cooldown(tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        archive.items = archive.items[:1]
+        store, poller = app.state.store, app.state.poller
+        store.import_articles(archive.items)
+        url = "https://paper.example/fiction-2"
+        historical = store.create_run(
+            workflow_id=app.state.workflow["id"], category="live", origin="api",
+            input={"removed_article": {"url": url, "title": "Invented old report",
+                                       "content": "Invented old prose."}})
+        store.fail_run(historical["id"])
+        submit = poller.submit
+
+        def merge_then_submit(*args, **kwargs):
+            assert not store.has_article_run("ka-1")
+            assert store.import_articles([{**archive.items[0], "url": url}])["updated"] == 1
+            return submit(*args, **kwargs)
+
+        monkeypatch.setattr(poller, "submit", merge_then_submit)
+        cycle = await poller.run_cycle()
+        assert cycle["outcome"] == "ok"
+        assert cycle["queued"] == cycle["unreadable"] == 0
+        saved, = runs(app)
+        assert saved.id == historical["id"] and saved.article_ref == "ka-1"
+        assert saved.input == historical["input"]
+        assert not app.state.article_fill_failures
+        assert all(deadline is None for deadline in app.state.article_fill_attempts.values())
+        assert ("ka-1", url) not in app.state.article_fill_attempts
+
+
 @pytest.mark.parametrize("failure,state,reason", [
     ("none", "unreachable", "unreachable"), ("exception", "rejected", "rejected"),
     ("exception", "unchecked", "archive_error"), ("none", "ok", "archive_page_failed"),
@@ -555,7 +635,7 @@ async def test_auto_audit_refreshes_cached_version_and_preserves_run_inputs(tmp_
         # Later refreshes of the same article cannot rewrite the automatic run's input.
         archive.version = 3
         await app.state.poller.fill_archive_text("ka-1", article, refresh=True)
-        assert store.article("ka-1")["content"] == "Invented prose version 3."
+        assert store.article("ka-1")["content"] == "Invented prose version 2."
         assert store.run(automatic.id)["input"] == automatic.input
 
 
@@ -686,6 +766,72 @@ async def test_lifespan_shutdown_drains_failing_import(tmp_path, monkeypatch):
         elif not shutdown.done():
             task.cancel()
             await shutdown
+
+
+async def test_lifespan_shutdown_drains_cancelled_manual_import(tmp_path, monkeypatch):
+    engine = FakeEngine()
+    engine.archive = Archive()
+    app = create_app(Settings(data_dir=tmp_path), engine)
+    loop = asyncio.get_running_loop()
+    entered, release = asyncio.Event(), threading.Event()
+    written = threading.Event()
+    shutdown_waiting = asyncio.Event()
+    context = app.router.lifespan_context(app)
+    await context.__aenter__()
+    tasks = list(app.state.tasks)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    store = app.state.store
+    original = store.import_articles
+    lock = app.state.article_import_lock
+
+    class ObservedLock:
+        locked = lock.locked
+
+        async def __aenter__(self):
+            if lock.locked():
+                shutdown_waiting.set()
+            return await lock.__aenter__()
+
+        async def __aexit__(self, *args):
+            return await lock.__aexit__(*args)
+
+    app.state.article_import_lock = ObservedLock()
+
+    def held_import(items):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=5)
+        result = original(items)
+        assert store.articles()["total"] == len(engine.archive.items)
+        written.set()
+        return result
+
+    monkeypatch.setattr(store, "import_articles", held_import)
+    shutdown = None
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://testserver",
+    ) as client:
+        request = asyncio.create_task(client.post("/api/articles/import"))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            request.cancel()
+            shutdown = asyncio.create_task(context.__aexit__(None, None, None))
+            await asyncio.wait_for(shutdown_waiting.wait(), timeout=5)
+            assert not shutdown.done() and not engine.closed
+            assert app.state.article_import_lock.locked() and not written.is_set()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(request, timeout=5)
+            await asyncio.wait_for(asyncio.shield(shutdown), timeout=5)
+            assert engine.closed and written.is_set()
+        finally:
+            release.set()
+            await asyncio.gather(request, return_exceptions=True)
+            if shutdown is None:
+                await context.__aexit__(None, None, None)
+            else:
+                await shutdown
 
 
 @pytest.mark.parametrize("memory", [False, True])
@@ -1034,6 +1180,223 @@ async def test_article_http_status_distinguishes_missing_text_from_outage(tmp_pa
                     "https://paper.example/fiction-2") == []
                 assert archive.state == "unreachable"
     finally:
+        await archive.close()
+
+
+@pytest.mark.parametrize("status,other_status", [(200, 503), (503, 200), (404, 503)])
+async def test_article_sweep_uses_own_read_state(tmp_path, monkeypatch, status, other_status):
+    def handle(request):
+        if request.url.path == "/audits":
+            return httpx.Response(200, json={"items": [{"article": {
+                "id": 1, "link": "https://paper.example/fiction-1"}}]})
+        article_id = 99 if request.url.path == "/articles/99" else 1
+        return httpx.Response(other_status if article_id == 99 else status, json={
+            "id": article_id, "url": f"https://paper.example/fiction-{article_id}",
+            "news_text": "Invented readable prose."})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    own_done, other_done = asyncio.Event(), asyncio.Event()
+
+    async def other_read():
+        await own_done.wait()
+        await archive.get_article(99)
+        other_done.set()
+
+    # Created outside the poller's context, like an already running audit.
+    other = asyncio.create_task(other_read())
+    try:
+        async with service(tmp_path, archive=archive, auto_audit_enabled=True,
+                           auto_audit_max_per_poll=1) as (app, _, _):
+            fill = app.state.poller.fill_archive_text
+
+            async def fill_then_interleave(*args, **kwargs):
+                result = await fill(*args, **kwargs)
+                own_done.set()
+                await asyncio.wait_for(other_done.wait(), timeout=5)
+                return result
+
+            monkeypatch.setattr(app.state.poller, "fill_archive_text", fill_then_interleave)
+            cycle = await app.state.poller.run_cycle()
+            assert archive.state == ("ok" if other_status == 200 else "unreachable")
+            assert cycle["reason"] == ("unreachable" if status == 503 else None)
+            assert cycle["outcome"] == ("skipped" if status == 503 else "ok")
+            assert cycle["queued"] == len(runs(app)) == (1 if status == 200 else 0)
+            assert cycle["unreadable"] == (0 if status == 200 else 1)
+    finally:
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
+        await archive.close()
+
+
+async def test_sweep_without_a_read_ignores_shared_failure(tmp_path, monkeypatch):
+    def handle(request):
+        if request.url.path == "/audits":
+            return httpx.Response(200, json={"items": [{"article": {
+                "id": 1, "link": "https://paper.example/fiction-1"}}]})
+        return httpx.Response(503)
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    own_done, other_done = asyncio.Event(), asyncio.Event()
+
+    async def other_read():
+        await own_done.wait()
+        await archive.get_article(99)
+        other_done.set()
+
+    other = asyncio.create_task(other_read())
+    try:
+        async with service(tmp_path, archive=archive,
+                           auto_audit_enabled=True) as (app, _, _):
+            async def no_read(*args, **kwargs):
+                own_done.set()
+                await asyncio.wait_for(other_done.wait(), timeout=5)
+                return None
+
+            monkeypatch.setattr(app.state.poller, "fill_archive_text", no_read)
+            cycle = await app.state.poller.run_cycle()
+            assert archive.state == "unreachable"
+            assert cycle["outcome"] == "ok" and cycle["reason"] is None
+            assert cycle["unreadable"] == 1 and cycle["queued"] == 0
+    finally:
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
+        await archive.close()
+
+
+@pytest.mark.parametrize("status,other_status,reason", [
+    (503, 200, "unreachable"), (200, 503, "archive_page_failed"),
+])
+async def test_listing_failure_uses_own_page_outcome(
+    tmp_path, monkeypatch, status, other_status, reason,
+):
+    def handle(request):
+        if request.url.path == "/audits":
+            if request.url.params["status"] == "0":
+                return httpx.Response(status, content=b"null")
+            return httpx.Response(200, json={"items": []})
+        return httpx.Response(other_status, json={"id": 99,
+            "url": "https://paper.example/fiction-99", "news_text": "Invented prose."})
+
+    archive = KarakutuClient("https://archive.example")
+    archive.audit_contract = "legacy"
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    get = archive._get
+
+    async def get_then_interleave(path, params=None, outcome=None):
+        result = await get(path, params, outcome)
+        if path == "/audits":
+            await asyncio.create_task(archive.get_article(99))
+        return result
+
+    monkeypatch.setattr(archive, "_get", get_then_interleave)
+    try:
+        async with service(tmp_path, archive=archive) as (app, _, _):
+            cycle = await app.state.poller.run_cycle()
+            assert archive.state == ("ok" if other_status == 200 else "unreachable")
+            assert archive.listing_reason == cycle["reason"] == reason
+            assert cycle["outcome"] == "skipped" and cycle["found"] == 0
+    finally:
+        await archive.close()
+
+
+async def test_listing_exception_ignores_another_callers_state(tmp_path, monkeypatch):
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+
+    async def broken_listing(*args, **kwargs):
+        # Another caller's read failed meanwhile; this listing has no outcome.
+        archive.state = "rejected"
+        raise ValueError("PRIVATE invented decoding detail")
+
+    monkeypatch.setattr(archive, "audits_created_between", broken_listing)
+    async with service(tmp_path, archive=archive) as (app, _, _):
+        cycle = await app.state.poller.run_cycle()
+        assert cycle["outcome"] == "skipped" and cycle["reason"] == "archive_error"
+        assert "PRIVATE" not in str(app.state.poller.status())
+
+
+@pytest.mark.parametrize("complete", [False, True])
+async def test_listing_fallback_failure_uses_final_attempt_state(complete):
+    def handle(request):
+        return httpx.Response(422 if "status" in request.url.params else 403)
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    try:
+        assert await archive.audits_created_between(
+            0, 1, statuses=(0,), require_complete=complete) is None
+        assert archive.listing_reason == "rejected"
+    finally:
+        await archive.close()
+
+
+@pytest.mark.parametrize("status,other_status", [(503, 200), (200, 503)])
+async def test_decision_refresh_uses_own_read_state(tmp_path, monkeypatch, status, other_status):
+    reads = []
+
+    def handle(request):
+        if request.url.path == "/audits":
+            return httpx.Response(200, json={"items": []})
+        if request.url.path.startswith("/audits/by-article/"):
+            reads.append(request.url.path)
+            return httpx.Response(status, content=b"null")
+        return httpx.Response(other_status, json={"id": 99,
+            "url": "https://paper.example/fiction-99", "news_text": "Invented prose."})
+
+    archive = KarakutuClient("https://archive.example")
+    await archive.http.aclose()
+    archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    interleave = asyncio.Queue()
+
+    async def other_reads():
+        while True:
+            done = await interleave.get()
+            await archive.get_article(99)
+            done.set_result(None)
+
+    other = asyncio.create_task(other_reads())
+    read = archive.audit_for_article
+
+    async def read_then_interleave(*args):
+        result = await read(*args)
+        done = asyncio.get_running_loop().create_future()
+        interleave.put_nowait(done)
+        await asyncio.wait_for(done, timeout=5)
+        return result
+
+    monkeypatch.setattr(archive, "audit_for_article", read_then_interleave)
+    try:
+        async with service(tmp_path, archive=archive) as (app, _, _):
+            store, poller = app.state.store, app.state.poller
+            for article_id in (1, 2):
+                url = f"https://paper.example/fiction-{article_id}"
+                ref = f"ka-{article_id}"
+                store.import_articles([{"article_id": article_id, "url": url}])
+                store.fill_article(ref, ArticleRecord(id=article_id, url=url,
+                    news_text="Invented saved prose."), expected_url=url,
+                    expected_archive_id=str(article_id))
+                run = store.create_run(workflow_id=app.state.workflow["id"],
+                    category="live", origin="article", input={}, article_ref=ref)
+                store.complete_run(run["id"], {"response": {"verdict": "MOVED"}})
+
+            async def no_wait(_seconds):
+                await asyncio.sleep(0)
+
+            poller.sleep = no_wait
+            cycle = await poller.run_cycle()
+            expected = 1 if status == 503 else 2
+            assert poller.decisions_checked == len(reads) == expected
+            assert archive.state == ("ok" if other_status == 200 else "unreachable")
+            assert cycle["outcome"] == "ok" and cycle["reason"] is None
+    finally:
+        other.cancel()
+        await asyncio.gather(other, return_exceptions=True)
         await archive.close()
 
 

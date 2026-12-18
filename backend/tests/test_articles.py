@@ -379,6 +379,88 @@ def test_store_checks_in_progress_without_api_lock(tmp_path, database_url):
     store.close()
 
 
+@pytest.mark.parametrize("status", ["queued", "running", "succeeded", "failed", "cancelled"])
+def test_refresh_with_existing_run_preserves_article(database_url, status):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        url = "https://paper.example/fiction-1"
+        store.import_articles([{"article_id": 1, "url": url, "title": "Invented listing"}])
+        identity = {"expected_url": url, "expected_archive_id": "1"}
+        record = ArticleRecord(id=1, url=url, title="Invented saved title",
+                               news_text="Invented saved prose.")
+        assert store.fill_article("ka-1", record, refresh=True, **identity)
+        run = store.create_run(workflow_id="wf_test", category="live", origin="article",
+                               input={}, article_ref="ka-1")
+        store._update(run["id"], status=status)
+        before = store.article("ka-1")
+        with Session(store.engine) as session:
+            saved_at = session.get(ArticleRow, "ka-1").updated_at
+        record = ArticleRecord(id=1, url=url, language_code="tr", versions=[{
+            "title": "Invented newer title", "news_text": "Invented newer prose.",
+            "check_date": 2, "content_hash": "fiction-2"}],
+            checks={"entries": [{"status": 404, "check_date": 2}]})
+        assert store.fill_article("ka-1", record, refresh=True, **identity) is True
+        assert store.article("ka-1") == before
+        assert store.run(run["id"])["input"] == run["input"]
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, "ka-1").updated_at == saved_at
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "cancelled"])
+@pytest.mark.parametrize("origin", ["article", "api", "webhook", "poll"])
+def test_poll_submission_rejects_previous_run(database_url, status, origin):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        ref = add_article(store, url="https://paper.example/fiction-1", category="live")
+        run = store.create_run(workflow_id="wf_test", category="live", origin=origin,
+                               input={}, article_ref=ref)
+        store._update(run["id"], status=status)
+        with pytest.raises(ArticleStoreError) as caught:
+            store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                             input={}, article_ref=ref)
+        assert caught.value.code == "article_has_run"
+        assert store.article(ref)["run_count"] == 1
+        manual = store.create_run(workflow_id="wf_test", category="live", origin="article",
+                                  input={}, article_ref=ref)
+        assert manual["origin"] == "article" and store.article(ref)["run_count"] == 2
+    finally:
+        store.close()
+
+
+def test_import_keeps_snapshot_title_until_url_changes(database_url, monkeypatch):
+    store = Store(database_url)
+    try:
+        url = "https://paper.example/fiction-1"
+        item = {"article_id": 1, "url": url, "title": "Invented listing title"}
+        store.import_articles([item])
+        record = ArticleRecord(id=1, url=url, versions=[{
+            "title": "Invented version title", "news_text": "Invented version prose.",
+            "check_date": 1, "content_hash": "fiction-1"}])
+        assert store.fill_article("ka-1", record, expected_url=url,
+                                  expected_archive_id="1", refresh=True)
+        before = store.article("ka-1")
+        with Session(store.engine) as session:
+            saved_at = session.get(ArticleRow, "ka-1").updated_at
+        monkeypatch.setattr("audit.db.now", lambda: "2030-01-01T00:00:00+00:00")
+        counts = store.import_articles([item])
+        assert counts["skipped"] == 1 and counts["updated"] == 0
+        assert store.article("ka-1") == before
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, "ka-1").updated_at == saved_at
+        moved = {**item, "url": "https://paper.example/fiction-2"}
+        assert store.import_articles([moved])["updated"] == 1
+        article = store.article("ka-1")
+        assert article["title"] == item["title"] and article["snapshot"] is None
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, "ka-1").updated_at != saved_at
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("path", ["/api/articles/import", "/api/articles/missing/audit"])
 def test_article_writes_auth_and_origin_guards(tmp_path, path, database_url):
     with TestClient(create_app(settings(tmp_path, database_url=database_url, api_auth_token=TOKEN), FakeEngine())) as client:
