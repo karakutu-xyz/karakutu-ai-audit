@@ -77,7 +77,13 @@ workflows. Run one API container and one worker process; do not scale replicas o
 add uvicorn workers, because separate processes cannot coordinate this in-memory
 queue. At graceful shutdown, automatic (`poll`) runs return to `queued`,
 clearing partial execution evidence. On startup, queued poll runs resume oldest
-first with their captured input, prompts and models from the stored workflow.
+first with their captured input and stored workflow definition, but execute only
+if that workflow ID still matches the current workflow. Once current models are
+ready, a mismatch withdraws the queued run without a result or failure count. The
+next intake cycle may queue the article under the current workflow after a fresh
+archive read. Withdrawal deletes only queued poll rows without reactions; if a
+reaction prevents deletion, a still-queued run fails with `interrupted` instead.
+Running or terminal rows are preserved.
 A poll run still `running` after a process crash becomes failed with `interrupted`
 and counts as its one automatic attempt, preventing crash loops. Other incomplete
 runs become failed with `interrupted`, preserving completed step evidence;
@@ -226,8 +232,9 @@ it tried and wraps around, so unreadable
 older articles cannot use up every cycle's reads. A run of N unreadable texts can
 therefore leave one cycle with nothing queued; the next cycle continues after them.
 Running out of candidates (`no_more_candidates`) resets that sweep position.
-Early exits retain the last candidate tried, or the previous position if none was
-tried. The sweep position lives in memory and resets on restart.
+Early exits, including store/read exceptions and cancellation, retain the last
+candidate tried, or the previous position if none was tried. The sweep position
+lives in memory and resets on restart.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
 `reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
 `decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
@@ -281,20 +288,27 @@ may still re-run articles. Automatic submissions capture the current workflow an
 use the normal engine, including real model/search calls when configured; they
 never write to the archive.
 
-A saved poll run waits `queued` while its own captured models are unavailable,
+A saved poll run waits `queued` while the current workflow models are unavailable,
 checking every 60 seconds without holding a concurrency slot. A disabled model
 (including test mode) does not block execution. If a poll run raises or produces
-`AUDIT_FAILED` and those models are unavailable at that point, it returns to
+`AUDIT_FAILED` and the current models are unavailable at that point, it returns to
 `queued`, clearing partial steps and model metadata but keeping its input and
-workflow. Each run can re-queue for this failure at most three times within a
-process; the next failure is recorded normally. These continuations resume the
-same run, so they do not create another automatic attempt.
+workflow. Before every start, including after a re-queue, the workflow ID must
+still match; otherwise the withdrawal rule above applies. Each run can re-queue
+for this failure at most three times within a process; the next failure is
+recorded normally. These continuations resume the same run, so they do not create
+another automatic attempt.
 
-Three consecutive recorded failed poll runs turn auto-audit off through a saved
-settings override and set `auto_audit_pause_reason` to `repeated_run_failures`.
+At three or more consecutive recorded failed poll runs, the poller attempts to
+turn auto-audit off through a saved settings override. Only a successful write
+sets `auto_audit_pause_reason` to `repeated_run_failures`; a failed write stays
+silent and the next failed run retries. If auto-audit is already off, no write or
+new pause reason is made. The threshold check and disable write share the controls
+lock with enable requests, so an enable reset supersedes a pending failure pause.
 A successful poll run resets the count; waiting/re-queued runs, operator stops and
 manual/benchmark runs do not affect it. Turning auto-audit on again clears the
-reason and resets the count. The consecutive count and pause reason live in memory
+reason and resets the count. Each terminal outcome is counted once even if the
+disable write fails. The consecutive count and pause reason live in memory
 and reset on restart; the saved off override survives. The sweep position also
 lives in memory and resets on restart.
 
@@ -411,8 +425,10 @@ queued poll runs and marking all other queued/running records failed with
 Test mode seeds **after** that line, so every start restores the demo queued and
 running rows. Once the workflow, submission path and poller exist, startup resumes
 only the queued poll IDs returned before seeding, using each run's captured input
-and stored workflow definition. Missing snapshots or invalid stored inputs fail
-safely with `interrupted`; freshly seeded demo rows are never resumed.
+and stored workflow definition. Execution first waits for current model readiness,
+then withdraws stale workflow runs as described above. Missing snapshots or invalid
+stored inputs fail safely with `interrupted`; freshly seeded demo rows are never
+resumed.
 
 Prompt defaults are synced before demo seeding, including when using the standalone
 script. Three append-only demo versions extend the source texts with short, clearly
@@ -548,9 +564,10 @@ cannot be overwritten by late starts, completion or failure writes.
 The ID lists come from saved statuses, oldest first, including active demo rows.
 Pause prevents queued runs from taking a slot, accepts new submissions as queued
 and lets running runs finish. Resume reopens the gate. Pause is process-local and
-resets on restart. Queued poll runs resume with their captured workflow; graceful
-shutdown returns active poll work to queued. Crash-interrupted running poll runs
-and incomplete manual/benchmark runs become `failed` / `interrupted`.
+resets on restart. Queued poll runs resume only while their captured workflow ID
+matches the current workflow; stale queued runs are withdrawn as described above.
+Graceful shutdown returns active poll work to queued. Crash-interrupted running
+poll runs and incomplete manual/benchmark runs become `failed` / `interrupted`.
 Bulk cancellation considers the active IDs at request time and reports only runs
 successfully stopped; completed results are preserved. Queued demo seed rows can
 also be stopped even though they have no in-process task (demo reseeding restores
@@ -817,7 +834,18 @@ The editable names are `relevance`, `classification_coarse`, `classification_fin
 
 Supported steps are `classification`, `relevance`, `related_removals`, `source`, and `web_search`. Similarity makes no model call. Unknown steps (including similarity) return 422 `unknown_step`; names missing from an available provider catalog return 422 `unknown_model`. Provider discovery excludes IDs containing `embed` or `rerank`; a failed discovery returns an empty list and `models_unavailable`, never exception text. When discovery is unavailable, names are accepted. Synthetic/model-disabled mode makes no discovery call, returns an empty list without an error and accepts configured names. Clearing an override uses JSON null; blank names are invalid. Author is required and nonblank (1–120 characters); note is optional (up to 2,000); model names are at most 200 characters.
 
-At startup the newest persisted assignment for a step takes precedence over `MODEL_NAME_<STEP>`; without an assignment, the environment applies. An API null clears the override and selects the resolved default, overriding any environment step value across restarts. `source` remains `api` after a clear. Assignments are append-only, ordered by insertion (SQLite rowid or PostgreSQL seq), and atomically committed with the new workflow snapshot under the prompt activation lock. Each submission captures its workflow before queueing; already queued/running runs retain their earlier mapping. Prompt activation preserves current model assignments, and model assignment preserves current prompts. Model keys never enter public configurations or fingerprints.
+At startup the newest persisted assignment for a step takes precedence over
+`MODEL_NAME_<STEP>`; without an assignment, the environment applies. An API null
+clears the override and selects the resolved default, overriding any environment
+step value across restarts. `source` remains `api` after a clear. Assignments
+are append-only, ordered by insertion (SQLite rowid or PostgreSQL seq), and
+atomically committed with the new workflow snapshot under the prompt activation
+lock. Each submission captures its workflow before queueing. Running audits and
+queued manual/benchmark runs retain their earlier mapping. A queued poll run
+waits for current model readiness, then withdraws if its workflow ID is stale,
+as described in Archive polling above. Prompt activation preserves current model
+assignments, and model assignment preserves current prompts. Model keys never
+enter public configurations or fingerprints.
 
 Definitions now use `format_version` 3; unchanged setups receive a new workflow ID on restart. Effective model mapping, provider and response mode affect the ID; assignment metadata and credentials do not. Historical workflows, runs and inputs stay immutable.
 

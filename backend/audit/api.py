@@ -463,18 +463,18 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                     "error": {"code": "model_unavailable"}}), checked
         return None, checked
 
-    async def model_ready(needed: set[str] | None = None):
+    async def model_ready():
         if test_mode or not settings.model_enabled:
             return "model_disabled"
-        if (getattr(app.state.audit_engine, "model_pending", False)
-                and (needed is None or "auto" in needed)):
+        if getattr(app.state.audit_engine, "model_pending", False):
             return "model_unavailable"
-        # Probe the captured models when supplied, otherwise the current workflow.
+        # Every model the current workflow uses must be listed; an answering server
+        # without them cannot run an audit either.
         try:
             available, error = await available_models()
         except Exception:
             return "model_unavailable"
-        needed = set(current_models()["steps"].values()) if needed is None else needed
+        needed = set(current_models()["steps"].values())
         if error is not None or not available or not needed <= set(available):
             return "model_unavailable"
         return None
@@ -638,25 +638,30 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                         headers={"Content-Disposition": f'attachment; filename="{result["id"]}.json"'})
 
     async def execute_run(run_id: str, request: AuditRequest, definition: dict,
-                          origin: str):
+                          origin: str, workflow_id: str):
         store = app.state.store
         poll = origin == "poll"
         retries = 0
         try:
-            needed = set(definition["models"]["steps"].values())
             while True:
                 await app.state.queue_open.wait()
                 async with app.state.semaphore:
                     # A pause can arrive while this task waits for a slot.
                     if app.state.queue_paused:
                         continue
-                    if poll and await model_ready(needed) == "model_unavailable":
+                    if poll and await model_ready() == "model_unavailable":
                         wait_for_model = True
                     else:
                         wait_for_model = False
                         # Readiness probes yield; a queue pause may have arrived.
                         if app.state.queue_paused:
                             continue
+                        if poll and workflow_id != app.state.workflow["id"]:
+                            if not store.withdraw_queued_run(run_id):
+                                run = store.run(run_id)
+                                if run and run["status"] == "queued":
+                                    store.fail_run(run_id, "interrupted")
+                            return
                         if not store.start_run(run_id):
                             return
 
@@ -674,7 +679,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                             # Never retain raw engine errors, even during outages.
                             result, failed = None, True
                         if (poll and failed and retries < POLL_INFRA_RETRIES
-                                and await model_ready(needed) == "model_unavailable"):
+                                and await model_ready() == "model_unavailable"):
                             if not store.requeue_run(run_id):
                                 return
                             retries += 1
@@ -685,7 +690,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                             else:
                                 store.complete_run(run_id, result)
                             if poll:
-                                await app.state.poller.record_run_outcome(failed=failed)
+                                await app.state.poller.record_run_outcome(
+                                    failed=failed)
                             return
                 if wait_for_model:
                     # Waiting for infrastructure must not hold an execution slot.
@@ -710,7 +716,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     def schedule_run(run: dict, request: AuditRequest, definition: dict):
         task = asyncio.create_task(execute_run(
-            run["id"], request, definition, run["origin"]))
+            run["id"], request, definition, run["origin"], run["workflow_id"]))
         app.state.tasks.add(task)
         app.state.run_tasks[run["id"]] = task
 

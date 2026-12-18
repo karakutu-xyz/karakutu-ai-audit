@@ -2498,3 +2498,92 @@ async def test_sweep_keeps_position_on_queue_pause(tmp_path, monkeypatch, exit_a
         assert poller.sweep_after == ("ka-3" if exit_at == "before_read" else "ka-4")
         assert cycle["queued"] == 0
         assert archive.reads == ([] if exit_at == "before_read" else ["4"])
+
+
+async def test_enable_resets_pending_failure_pause(tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True) as (app, _, _):
+        poller = app.state.poller
+        await poller.record_run_outcome(failed=True)
+        await poller.record_run_outcome(failed=True)
+        entered, release = asyncio.Event(), asyncio.Event()
+        write = poller._write_controls
+
+        async def hold_enable(values, reset=None):
+            assert poller.controls_lock.locked()
+            entered.set()
+            await release.wait()
+            return await write(values, reset)
+
+        monkeypatch.setattr(poller, "_write_controls", hold_enable)
+        enable = asyncio.create_task(poller.update_controls({
+            "auto_audit_enabled": True}))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        failure = asyncio.create_task(poller.record_run_outcome(failed=True))
+        try:
+            await asyncio.sleep(0)
+            assert poller.consecutive_run_failures == 3
+            assert not failure.done()
+        finally:
+            release.set()
+        await asyncio.wait_for(asyncio.gather(enable, failure), timeout=5)
+        assert poller.controls.effective.auto_audit_enabled
+        assert app.state.store.poll_overrides()["auto_audit_enabled"] is True
+        assert poller.consecutive_run_failures == 0
+        assert poller.auto_audit_pause_reason is None
+
+
+async def test_failure_pause_does_not_write_when_already_off(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    async with service(tmp_path) as (app, _, _):
+        poller = app.state.poller
+        write = Mock(side_effect=AssertionError("unexpected control write"))
+        monkeypatch.setattr(app.state.store, "update_poll_overrides", write)
+        for _ in range(4):
+            await poller.record_run_outcome(failed=True)
+        assert poller.consecutive_run_failures == 4
+        assert not poller.controls.effective.auto_audit_enabled
+        assert poller.auto_audit_pause_reason is None
+        write.assert_not_called()
+
+
+async def test_outcome_cancellation_propagates_and_releases_locks(tmp_path):
+    async with service(tmp_path, auto_audit_enabled=True) as (app, _, _):
+        poller = app.state.poller
+        async with poller.controls_lock:
+            task = asyncio.create_task(poller.record_run_outcome(failed=True))
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not poller.run_outcome_lock.locked()
+        assert not poller.controls_lock.locked()
+
+
+@pytest.mark.parametrize("after_read", [False, True])
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_sweep_keeps_position_on_exception(
+        tmp_path, monkeypatch, after_read, cancelled):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=5) as (app, archive, _):
+        poller, store = app.state.poller, app.state.store
+        poller.sweep_after = "ka-3"
+        archive.empty = True
+        article = store.article
+
+        def fail_candidate(ref):
+            if ref == ("ka-5" if after_read else "ka-4"):
+                if cancelled:
+                    raise asyncio.CancelledError()
+                raise RuntimeError("PRIVATE store failure")
+            return article(ref)
+
+        monkeypatch.setattr(store, "article", fail_candidate)
+        if cancelled:
+            with pytest.raises(asyncio.CancelledError):
+                await poller.run_cycle()
+        else:
+            cycle = await poller.run_cycle()
+            assert cycle["reason"] == "poll_error"
+        assert poller.sweep_after == ("ka-4" if after_read else "ka-3")
+        assert archive.reads == (["4"] if after_read else [])

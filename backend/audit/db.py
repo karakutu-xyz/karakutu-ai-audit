@@ -719,6 +719,15 @@ class Store:
     def start_run(self, run_id: str):
         return self._update(run_id, statuses=("queued",), status="running")
 
+    def withdraw_queued_run(self, run_id: str) -> bool:
+        """Remove unstarted automatic work only when no review references it."""
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            result = session.execute(delete(Run).where(
+                Run.id == run_id, Run.status == "queued", Run.origin == "poll",
+                ~select(Reaction.id).where(Reaction.run_id == Run.id).exists()))
+            return result.rowcount > 0
+
     def requeue_run(self, run_id: str) -> bool:
         """Restart active work without changing its captured input or workflow."""
         return self._update(run_id, status="queued", steps=[], model={},

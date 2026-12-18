@@ -245,13 +245,20 @@ listing outcome or backoff. Only counts enter the cycle log.
 Submission stores `queued` before execution. A free concurrency slot moves a run
 to `running`; a completed workflow becomes `succeeded`, or `failed` for
 `AUDIT_FAILED`. Graceful shutdown returns active poll work to `queued`; startup
-resumes queued poll runs with their captured workflow. A poll run still running
-after a crash becomes failed with `interrupted` and consumes its automatic attempt.
+resumes queued poll runs only if their captured workflow ID is still current.
+After current models become ready, stale queued runs are withdrawn so the next
+cycle can capture the current workflow and fresh archive text; reviewed queued
+rows instead fail with `interrupted`. A poll run still running after a crash
+becomes failed with `interrupted` and consumes its automatic attempt.
 Other incomplete runs also fail with `interrupted`. Poll work waits queued while
-its captured models are unavailable and re-queues up to three times per process
-when a failure coincides with model unavailability. Three consecutive recorded
-failed poll runs persistently turn auto-audit off; enabling it clears the pause
-reason and count. The consecutive count and sweep position reset on restart.
+the current workflow models are unavailable and re-queues up to three times per
+process when a failure coincides with model unavailability. Three consecutive
+recorded failed poll runs attempt to persistently turn auto-audit off; failed
+writes retry on later failures and set no pause reason until successful. Already-off controls
+are left alone. Enabling clears the pause reason and count under the same lock as
+the threshold check and disable write. The consecutive count and sweep position
+reset on restart; exceptions and cancellation retain sweep progress within the
+process.
 Cancelled polling cycles save skipped history with reason `shutdown`. See
 [Archive polling](data-and-api.md#archive-polling) for the full recovery contract.
 
@@ -391,7 +398,12 @@ The six editable system prompts come from the database, seeded byte-for-byte fro
 1. Create a prompt version through the API, retaining the required output tokens and guardrail section; activate it explicitly. For source defaults or deterministic rules, edit the relevant source constant deliberately. Every prompt change is a verdict-semantics change and needs a benchmark.
 2. Run focused regression tests and complete local checks. Update this guide and the changelog when behavior or contracts change.
 3. Activation/rollback immediately saves a new workflow snapshot and replaces the current workflow, without restarting. Activation reuses the source, dependencies and settings captured at startup; source edits need a restart. Format 3 fingerprints include the effective per-step model mapping and exact active prompt texts, source, locked dependencies, search configuration and behavior settings. Version IDs, authors, activation notes and timestamps do not affect the fingerprint. Returning to the same texts returns the same workflow ID when the rest of the definition is unchanged.
-4. Each submission captures the workflow, prompts and models before queueing. Queued and running runs keep that set throughout execution; later submissions use the newly active set. Stage agents are private to each run. Historical inputs and workflow snapshots never change.
+4. Each submission captures the workflow, prompts and models before queueing.
+   Running audits and queued manual/benchmark runs keep that set throughout
+   execution. Queued poll runs wait for current model readiness, then withdraw
+   if their workflow ID is stale. Later submissions use the newly active set.
+   Stage agents are private to each run. Historical inputs and workflow
+   snapshots never change.
 5. Run the same benchmark cases against the new revision, including
    `scripts/benchmark.py --set verdict-quality` for the invented Turkish relevance
    boundaries. Use `scripts/benchmark_compare.py` on the before/after reports,

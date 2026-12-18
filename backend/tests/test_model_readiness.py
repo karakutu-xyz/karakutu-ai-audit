@@ -311,7 +311,7 @@ async def test_model_change_during_check_or_read_is_checked(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("operator_cancel", [False, True])
-async def test_poll_waits_for_captured_models_without_starting(
+async def test_poll_waits_for_current_models_without_starting(
         tmp_path, monkeypatch, operator_cancel):
     from unittest.mock import Mock
     from test_api import ModelEngine
@@ -346,8 +346,6 @@ async def test_poll_waits_for_captured_models_without_starting(
             assert store.run(run_id)["status"] == "cancelled"
             assert app.state.poller.consecutive_run_failures == 0
         else:
-            # Current assignments differ; this queued run still needs only fabricated.
-            app.state.model_assignments = {"source": "unlisted-fabricated"}
             engine.models_error = None
             release.set()
             await asyncio.wait_for(app.state.run_tasks[run_id], timeout=5)
@@ -404,3 +402,64 @@ async def test_poll_outage_requeues_partial_run_with_bounded_retries(
         assert run["status"] == ("succeeded" if recover else "failed")
         assert app.state.poller.consecutive_run_failures == (0 if recover else 1)
         assert store.runs()["total"] == 1
+
+
+async def test_waiting_poll_is_withdrawn_after_model_assignment(
+        tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from test_api import ModelEngine
+
+    engine = ModelEngine()
+    app = api.create_app(Settings(
+        data_dir=tmp_path, model_enabled=True, api_auth_token=TOKEN), engine)
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def sleep(_seconds):
+        waiting.set()
+        await release.wait()
+        release.clear()
+
+    async with app.router.lifespan_context(app):
+        app.state.model_wait_sleep = sleep
+        store = app.state.store
+        start = Mock(wraps=store.start_run)
+        outcome = AsyncMock()
+        monkeypatch.setattr(store, "start_run", start)
+        monkeypatch.setattr(app.state.poller, "record_run_outcome", outcome)
+        ref = add_article(store, category="live", archive_id="1", ref="ka-1")
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        engine.models_error = "models_unavailable"
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        workflow_id = store.run(run_id)["workflow_id"]
+        engine.models_error = None
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app),
+                base_url="http://testserver", headers=AUTH) as client:
+            response = await client.post("/api/models/steps", json={
+                "step": "source", "model": "fabricated-screen",
+                "author": "Invented reviewer"})
+        assert response.status_code == 200
+        assert app.state.workflow["id"] != workflow_id
+        # The captured model is available, but the current model must be ready.
+        original = engine.available_models
+
+        async def missing_current():
+            return ["fabricated"], None
+
+        engine.available_models = missing_current
+        waiting.clear()
+        release.set()
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        release.clear()
+        assert store.run(run_id)["status"] == "queued"
+        engine.available_models = original
+        task = app.state.run_tasks[run_id]
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert task.exception() is None
+        assert store.run(run_id) is None
+        assert ref in store.unaudited_archive_refs()
+        assert engine.received_models == []
+        start.assert_not_called()
+        outcome.assert_not_awaited()

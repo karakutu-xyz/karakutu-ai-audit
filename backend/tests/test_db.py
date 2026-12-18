@@ -589,3 +589,26 @@ def test_requeue_clears_partial_execution_only(database_url, running):
     assert store.run(run_id)["status"] == "cancelled"
     assert not store.requeue_run("missing")
     store.close()
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "manual", "reacted"])
+def test_withdraw_only_unreviewed_queued_poll_runs(database_url, state):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        run = store.create_run(
+            workflow_id="wf_test", category="live", input=INPUT,
+            origin="article" if state == "manual" else "poll")
+        run_id = run["id"]
+        if state == "running":
+            store.start_run(run_id)
+        if state == "reacted":
+            store.add_reaction(run_id, {
+                "reaction": "agree", "reviewer": "Invented reviewer", "note": "",
+                "expected_verdict": None})
+        saved = store.run(run_id)
+        assert store.withdraw_queued_run(run_id) == (state == "queued")
+        assert store.run(run_id) == (None if state == "queued" else saved)
+        assert not store.withdraw_queued_run("missing")
+    finally:
+        store.close()

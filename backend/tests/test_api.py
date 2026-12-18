@@ -1423,8 +1423,11 @@ async def await_run_tasks(app):
 
 
 @pytest.mark.parametrize("running", [False, True])
-async def test_poll_shutdown_requeues_and_restart_uses_captured_workflow(
-        tmp_path, database_url, running):
+@pytest.mark.parametrize("changed", [False, True])
+async def test_poll_shutdown_requeues_and_restart_checks_current_workflow(
+        tmp_path, database_url, monkeypatch, running, changed):
+    from unittest.mock import AsyncMock
+    from audit.poller import ArchivePoller
     from test_articles import add_article
 
     config = settings(tmp_path, database_url=database_url)
@@ -1432,11 +1435,12 @@ async def test_poll_shutdown_requeues_and_restart_uses_captured_workflow(
     app = create_app(config, first)
     async with app.router.lifespan_context(app):
         store = app.state.store
-        ref = add_article(store, category="live")
+        ref = add_article(store, category="live", archive_id="1", ref="ka-1")
         if not running:
             app.state.queue_open.clear()
             app.state.queue_paused = True
-        run_id = app.state.poller.submit(None, "live", "poll", article_ref=ref)["run"]["id"]
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
         captured = store.run(run_id)
         definition = store.workflow(captured["workflow_id"])["definition"]
         for _ in range(500):
@@ -1453,12 +1457,26 @@ async def test_poll_shutdown_requeues_and_restart_uses_captured_workflow(
     store.close()
 
     second = FakeEngine()
-    second.public_config = {**second.public_config, "model_name": "new-fabricated"}
+    if changed:
+        second.public_config = {**second.public_config,
+                                "model_name": "new-fabricated"}
+    outcome = AsyncMock()
+    monkeypatch.setattr(ArchivePoller, "record_run_outcome", outcome)
     app = create_app(config, second)
     async with app.router.lifespan_context(app):
-        assert app.state.workflow["id"] != captured["workflow_id"]
+        assert (app.state.workflow["id"] != captured["workflow_id"]) == changed
+        tasks = list(app.state.run_tasks.values())
         await await_run_tasks(app)
+        assert all(task.done() and task.exception() is None for task in tasks)
         saved = app.state.store.run(run_id)
+        if changed:
+            assert saved is None
+            assert ref in app.state.store.unaudited_archive_refs()
+            assert second.received_models == second.received_prompts == []
+            outcome.assert_not_awaited()
+            assert app.state.store.runs()["total"] == 0
+            return
+        outcome.assert_awaited_once_with(failed=False)
         assert saved["status"] == "succeeded"
         assert saved["input"] == captured["input"]
         assert saved["workflow_id"] == captured["workflow_id"]
@@ -1576,3 +1594,125 @@ async def test_poll_success_resets_failures_but_manual_and_stops_do_not(tmp_path
         await await_run_tasks(app)
         assert poller.consecutive_run_failures == 0
         assert poller.controls.effective.auto_audit_enabled
+
+
+async def test_poll_failure_pause_retries_write_without_recounting(
+        tmp_path, monkeypatch, caplog):
+    from unittest.mock import AsyncMock, Mock
+    from test_articles import add_article
+
+    app = create_app(settings(tmp_path, auto_audit_enabled=True),
+                     FakeEngine(fail=True))
+    async with app.router.lifespan_context(app):
+        poller, store = app.state.poller, app.state.store
+        original = store.update_poll_overrides
+        attempts = []
+
+        def write(values, reset=None):
+            attempts.append(values)
+            if len(attempts) == 1:
+                raise RuntimeError("PRIVATE control write failure")
+            return original(values, reset)
+
+        monkeypatch.setattr(store, "update_poll_overrides", write)
+        outcome = AsyncMock(wraps=poller.record_run_outcome)
+        fail = Mock(wraps=store.fail_run)
+        monkeypatch.setattr(poller, "record_run_outcome", outcome)
+        monkeypatch.setattr(store, "fail_run", fail)
+        for index in range(4):
+            ref = add_article(store, category="live",
+                              url=f"https://paper.example/retry-{index}")
+            run_id = poller.submit(
+                None, "live", "poll", article_ref=ref)["run"]["id"]
+            await await_run_tasks(app)
+            assert store.run(run_id)["status"] == "failed"
+            assert outcome.await_count == fail.call_count == index + 1
+            assert poller.consecutive_run_failures == index + 1
+            assert poller.controls.effective.auto_audit_enabled == (index < 3)
+            assert poller.auto_audit_pause_reason == (
+                "repeated_run_failures" if index == 3 else None)
+            if index == 2:
+                assert store.poll_overrides().get("auto_audit_enabled") is None
+        assert attempts == [{"auto_audit_enabled": False}] * 2
+        assert store.poll_overrides()["auto_audit_enabled"] is False
+        assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("changed_status", ["queued", "running", "cancelled"])
+async def test_stale_poll_withdrawal_refusal_preserves_evidence(
+        tmp_path, monkeypatch, changed_status):
+    from unittest.mock import AsyncMock
+    from test_articles import add_article
+
+    app = create_app(settings(tmp_path), FakeEngine())
+    async with app.router.lifespan_context(app):
+        poller, store = app.state.poller, app.state.store
+        ref = add_article(store, category="live")
+        run_id = poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        store.add_reaction(run_id, {
+            "reaction": "agree", "reviewer": "Invented reviewer", "note": "",
+            "expected_verdict": None})
+        # Simulate another writer changing status during the attempted withdrawal.
+        withdraw = store.withdraw_queued_run
+
+        def change_then_withdraw(queued_id):
+            if changed_status == "running":
+                store.start_run(queued_id)
+            elif changed_status == "cancelled":
+                store.cancel_run(queued_id)
+            return withdraw(queued_id)
+
+        monkeypatch.setattr(store, "withdraw_queued_run", change_then_withdraw)
+        outcome = AsyncMock()
+        monkeypatch.setattr(poller, "record_run_outcome", outcome)
+        app.state.workflow = {**app.state.workflow, "id": "wf_changed"}
+        await await_run_tasks(app)
+        saved = store.run(run_id)
+        assert saved["status"] == (
+            "failed" if changed_status == "queued" else changed_status)
+        if changed_status == "queued":
+            assert saved["error"]["code"] == "interrupted"
+        assert len(saved["reactions"]) == 1
+        assert app.state.audit_engine.received_models == []
+        outcome.assert_not_awaited()
+
+
+async def test_cancel_releases_lock_if_poll_withdrawn_concurrently(
+        tmp_path, monkeypatch):
+    import httpx
+    from test_articles import add_article
+
+    app = create_app(settings(tmp_path), FakeEngine())
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        app.state.queue_open.clear()
+        ref = add_article(store, category="live")
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        task = app.state.run_tasks[run_id]
+        # Yield so cancellation is handled inside execute_run.
+        await asyncio.sleep(0)
+        cancel = store.cancel_run
+
+        def concurrent_withdrawal(target):
+            if target == run_id:
+                store.withdraw_queued_run(target)
+            return cancel(target)
+
+        monkeypatch.setattr(store, "cancel_run", concurrent_withdrawal)
+        async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app),
+                base_url="http://testserver") as client:
+            response = await client.post(f"/api/runs/{run_id}/cancel")
+            assert response.status_code == 404
+            assert not app.state.cancel_lock.locked()
+            assert store.run(run_id) is None
+            assert task.done()
+            ref = add_article(store, category="live",
+                              url="https://paper.example/next-cancel")
+            next_id = app.state.poller.submit(
+                None, "live", "poll", article_ref=ref)["run"]["id"]
+            response = await asyncio.wait_for(
+                client.post(f"/api/runs/{next_id}/cancel"), timeout=5)
+            assert response.status_code == 200
