@@ -46,6 +46,8 @@ from audit.workflow.prompt_registry import DEFAULTS, REGISTRY, validation_codes
 MAX_BODY_BYTES = 2 * 1024 * 1024
 POLL_MODEL_RETRY_SECONDS = 60
 POLL_INFRA_RETRIES = 3
+# A readiness answer older than this when a slot frees is probed again.
+POLL_READY_MAX_AGE_SECONDS = 5
 MODEL_DISCOVERY_RETRY_SECONDS = 10
 MODEL_DISCOVERY_MAX_RETRY_SECONDS = 300
 
@@ -637,6 +639,9 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return Response(content=json.dumps(RunDetail.model_validate(result).model_dump(mode="json"), ensure_ascii=False, indent=2), media_type="application/json",
                         headers={"Content-Disposition": f'attachment; filename="{result["id"]}.json"'})
 
+    def ready_clock():
+        return getattr(app.state, "model_ready_clock", time.monotonic)()
+
     async def model_wait():
         sleep = getattr(app.state, "model_wait_sleep", asyncio.sleep)
         await sleep(POLL_MODEL_RETRY_SECONDS)
@@ -664,12 +669,19 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 await app.state.queue_open.wait()
                 # Probe before taking a slot: a slow or missing model server must not
                 # hold an execution slot ahead of other queued work.
-                if poll and await model_ready() == "model_unavailable":
-                    await model_wait()
-                    continue
+                if poll:
+                    if await model_ready() == "model_unavailable":
+                        await model_wait()
+                        continue
+                    ready_at = ready_clock()
                 async with app.state.semaphore:
                     # A pause can arrive while this task waits for a slot.
                     if app.state.queue_paused:
+                        continue
+                    # After a long wait for the slot the answer may be stale: give
+                    # the slot back and probe again rather than start on it.
+                    if (poll and ready_clock() - ready_at
+                            > POLL_READY_MAX_AGE_SECONDS):
                         continue
                     if poll and workflow_id != app.state.workflow["id"]:
                         if not store.withdraw_queued_run(run_id):

@@ -549,3 +549,58 @@ async def test_poll_readiness_probe_does_not_hold_a_slot(tmp_path):
         answer.set()
         await asyncio.wait_for(task, timeout=5)
         assert store.run(run_id)["status"] == "succeeded"
+
+
+async def test_poll_probes_again_after_a_long_wait_for_a_slot(
+        tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from test_api import ModelEngine
+
+    class CountingEngine(ModelEngine):
+        probes = 0
+
+        async def available_models(self):
+            self.probes += 1
+            return await super().available_models()
+
+    engine = CountingEngine()
+    app = api.create_app(Settings(
+        data_dir=tmp_path, model_enabled=True, max_concurrent_runs=1), engine)
+    now = [0.0]
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def sleep(_seconds):
+        waiting.set()
+        await release.wait()
+
+    async with app.router.lifespan_context(app):
+        app.state.model_ready_clock = lambda: now[0]
+        app.state.model_wait_sleep = sleep
+        store = app.state.store
+        start = Mock(wraps=store.start_run)
+        monkeypatch.setattr(store, "start_run", start)
+        ref = add_article(store, category="live")
+        await app.state.semaphore.acquire()  # Another audit holds the only slot.
+        before = engine.probes
+        run_id = app.state.poller.submit(
+            None, "live", "poll", article_ref=ref)["run"]["id"]
+        task = app.state.run_tasks[run_id]
+        for _ in range(50):
+            if engine.probes > before:
+                break
+            await asyncio.sleep(0)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        # The model goes down while the run waits for the slot.
+        engine.models_error = "models_unavailable"
+        now[0] += api.POLL_READY_MAX_AGE_SECONDS + 1
+        app.state.semaphore.release()
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert store.run(run_id)["status"] == "queued"
+        start.assert_not_called()
+        assert not app.state.semaphore.locked()
+        engine.models_error = None
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        assert store.run(run_id)["status"] == "succeeded"
+        assert start.call_count == 1

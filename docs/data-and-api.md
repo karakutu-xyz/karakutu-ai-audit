@@ -290,7 +290,9 @@ never write to the archive.
 
 A saved poll run waits `queued` while the current workflow models are unavailable,
 checking every 60 seconds before it takes a concurrency slot, so a slow or
-missing model server never holds a slot. A disabled model (including test mode)
+missing model server never holds a slot. An answer older than five seconds when
+the slot frees (the run waited behind other work) gives the slot back and probes
+again. A disabled model (including test mode)
 does not block execution. If a poll run raises or produces `AUDIT_FAILED` and the
 models that run used (its captured workflow's, not the current assignments) are
 not all listed at that point, it returns to
