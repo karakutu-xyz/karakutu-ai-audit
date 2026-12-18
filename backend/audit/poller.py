@@ -4,7 +4,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import get_args
 
-from audit.clients.karakutu import ArchiveState
+from audit.clients.karakutu import ArchiveState, own_read_outcome
+from audit.db import ArticleStoreError
 from audit.poll_controls import PollControls
 
 
@@ -196,6 +197,15 @@ class ArchivePoller:
         state = getattr(self.client, "state", None)
         return state if state in ARCHIVE_FAILURES else fallback
 
+    async def own_read(self, function, *args, **kwargs):
+        """Keep another caller's last read out of this read's decision."""
+        with own_read_outcome() as outcome:
+            result = await function(*args, **kwargs)
+        state = outcome.get("state")
+        if not outcome and not getattr(self.client, "reports_read_state", False):
+            state = getattr(self.client, "state", None)
+        return result, state
+
     async def wait(self, seconds):
         """Race the injectable timer against control changes; drain both on shutdown."""
         timer = asyncio.create_task(self.sleep(seconds))
@@ -313,12 +323,13 @@ class ArchivePoller:
             for index, candidate in enumerate(candidates[:DECISION_REFRESH_MAX_READS]):
                 if index:
                     await self.sleep(DECISION_REFRESH_PAUSE_SECONDS)
-                audit = await self.client.audit_for_article(candidate["archive_id"])
+                audit, state = await self.own_read(
+                    self.client.audit_for_article, candidate["archive_id"])
                 self.decisions_checked += 1
                 self.decisions_changed += await store_in_thread(
                     store.record_decision, candidate["ref"], audit,
                     checked_at=candidate["checked_at"])
-                if audit is None and self.client.state in ARCHIVE_FAILURES:
+                if audit is None and state in ARCHIVE_FAILURES:
                     break
         except asyncio.CancelledError:
             raise
@@ -353,9 +364,11 @@ class ArchivePoller:
             except Exception:
                 return self.archive_failure()
             if items is None:
-                reason = getattr(self.client, "listing_reason", None)
-                if reason and reason != "archive_page_failed":
-                    return reason
+                if getattr(self.client, "reports_read_state", False):
+                    # The listing's own outcome, never another caller's last read.
+                    return listing_reason or "archive_page_failed"
+                if listing_reason and listing_reason != "archive_page_failed":
+                    return listing_reason
                 return self.archive_failure("archive_page_failed")
             if listing_reason == "archive_page_cap" and covered_from is not None:
                 covered = datetime.fromtimestamp(covered_from, timezone.utc)
@@ -430,19 +443,22 @@ class ArchivePoller:
             if retry_at is not None and self.state.article_fill_clock() < retry_at:
                 cycle["unreadable"] += 1
                 continue
+            if store.has_article_run(ref):
+                continue
             attempts += 1
             reads += 1
             last_tried = ref
             identity = (ref, article["url"])
             failures = self.state.article_fill_failures.get(identity, 0)
-            refreshed = await self.fill_archive_text(ref, article, refresh=True)
+            refreshed, state = await self.own_read(
+                self.fill_archive_text, ref, article, refresh=True)
             if refreshed is None or not refreshed["content"].strip():
                 cycle["unreadable"] += 1
-                if getattr(self.client, "state", None) in ARCHIVE_FAILURES:
+                if state in ARCHIVE_FAILURES:
                     # Stop this cycle, but resume after this candidate next time: one
                     # article the archive refuses must not block every later one.
                     self.sweep_after = ref
-                    return self.archive_failure()
+                    return state
                 continue
             async with self.state.article_lock:
                 if (self.model_signature is not None
@@ -468,7 +484,12 @@ class ArchivePoller:
                         or not article["content"].strip() or store.has_article_run(ref)):
                     continue
                 try:
-                    self.submit(None, "live", "poll", article_ref=ref)
+                    try:
+                        self.submit(None, "live", "poll", article_ref=ref)
+                    except ArticleStoreError as error:
+                        if error.code == "article_has_run":
+                            continue
+                        raise
                 except Exception:
                     # Saved data this article cannot be audited with (for example an
                     # unusable date) creates no run. Count it, cool it down like a failed

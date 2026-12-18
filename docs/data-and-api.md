@@ -194,9 +194,13 @@ Earlier committed batches remain saved if a later batch fails; the poll window
 advances only after the whole import succeeds. Each batch owns its session.
 SQLite permits cross-thread connections;
 in-memory SQLite uses one exclusively checked-out pooled connection rather than
-sharing an active connection between sessions.
+sharing an active connection between sessions, so a store call on the event loop
+waits for the import's current batch (at most 100 rows) to commit. In-memory
+databases are for tests; no documented deployment uses one.
 PostgreSQL uses its connection pool and transaction writer lock. Shutdown waits for
-an in-flight worker operation before closing the store or releasing the import lock.
+an in-flight worker operation before closing the store or releasing the import lock,
+including a manual Import's write whose request was cancelled by a graceful-shutdown
+timeout: the store closes only once the import lock is free.
 Cancellation still exits the poller if that worker fails while shutdown is waiting.
 
 With `AUTO_AUDIT_ENABLED=true`, the store selects live archive refs with no run of
@@ -242,7 +246,19 @@ and version references may still update. The saved text, the article's last
 non-empty body, stays the audit input: an empty newest snapshot usually marks the
 removal itself, which is what an audit checks. The poller then re-checks the article
 and absence of any run under the shared article lock
-before submission with origin `poll`. A failed refresh or missing text creates no run
+before submission with origin `poll`; the store checks for any earlier run again
+inside the run's own write, so an Import that merges a run-owned article into the
+candidate meanwhile still prevents the automatic run (the candidate is skipped,
+not counted as unreadable). A candidate that gained a run after the cycle listed
+its candidates is skipped before its archive read, and a refresh never changes an
+article that already has a run: its page keeps the text and title the run audited.
+The listing owns an article's title only until its first text read saves a
+snapshot; from then on refreshes set it from the newest version, and Import keeps
+it unless the article's URL changes.
+Each failure decision (listing page, article text read, decision refresh) uses
+that read's own outcome, not the client's shared archive label, which other
+callers' reads (running audits) also update; Settings still shows that shared
+label as the latest archive state. A failed refresh or missing text creates no run
 and increments `unreadable`, even when stale text is cached. Failed reads share a
 cooldown per ref/URL, including empty text: ten minutes initially, doubling after
 each failure to a maximum of 24 hours. A readable result clears the failure count.

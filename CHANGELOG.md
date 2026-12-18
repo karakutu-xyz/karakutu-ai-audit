@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Polling no longer refreshes an article that already has a run, and an automatic
+  audit cannot start on an article that an Import just merged with an earlier run.
+  The archive listing stops overwriting a title once the article's text was read.
+  Polling decisions use each read's own outcome rather than the last read of any
+  caller. Shutdown waits for a manual Import's write before closing the database.
+
 - Support both legacy and current Karakutu archive reads. Detect and remember
   the listing contract, scan all current tabs, and normalize nested articles,
   similarity results and string statuses while preserving stored status codes.

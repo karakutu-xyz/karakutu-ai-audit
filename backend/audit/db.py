@@ -678,6 +678,9 @@ class Store:
                 article = session.get(ArticleRow, article_ref)
                 if article is None:
                     raise ArticleStoreError("not_found")
+                if origin == "poll" and session.scalar(
+                        select(Run.id).where(Run.article_ref == article_ref).limit(1)):
+                    raise ArticleStoreError("article_has_run")
                 active = session.scalar(select(Run.id).where(Run.article_ref == article_ref,
                     Run.status.in_(["queued", "running"])).order_by(Run.created_at.desc(), Run.id.desc()).limit(1))
                 if active:
@@ -1036,7 +1039,10 @@ class Store:
                     if detected is not None:
                         values["detected_at"] = max(row.detected_at or detected, detected)
                     if row.origin == "archive" or row.ref.startswith("ka-"):
-                        values.update(url=url, host=parts.hostname, title=item.get("title") or row.title,
+                        title = row.title
+                        if row.snapshot is None or row.url != url:
+                            title = item.get("title") or title
+                        values.update(url=url, host=parts.hostname, title=title,
                                       published_at=item.get("publish_date") or row.published_at)
                     if row.url != url:
                         # Enrichment belongs to the old URL and must be fetched again.
@@ -1069,6 +1075,9 @@ class Store:
             row = session.get(ArticleRow, ref)
             if row is None or (row.content and not refresh):
                 return False
+            if refresh and session.scalar(
+                    select(Run.id).where(Run.article_ref == ref).limit(1)):
+                return True
             if row.url != expected_url or row.archive_id != expected_archive_id:
                 return False
             if str(record.id) != (expected_archive_id or ref[3:]):
