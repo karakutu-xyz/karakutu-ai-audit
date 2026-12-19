@@ -721,10 +721,9 @@ removed URL is live or the article is of low interest), step and verdict explana
 "Web search is disabled, so the web was not searched. Only archive candidates (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
-"With web search disabled, this inconclusive result only means the story could not
-be checked on the web, not that it is absent." If live pages were read, it says
-"Only earlier leads were read because web search is disabled, so this is not
-evidence the story is absent." instead of the usual top-results recall caveat.
+"With web search disabled, only archive and cited-source leads could be checked, so
+this inconclusive result does not mean the story is absent." If live pages were
+read, the usual top-results recall caveat is left out.
 
 Step and verdict explanations prefix total failure with "Web search failed: all
 3 search queries failed, so the web was not searched. Only archive candidates (2)

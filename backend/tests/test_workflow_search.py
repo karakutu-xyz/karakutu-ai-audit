@@ -176,13 +176,14 @@ async def test_disabled_search_note_and_inconclusive_findings(monkeypatch, with_
     assert evidence.reasoning.startswith(note)
     verdict, findings = pipeline._decide(evidence)
     assert verdict == Verdict.INCONCLUSIVE and findings.startswith(note)
-    assert ('With web search disabled, this inconclusive result only means the story '
-            'could not be checked on the web, not that it is absent. ') in findings
+    assert ('With web search disabled, only archive and cited-source leads could be checked, '
+            'so this inconclusive result does not mean the story is absent. ') in findings
+    assert 'could not be checked on the web' not in findings
     assert 'With search degraded' not in findings
     assert 'recall is known to be poor' not in findings
     if with_leads:
-        assert ('Only earlier leads were read because web search is disabled, so this is not '
-                'evidence the story is absent.') in findings
+        assert 'live page(s) from' in findings and 'none was confirmed' in findings
+        assert findings.count('does not mean the story is absent') == 1
 
 
 async def test_prior_failed_lookup_is_included_in_query_totals():

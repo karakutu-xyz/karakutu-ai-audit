@@ -31,9 +31,11 @@ def results_from_hits(
         if not url.startswith(("http://", "https://")):
             continue
         try:
-            if not urlsplit(url).hostname:
+            parts = urlsplit(url)
+            if not parts.hostname:
                 continue
-        except ValueError:  # e.g. a malformed IPv6 literal
+            parts.port  # noqa: B018 — raises on a non-numeric or out-of-range port
+        except ValueError:  # e.g. a malformed IPv6 literal or port
             continue
         results.append(SearchResult(url=url, title=title, snippet=snippet))
         if len(results) >= max_results:

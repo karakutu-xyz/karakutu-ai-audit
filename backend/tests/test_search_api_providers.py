@@ -694,6 +694,7 @@ async def test_hits_without_usable_urls_are_remembered_as_malformed(adapter):
     search = provider(adapter, lambda req: httpx.Response(200, json=payload(adapter, [
         {'title': 'Invented missing address'}, {'url': 'ftp://paper.example/copy'},
         {'url': 'https://'}, {'url': 'http://[broken/copy'},
+        {'url': 'https://paper.example:bad/copy'}, {'url': 'https://paper.example:70000/copy'},
     ])))
     token = run_failures.set({})
     try:
