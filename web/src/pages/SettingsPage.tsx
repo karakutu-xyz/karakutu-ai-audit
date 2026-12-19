@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { archiveLabels, pollReasons } from "../features/polling/reasons";
+import { useEffect, useRef, useState } from "react";
 import type {
-  ArchiveState, PollCycleGap, PollGap, PollGapCause, PollingStatus,
-  PollHistoryReason, SearchState,
+  PollCycleGap, PollGap, PollGapCause, PollingStatus, SearchState,
 } from "../types";
 import { date } from "../format";
 import { useApi, useServiceStatus, useWorkflow } from "../api/hooks";
@@ -13,17 +13,6 @@ import { Loading } from "../components/Loading";
 import { PollingControls } from "../features/polling/PollingControls";
 import { WorkflowView } from "../features/workflow/WorkflowView";
 
-const archiveLabels: Record<ArchiveState, string> = {
-  disabled: "Disabled · classification catalog and related-removal evidence unavailable",
-  unchecked: "Not checked yet",
-  ok: "OK",
-  wallet_missing: "Archive wallet not found",
-  wallet_unreadable: "Archive wallet cannot be read",
-  auth_unavailable: "Archive sign-in failed",
-  unreachable: "Archive unreachable",
-  rejected: "Archive refused the request",
-};
-
 const searchLabels: Record<SearchState, string> = {
   disabled: "Disabled",
   unchecked: "Search · not checked yet",
@@ -32,25 +21,6 @@ const searchLabels: Record<SearchState, string> = {
   rejected: "Search · refused the request",
   capped: "Search · monthly cap reached",
   degraded: "Search · reachable, but its search engines are not answering (blocked or rate-limited)",
-};
-
-const pollReasons: Record<PollHistoryReason, string> = {
-  ...archiveLabels,
-  archive_error: "Archive read failed",
-  archive_incomplete: "Archive listing incomplete (legacy)",
-  unknown_reason: "Unknown saved reason",
-  archive_page_failed: "Archive page read failed",
-  archive_page_malformed: "Archive page malformed",
-  archive_changed: "Archive address changed",
-  archive_tabs_changed: "Archive tabs changed",
-  archive_total_mismatch: "Archive listing incomplete",
-  archive_page_cap: "Archive page limit reached",
-  poll_error: "Polling failed",
-  import_in_progress: "Import in progress",
-  queue_paused: "Queue paused",
-  model_disabled: "Model disabled",
-  model_unavailable: "Model not reachable",
-  shutdown: "Service shutdown",
 };
 
 const gapCauses: Record<PollGapCause, string> = {
@@ -100,10 +70,23 @@ function lastPoll(polling: PollingStatus) {
 export function SettingsPage() {
   const { token, setToken } = useApi();
   const { status, error, retry } = useServiceStatus();
-  const { query } = useRoute();
+  const { query, navigation } = useRoute();
   const version = query.get("workflow_id") || undefined;
   const workflow = useWorkflow(version);
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const hasStatus = status !== null;
+  const pollingAnchor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasStatus || navigation.kind === "popstate"
+      || pollingAnchor.current === navigation.key
+      || new URL(navigation.href).hash !== "#polling") return;
+    // Wait for the polling section and the shell's page-navigation scroll.
+    const timer = window.setTimeout(() => {
+      document.getElementById("polling")?.scrollIntoView();
+      pollingAnchor.current = navigation.key;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [hasStatus, navigation]);
   useScrollRestoration(
     !!error || !!workflow.error || (!!status && !!workflow.data),
   );
@@ -163,7 +146,7 @@ export function SettingsPage() {
             },
             { label: "Sync lookback", value: `${status.polling.lookback_days} days` },
             { label: "Last poll", value: lastPoll(status.polling) },
-            ...(status.polling.gaps?.length
+            ...(status.polling.gaps.length
               ? [{ label: "Sync gap", value: gapNotice(status.polling.gaps) }]
               : []),
             {
@@ -176,7 +159,8 @@ export function SettingsPage() {
           ]}
         />
       )}
-      {status && <PollingControls polling={status.polling} mode={status.mode} />}
+      {status && <PollingControls polling={status.polling} mode={status.mode}
+        modelUnavailable={status.model_enabled && status.model_state === "unavailable"} />}
       {status && status.polling.history.length > 0 && (
         <section className="ruled-section" aria-labelledby="sync-history-title">
           <h2 id="sync-history-title">Sync history</h2>

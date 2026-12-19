@@ -1,3 +1,5 @@
+import { SyncNotice } from "./SyncNotice";
+import { StatusFreshness } from "./StatusFreshness";
 import type { ReactNode } from "react";
 import { useServiceStatus } from "../api/hooks";
 import { Link } from "../router";
@@ -19,9 +21,15 @@ export function Shell({ children }: { children: ReactNode }) {
           </Link>
           <TopNav />
           <QueueIndicator />
+          <span className="experimental-pill"
+            title="Every result is experimental; a person decides.">
+            Experimental results
+          </span>
           <ModePill status={status} />
+          <StatusFreshness />
         </div>
       </header>
+      <SyncNotice status={status} />
       <main id="main" tabIndex={-1}>
         {children}
       </main>

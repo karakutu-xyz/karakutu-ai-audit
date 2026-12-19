@@ -1,3 +1,4 @@
+import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
 import { useApi, useRun, useWorkflow } from "../api/hooks";
 import { request, errorMessage } from "../api/client";
@@ -140,6 +141,7 @@ export function RunDetailPage({ id }: { id: string }) {
             />
           )}
           <section className="verdict-overview" aria-label="Verdict">
+            {run.output && <ExperimentalResult workflowId={run.workflow_id} />}
             {run.status !== "cancelled" && <VerdictChip verdict={run.verdict} />}
             <h2 className="verdict-headline">
               {run.status === "cancelled"
@@ -150,6 +152,7 @@ export function RunDetailPage({ id }: { id: string }) {
                     ? "Audit in progress"
                     : "No verdict available"}
             </h2>
+            {run.needs_human_check && <PersonCallout />}
             {run.status !== "cancelled" && (
               <p className="verdict-note">
                 {DISCLAIMER}

@@ -285,6 +285,8 @@ class Reaction(BaseModel):
 
 
 class RunSummary(BaseModel):
+    needs_human_check: bool
+    needs_human_check_reasons: list[str]
     id: str
     workflow_id: str
     category: Literal["benchmark", "live"]
@@ -339,6 +341,8 @@ ArticleStatus = Literal["not_audited", "in_progress", "audited", "failed", "canc
 
 
 class ArticleSummary(BaseModel):
+    needs_human_check: bool
+    needs_human_check_reasons: list[str]
     ref: str
     title: str
     source: str | None
@@ -358,6 +362,7 @@ class ArticleSummary(BaseModel):
 
 
 class ArticleList(BaseModel):
+    needs_human_check_count: int = Field(ge=0)
     items: list[ArticleSummary]
     total: int
     limit: int
@@ -409,6 +414,7 @@ class RunDetail(RunSummary):
 
 
 class RunList(BaseModel):
+    needs_human_check_count: int = Field(ge=0)
     items: list[RunSummary]
     total: int = Field(ge=0)
 

@@ -53,6 +53,8 @@ function skipLinkPair(states) {
 // Each entry names the actual states sharing a pair, even when another control
 // uses the same colours. Chips/badges are spans with no interactive state styles.
 const pairs = [
+  ["review-text", "surface", "Needs a person list alert"],
+  ["review-text", "review-bg", "Person callout and sync notice/link"],
   ["ink", "surface", "Body, table cells, JSON, article text"],
   ["ink", "page", "Body, expanded step records"],
   ["secondary", "surface", "Help, labels, mode pill, table metadata, queue indicator"],

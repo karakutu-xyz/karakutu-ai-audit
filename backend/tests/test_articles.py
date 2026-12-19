@@ -195,7 +195,7 @@ def test_demo_list_filters_detail_and_sql_projection(tmp_path):
         event.listen(client.app.state.store.engine, "before_cursor_execute", capture)
         client.get("/api/articles")
         event.remove(client.app.state.store.engine, "before_cursor_execute", capture)
-        assert len(statements) == 2
+        assert len(statements) == 3
         assert not any("runs.input" in s or "runs.output" in s or "runs.steps" in s for s in statements)
         assert any("row_number() OVER" in s for s in statements)
 
@@ -773,7 +773,7 @@ def test_migration_batches_metadata_and_links_for_two_thousand_runs(tmp_path):
             MIGRATIONS[3][1](connection)
         finally:
             event.remove(connection, "before_cursor_execute", capture)
-    store = Store(f"sqlite:///{path}", migrations=[*MIGRATIONS[:3], (4, migrate)])
+    store = Store(f"sqlite:///{path}", migrations=[*MIGRATIONS[:3], (4, migrate), *MIGRATIONS[4:]])
     try:
         assert len(statements) < 100  # Batch statements, well below two per run.
         content_reads = [params for sql, params, _many in statements

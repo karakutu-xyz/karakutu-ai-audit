@@ -1,3 +1,4 @@
+import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
 import { useApi, useArticle, useRun } from "../api/hooks";
 import { ApiError, auditArticle, articleAuditError, withheldRunId } from "../api/client";
@@ -81,7 +82,9 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
         label: null, summary: null,
       };
       setData({
-        ...article, latest_run_id: accepted.id, latest_run_status: history.status,
+        ...article, needs_human_check: result.needs_human_check,
+        needs_human_check_reasons: [], latest_run_id: accepted.id,
+        latest_run_status: history.status,
         latest_verdict: history.verdict, latest_run_at: history.created_at,
         status: pending(accepted.status) ? "in_progress"
           : accepted.status === "failed" || accepted.status === "cancelled"
@@ -146,12 +149,15 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                   </>
                 ) : summary ? (
                   <>
+                    {latest.verdict && <ExperimentalResult workflowId={latest.workflow_id} />}
                     {latest.status === "cancelled"
                       ? <span className="chip status-chip">
                           {summary.verdict_label}
                         </span>
                       : <VerdictChip verdict={summary.verdict} />}
                     <h2 className="verdict-headline">{summary.headline}</h2>
+                    {(run?.needs_human_check ?? article.needs_human_check)
+                      && <PersonCallout />}
                     {summary.sentences.map((sentence, index) => (
                       <p className="findings" key={index}>{sentence}</p>
                     ))}
@@ -201,7 +207,8 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                   // Show the stopped run at once, then reload the article and its list entry.
                   if (run && stopped) detail.setData({
                     ...run, ...stopped.run, verdict: stopped.verdict,
-                    output: null, summary: null,
+                    output: null, summary: null, needs_human_check: false,
+                    needs_human_check_reasons: [],
                     error: null,
                   });
                   detail.refresh();

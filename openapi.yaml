@@ -75,6 +75,14 @@ components:
           - type: "null"
         links:
           $ref: '#/components/schemas/ArticleLinks'
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         published_at:
           anyOf:
           - type: string
@@ -127,6 +135,8 @@ components:
           title: Url
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - ref
       - title
       - source
@@ -253,6 +263,10 @@ components:
         limit:
           title: Limit
           type: integer
+        needs_human_check_count:
+          minimum: 0.0
+          title: Needs Human Check Count
+          type: integer
         offset:
           title: Offset
           type: integer
@@ -260,6 +274,7 @@ components:
           title: Total
           type: integer
       required:
+      - needs_human_check_count
       - items
       - total
       - limit
@@ -368,6 +383,14 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Verdict'
           - type: "null"
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         published_at:
           anyOf:
           - type: string
@@ -408,6 +431,8 @@ components:
           title: Url
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - ref
       - title
       - source
@@ -1839,6 +1864,14 @@ components:
             $ref: '#/components/schemas/JsonValue'
           title: Model
           type: object
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         origin:
           enum:
           - benchmark
@@ -1886,6 +1919,8 @@ components:
           title: Workflow Id
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - id
       - workflow_id
       - category
@@ -1957,11 +1992,16 @@ components:
             $ref: '#/components/schemas/RunSummary'
           title: Items
           type: array
+        needs_human_check_count:
+          minimum: 0.0
+          title: Needs Human Check Count
+          type: integer
         total:
           minimum: 0.0
           title: Total
           type: integer
       required:
+      - needs_human_check_count
       - items
       - total
       title: RunList
@@ -2097,6 +2137,14 @@ components:
           - type: string
           - type: "null"
           title: Label
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         origin:
           enum:
           - benchmark
@@ -2131,6 +2179,8 @@ components:
           title: Workflow Id
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - id
       - workflow_id
       - category
@@ -2668,6 +2718,14 @@ paths:
     get:
       operationId: articles_api_articles_get
       parameters:
+      - in: query
+        name: needs_human_check
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: "null"
+          title: Needs Human Check
       - in: query
         name: status
         required: false
@@ -4175,6 +4233,14 @@ paths:
     get:
       operationId: runs_api_runs_get
       parameters:
+      - in: query
+        name: needs_human_check
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: "null"
+          title: Needs Human Check
       - in: query
         name: category
         required: false

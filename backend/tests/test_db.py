@@ -84,11 +84,13 @@ def test_filter_pagination_and_reactions_keep_run_workflow(tmp_path, database_ur
     assert page["total"] == next_page["total"] == 2
     assert len(page["items"]) == len(next_page["items"]) == 1
     assert {page["items"][0]["id"], next_page["items"][0]["id"]} == {a["id"], c["id"]}
-    assert store.runs(**filters, offset=2) == {"items": [], "total": 2}
+    assert store.runs(**filters, offset=2) == {
+        "items": [], "total": 2, "needs_human_check_count": 2}
     assert store.runs(status="queued")["items"][0]["id"] == queued["id"]
     for name, value in [("category", "live"), ("verdict", "MOVED"),
                         ("workflow_id", "wf_other"), ("status", "failed"), ("origin", "api")]:
-        assert store.runs(**{**filters, name: value}) == {"items": [], "total": 0}
+        assert store.runs(**{**filters, name: value}) == {
+            "items": [], "total": 0, "needs_human_check_count": 0}
     assert store.add_reaction("missing", {}) is None
     store.close()
 
@@ -335,7 +337,8 @@ def test_version_two_migrates_assignments_without_changing_existing_data(tmp_pat
         assert store.active_prompts() == prompts
         assert store.model_assignments() == {}
         with store.engine.connect() as connection:
-            assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == SCHEMA_VERSION == 11
+            version = connection.exec_driver_sql('PRAGMA user_version').scalar_one()
+            assert version == SCHEMA_VERSION == 12
         store.close()
 
 
@@ -441,7 +444,7 @@ def test_sync_migration_preserves_existing_articles(tmp_path):
     for _ in range(2):
         store = Store(f"sqlite:///{path}")
         with store.engine.connect() as connection:
-            assert get_version(connection) == 11
+            assert get_version(connection) == 12
         assert store.article("ka-1")["title"] == "Invented retained report"
         assert store.poll_status() == {"history": [], "last_success_at": None, "gaps": []}
         with Session(store.engine) as session:
@@ -488,7 +491,7 @@ def test_poll_gaps_migrate_from_nine_and_reopen(tmp_path):
         store = Store(f"sqlite:///{path}")
         assert store.poll_status() == {"last_success_at": stamp, "history": [], "gaps": []}
         with store.engine.connect() as connection:
-            assert get_version(connection) == 11
+            assert get_version(connection) == 12
         store.close()
 
 

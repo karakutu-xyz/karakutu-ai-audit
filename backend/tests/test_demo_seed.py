@@ -545,3 +545,17 @@ def test_operator_activation_of_a_demo_version_survives_reseed(tmp_path):
         assert store.active_prompts()["relevance"]["version_id"] == "pv_demo_relevance_v3"
     finally:
         store.close()
+
+
+def test_demo_runs_carry_the_review_alert(seeded):
+    """Seeded rows bypass complete_run, so they must store the same alert it would."""
+    from audit.domain import needs_human_check
+    _, store, _ = seeded
+    listed = store.runs(limit=100)
+    for run_id, run in _details(store).items():
+        output = run.get("output") or {}
+        expected = run["status"] == "succeeded" and needs_human_check(
+            output.get("verdict"), output.get("flags") or [])
+        row = next(item for item in listed["items"] if item["id"] == run_id)
+        assert row["needs_human_check"] is expected, run_id
+    assert listed["needs_human_check_count"] > 0

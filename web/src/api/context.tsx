@@ -7,16 +7,19 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { errorMessage, request } from "./client";
+import { errorMessage, requestStatus } from "./client";
 import type { ArticleList, RunSummary, ServiceStatus } from "../types";
 
-export type RunsResponse = { items: RunSummary[]; total: number };
+export type RunsResponse = {
+  items: RunSummary[]; total: number; needs_human_check_count: number;
+};
 
 export const ApiContext = createContext<{
   token: string;
   setToken: (value: string) => void;
   status: ServiceStatus | null;
   serviceError: string;
+  lastStatusSuccessAt: number | null;
   epoch: number;
   runsCache: Map<string, RunsResponse>;
   articlesCache: Map<string, ArticleList>;
@@ -29,6 +32,7 @@ export function ApiProvider({ children }: { children: ReactNode }) {
   const [token, updateToken] = useState("");
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [serviceError, setServiceError] = useState("");
+  const [lastStatusSuccessAt, setLastStatusSuccessAt] = useState<number | null>(null);
   const [epoch, setEpoch] = useState(0);
   const runsCache = useMemo(() => new Map<string, RunsResponse>(), [token, epoch]);
   const articlesCache = useMemo(
@@ -43,6 +47,7 @@ export function ApiProvider({ children }: { children: ReactNode }) {
   const setToken = useCallback((value: string) => {
     updateToken(value);
     setStatus(null);
+    setLastStatusSuccessAt(null);
     setEpoch((n) => n + 1);
   }, []);
   const retryStatus = useCallback(() => setRetry((n) => n + 1), []);
@@ -58,15 +63,14 @@ export function ApiProvider({ children }: { children: ReactNode }) {
       const current = new AbortController();
       controller = current;
       try {
-        const service = await request<ServiceStatus>("/api/status", token, {
-          signal: current.signal,
-        });
+        const service = await requestStatus(token, current.signal);
         if (current.signal.aborted) return;
         if (mode.current && mode.current !== service.mode) {
           setEpoch((n) => n + 1);
         }
         mode.current = service.mode;
         setStatus(service);
+        setLastStatusSuccessAt(Date.now());
         setServiceError("");
       } catch (error) {
         if (!current.signal.aborted) {
@@ -93,6 +97,7 @@ export function ApiProvider({ children }: { children: ReactNode }) {
         setToken,
         status,
         serviceError,
+        lastStatusSuccessAt,
         epoch,
         runsCache,
         articlesCache,
