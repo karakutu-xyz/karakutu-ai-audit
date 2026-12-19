@@ -235,6 +235,19 @@ def test_an_own_probability_that_disagrees_with_its_listed_one_is_unavailable():
     assert relevance.field_probabilities(stream)["exposure_not_none"] is None
 
 
+def test_an_own_probability_within_tolerance_never_erases_unlisted_mass():
+    alternatives = [{"token": "none", "logprob": math.log(0.5499995)},
+                    {"token": 'None"', "logprob": math.log(0.45)}]
+    stream = _one_exposure("none", alternatives)
+    stream["content"][2]["logprob"] = math.log(0.55)
+    q = relevance.field_probabilities(stream)["exposure_not_none"]
+    assert q > 0
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q}, cutoff=1.0)
+    assert result.details["decision"] == "kept"
+
+
 @pytest.mark.parametrize("alternatives", [
     [{"token": "none", "logprob": 0.0}],
     [{"token": "none", "logprob": math.log(0.75)}, {"token": 'None"', "logprob": math.log(0.25)}],

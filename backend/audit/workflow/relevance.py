@@ -169,8 +169,8 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     first = path[0][1]
     first_own = _get(first, "logprob")
     chosen = _get(first, "token", "")
-    complete_mass = other_mass = total = 0.0
-    chosen_listed = False
+    complete_mass = other_mass = total = listed = 0.0
+    chosen_lp = None
     for alternative in _get(first, "top_logprobs", []) or []:
         lp = _get(alternative, "logprob")
         if not _valid_logprob(lp):
@@ -179,22 +179,27 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
         raw = math.exp(lp)
         mass = max(raw, _SMALLEST_MASS)
         total += mass
+        listed += raw
         if alternative_text == chosen:
             # The emitted token's own probability must agree with its listed one, or the
             # path and the alternatives describe different distributions.
             if raw <= 0 or abs(raw - math.exp(first_own)) > MASS_TOLERANCE:
                 return None
-            chosen_listed = True
+            chosen_lp = lp if chosen_lp is None else min(chosen_lp, lp)
         elif complete.fullmatch(alternative_text.lower()):
             complete_mass += raw
         else:
             other_mass += mass
-    if not chosen_listed or total > 1 + MASS_TOLERANCE:
+    if chosen_lp is None or total > 1 + MASS_TOLERANCE:
         return None
+    # Within the tolerance, take the smaller of the emitted token's own and listed probability,
+    # so a disagreement can never erase unlisted mass.
+    path_logprob += min(chosen_lp, first_own) - first_own
     # expm1 keeps a tiny path doubt from rounding to an exactly certain "none"; any doubt in
-    # the continuation, and the listed share of the other first-token alternatives, are floors.
+    # the continuation, the listed share of the other first-token alternatives and the unlisted
+    # mass are floors.
     return min(1.0, max(-math.expm1(path_logprob) - complete_mass, other_mass / total,
-                        continuation_doubt))
+                        continuation_doubt, 1.0 - listed))
 
 
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:
