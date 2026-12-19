@@ -309,7 +309,9 @@ starts; that token must be a whole `true` or `false` listed among its own altern
 is one minus the listed mass of alternatives that begin with "false", and never less than the
 listed share of the other alternatives: true variants, other tokens and unlisted mass all count
 as possibly true, so the reading can only keep articles in. The output must be one flat JSON
-object with exactly the answer's keys, spelled literally; otherwise no field has a probability.
+object with exactly the answer's keys, spelled literally and in the schema's order (the bound
+below reads each answer as conditioned on the ones before it); otherwise no field has a
+probability.
 A field has no probability when it appears more than once, its value token also holds JSON
 syntax, its value differs from the validated answer, a log probability is not finite or above
 zero, or the listed mass exceeds one by more than 1e-6 (rounding). Booleans must be real JSON
@@ -337,7 +339,8 @@ uses only what was measured:
   exposure, and any doubt left in the continuation keeps `q` above zero. The first value token
   must be listed among its own alternatives with the same probability as its own, and every token
   on the path needs a valid log probability; otherwise `q` cannot be read and the article stays
-  in the audit (`kept_no_confidence`).
+  in the audit (`kept_no_confidence`). A list whose listed mass rounds slightly above one is
+  normalized first, which can only raise `q`.
 - otherwise: `route = P(party) x P(exposes)`.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)

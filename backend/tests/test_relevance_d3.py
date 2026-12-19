@@ -235,6 +235,44 @@ def test_an_own_probability_that_disagrees_with_its_listed_one_is_unavailable():
     assert relevance.field_probabilities(stream)["exposure_not_none"] is None
 
 
+def test_an_overfull_list_within_tolerance_is_normalized_before_q():
+    alternatives = [{"token": "none", "logprob": math.log(0.6)},
+                    {"token": 'None"', "logprob": math.log(0.35)},
+                    {"token": "some", "logprob": math.log(0.0500005)}]
+    stream = _one_exposure("none", alternatives)
+    stream["content"][3]["logprob"] = math.log(0.5500001 / 0.6)
+    q = relevance.field_probabilities(stream)["exposure_not_none"]
+    assert q == pytest.approx(1 - (0.5500001 + 0.35) / 1.0000005, rel=1e-9)
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q})
+    assert result.details["decision"] == "kept"
+
+
+def test_answers_in_another_order_than_the_schema_leave_every_field_unavailable():
+    # exposes_powerful_party written first, unsure (0.45), then party and the rest.
+    data = answer(False)
+    in_order = relevance.field_probabilities(logprobs_for(data, (0.001, 0.45, 0.001)), data)
+    assert in_order["exposes_powerful_party"] == pytest.approx(0.45)
+    fields = list(relevance.RelevanceAnswer.model_fields)
+    order = [fields[3], *fields[:3], *fields[4:]]
+
+    values = {key: getattr(data, key) for key in order}
+
+    class Reordered:  # the same answer, serialized in another key order
+        def model_dump(self):
+            return values
+
+        def model_dump_json(self):
+            return json.dumps(values, separators=(",", ":"))
+
+    stream = logprobs_for(Reordered(), (0.45, 0.001, 0.001))
+    text = "".join(token["token"] for token in stream["content"])
+    assert text.index("exposes_powerful_party") < text.index("domestic_powerful_party")
+    probabilities = relevance.field_probabilities(stream, data)
+    assert all(value is None for value in probabilities.values())
+
+
 def test_an_own_probability_within_tolerance_never_erases_unlisted_mass():
     alternatives = [{"token": "none", "logprob": math.log(0.5499995)},
                     {"token": 'None"', "logprob": math.log(0.45)}]
@@ -571,10 +609,10 @@ async def test_adapter_returns_logprobs_without_retaining_them_in_trace():
 def _one_field(token_text, alternatives, key_close='":'):
     """A fabricated, complete answer whose sensitive_subject value is one real stream token."""
     head = ('{"subject":"Fictional","domestic_powerful_party":false,"exposure":"none",'
-            '"exposes_powerful_party":false,"is_relevant":false,"sensitive_subject' + key_close)
+            '"exposes_powerful_party":false,"sensitive_subject' + key_close)
     return {"content": [{"token": head, "top_logprobs": []},
                         {"token": token_text, "logprob": -0.01, "top_logprobs": alternatives},
-                        {"token": "}", "top_logprobs": []}]}
+                        {"token": ',"is_relevant":false}', "top_logprobs": []}]}
 
 
 def test_everything_not_clearly_false_counts_as_possibly_true():

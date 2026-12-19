@@ -193,8 +193,11 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     if chosen_lp is None or total > 1 + MASS_TOLERANCE:
         return None
     # Within the tolerance, take the smaller of the emitted token's own and listed probability,
-    # so a disagreement can never erase unlisted mass.
-    path_logprob += min(chosen_lp, first_own) - first_own
+    # so a disagreement can never erase unlisted mass; a list that sums to slightly more than
+    # one is normalized, which can only raise q.
+    norm = max(1.0, total)
+    path_logprob += min(chosen_lp, first_own) - first_own - math.log(norm)
+    complete_mass /= norm
     # expm1 keeps a tiny path doubt from rounding to an exactly certain "none"; any doubt in
     # the continuation, the listed share of the other first-token alternatives and the unlisted
     # mass are floors.
@@ -235,6 +238,11 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
     if len(pairs) != 1 or not isinstance(decoded, dict) or len(keys) != len(set(keys)) \
             or set(keys) != set(RelevanceAnswer.model_fields) \
             or any(text.count(f'"{key}"') != 1 for key in keys):
+        return probabilities
+    # The bound in decide() reads each answer as conditioned on the ones before it in the
+    # schema's order; answers written in another order (possible in JSON-object mode) do not
+    # fit it, so the article stays in the audit.
+    if keys != list(RelevanceAnswer.model_fields):
         return probabilities
     # The decision branches on the validated exposure; a token stream that says otherwise
     # cannot supply its probabilities.
