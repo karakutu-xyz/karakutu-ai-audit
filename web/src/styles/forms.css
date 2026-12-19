@@ -137,3 +137,7 @@ textarea {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+#polling {
+  scroll-margin-top: calc(var(--topbar-height) + var(--space-4));
+}

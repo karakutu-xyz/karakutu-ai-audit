@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Surface succeeded audit results that need a person in article and run ledgers,
+  with reasons, filters and counts. Mark results as experimental, show sync
+  attention across pages, and report status timeouts and stale status reads.
+
 - Preserve queued automatic audits across graceful restarts when their workflow
   is still current; withdraw stale work for fresh intake. Wait through model
   outages with bounded re-queues, and persistently pause auto-audit after three

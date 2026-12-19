@@ -14,18 +14,20 @@ from unicodedata import normalize
 from urllib.parse import urlsplit, urlunsplit
 
 from sqlalchemy import (
-    JSON, Identity, Integer, Index, ForeignKey, and_, bindparam, case, cast, delete, or_, String, Text,
+    JSON, Boolean, Identity, Integer, Index, ForeignKey, and_, bindparam, case, cast, delete,
+    false, or_, String, Text,
     UniqueConstraint, create_engine, event, func, inspect, literal_column, select, update,
 )
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, load_only, mapped_column
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.schema import CreateColumn
 from sqlalchemy.sql.expression import ColumnElement
 
 from audit.config import database_backend
+from audit.domain import ALERT_VERDICTS, needs_human_check
 
 
 def now() -> str:
@@ -290,6 +292,9 @@ class Run(Base):
     label: Mapped[str | None] = mapped_column(String(200), nullable=True)
     article_title: Mapped[str] = mapped_column(Text)
     verdict: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    flags: Mapped[list[str] | None] = mapped_column(JSON_VALUE, nullable=True)
+    needs_human_check: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false(), index=True)
     synthetic: Mapped[bool]
     input: Mapped[dict] = mapped_column(JSON_VALUE)
     output: Mapped[dict | None] = mapped_column(JSON_VALUE, nullable=True)
@@ -476,10 +481,46 @@ def _poll_gaps(connection: Connection):
     PollGap.__table__.create(connection, checkfirst=True)
 
 
+def _run_alerts(connection: Connection):
+    columns = {column["name"] for column in inspect(connection).get_columns("runs")}
+    for name in ("flags", "needs_human_check"):
+        if name not in columns:
+            column = CreateColumn(Run.__table__.c[name]).compile(dialect=connection.dialect)
+            connection.exec_driver_sql(f"ALTER TABLE runs ADD COLUMN {column}")
+    connection.exec_driver_sql(
+        "CREATE INDEX IF NOT EXISTS ix_runs_needs_human_check ON runs (needs_human_check)")
+    cursor = None
+    while True:
+        query = select(Run.id, Run.output).where(Run.status == "succeeded")
+        if cursor is not None:
+            query = query.where(Run.id > cursor)
+        rows = connection.execute(query.order_by(Run.id).limit(500)).all()
+        if not rows:
+            break
+        for run_id, output in rows:
+            connection.execute(update(Run).where(Run.id == run_id).values(
+                **run_alert("succeeded", output)))
+        cursor = rows[-1].id
+
+
+def run_alert(status: str, output) -> dict:
+    """Stored alert columns for a run: only a succeeded result can need a person."""
+    output = output if isinstance(output, dict) else None
+    flags = output.get("flags") if output else None
+    alert = (status == "succeeded" and output is not None
+             and needs_human_check(output.get("verdict"), flags or []))
+    return {"flags": flags, "needs_human_check": bool(alert)}
+
+
+def alert_fields(verdict, flags, alert):
+    return {"needs_human_check": bool(alert), "needs_human_check_reasons": (
+        ([verdict] if verdict in ALERT_VERDICTS else []) + (flags or []) if alert else [])}
+
+
 MIGRATIONS: list[tuple[int, Callable[[Connection], None]]] = [
     (1, _baseline), (2, _prompt_tables), (3, _model_assignments), (4, _articles),
     (5, _portable_storage), (6, _poll_sync), (7, _poll_controls), (8, _search_usage),
-    (9, _archive_decisions), (10, _poll_gaps), (11, _archive_identity),
+    (9, _archive_decisions), (10, _poll_gaps), (11, _archive_identity), (12, _run_alerts),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Insertion order defines "newest", even when timestamps tie or clocks change.
@@ -748,7 +789,8 @@ class Store:
     def requeue_run(self, run_id: str) -> bool:
         """Restart active work without changing its captured input or workflow."""
         return self._update(run_id, status="queued", steps=[], model={},
-                            finished_at=None, output=None, verdict=None, error=None)
+                            finished_at=None, output=None, verdict=None, flags=None,
+                            needs_human_check=False, error=None)
 
     def append_step(self, run_id: str, step: dict):
         with Session(self.engine) as session, session.begin():
@@ -760,19 +802,23 @@ class Store:
         response = result["response"]
         verdict = response.get("verdict")
         failed = verdict == "AUDIT_FAILED"
-        self._update(run_id, status="failed" if failed else "succeeded", finished_at=now(),
-                     output=response, verdict=verdict, steps=result.get("steps", []),
+        status = "failed" if failed else "succeeded"
+        self._update(run_id, status=status, finished_at=now(),
+                     output=response, verdict=verdict, **run_alert(status, response),
+                     steps=result.get("steps", []),
                      model=result.get("model", {}), synthetic=result.get("synthetic", False),
                      error={"code": "audit_failed", "message": ERRORS["audit_failed"]} if failed else None)
 
     def fail_run(self, run_id: str, code: str = "audit_failed"):
         if code not in ERRORS:
             code = "audit_failed"
-        self._update(run_id, status="failed", finished_at=now(), error={"code": code, "message": ERRORS[code]})
+        # A failed run never needs a person (it is retried); leave its other fields as they were.
+        self._update(run_id, status="failed", finished_at=now(), flags=None,
+                     needs_human_check=False, error={"code": code, "message": ERRORS[code]})
 
     def cancel_run(self, run_id: str) -> bool:
         return self._update(run_id, status="cancelled", finished_at=now(),
-                            verdict=None, output=None,
+                            verdict=None, output=None, flags=None, needs_human_check=False,
                             error={"code": "cancelled", "message": ERRORS["cancelled"]})
 
     def _update(self, run_id: str, *, statuses=("queued", "running"), **values) -> bool:
@@ -797,6 +843,7 @@ class Store:
     def _summary(self, session: Session, row: Run) -> dict:
         result = {name: getattr(row, name) for name in ["id", "workflow_id", "category", "origin", "status", "created_at", "finished_at", "label", "article_title", "verdict", "synthetic"]}
         reactions = session.scalars(select(Reaction).where(Reaction.run_id == row.id).order_by(Reaction.created_at, Reaction.id)).all()
+        result.update(alert_fields(row.verdict, row.flags, row.needs_human_check))
         result["reactions"] = [self._reaction(item) for item in reactions]
         return result
 
@@ -830,23 +877,34 @@ class Store:
 
     def runs(self, *, category: str | None = None, limit: int = 50, offset: int = 0,
              verdict: str | None = None, workflow_id: str | None = None,
-             status: str | None = None, origin: str | None = None) -> dict:
+             status: str | None = None, origin: str | None = None,
+             needs_human_check: bool | None = None) -> dict:
         conditions = []
         for name, value in [("category", category), ("verdict", verdict),
                             ("workflow_id", workflow_id), ("status", status), ("origin", origin)]:
             if value is not None:
                 conditions.append(getattr(Run, name) == value)
         with Session(self.engine) as session:
+            alert_count = session.scalar(select(func.count()).select_from(Run).where(
+                *conditions, Run.needs_human_check.is_(True)))
+            if needs_human_check is not None:
+                conditions.append(Run.needs_human_check == needs_human_check)
             total = session.scalar(select(func.count()).select_from(Run).where(*conditions))
-            rows = session.scalars(select(Run).where(*conditions).order_by(Run.created_at.desc(), Run.id).limit(limit).offset(offset)).all()
-            return {"items": [self._summary(session, row) for row in rows], "total": total}
+            rows = session.scalars(select(Run).options(load_only(
+                Run.id, Run.workflow_id, Run.category, Run.origin, Run.status,
+                Run.created_at, Run.finished_at, Run.label, Run.article_title,
+                Run.verdict, Run.synthetic, Run.flags, Run.needs_human_check,
+            )).where(*conditions).order_by(
+                Run.created_at.desc(), Run.id).limit(limit).offset(offset)).all()
+            return {"items": [self._summary(session, row) for row in rows], "total": total,
+                    "needs_human_check_count": alert_count}
 
     @staticmethod
     def _article_query():
         # Select only list metadata, never input/output/steps JSON. Resolve ties by ID.
         latest = select(Run.article_ref, Run.id.label("latest_run_id"),
             Run.status.label("latest_run_status"), Run.verdict.label("latest_verdict"),
-            Run.created_at.label("latest_run_at"),
+            Run.created_at.label("latest_run_at"), Run.flags, Run.needs_human_check,
             func.count().over(partition_by=Run.article_ref).label("run_count"),
             func.row_number().over(partition_by=Run.article_ref,
                 order_by=(Run.created_at.desc(), Run.id.desc())).label("position")
@@ -867,12 +925,14 @@ class Store:
                        else_=and_(ArticleRow.snapshot.is_not(None),
                                   cast(ArticleRow.snapshot, Text) != "null")).label("removal_checked")
         return select(*fields, checked, status, latest.c.latest_run_id, latest.c.latest_run_status,
-                      latest.c.latest_verdict, latest.c.latest_run_at,
+                      latest.c.latest_verdict, latest.c.latest_run_at, latest.c.flags,
+                      func.coalesce(latest.c.needs_human_check, False).label("needs_human_check"),
                       func.coalesce(latest.c.run_count, 0).label("run_count"),
                       func.coalesce(ArticleRow.detected_at, ArticleRow.created_at).label("activity")
         ).outerjoin(latest, (latest.c.article_ref == ArticleRow.ref) & (latest.c.position == 1))
 
-    def articles(self, *, status=None, verdict=None, category=None, q=None, limit=50, offset=0):
+    def articles(self, *, status=None, verdict=None, category=None, q=None, limit=50, offset=0,
+                 needs_human_check: bool | None = None):
         query = self._article_query().subquery()
         conditions = []
         for key, value in (("status", status), ("latest_verdict", verdict), ("category", category)):
@@ -884,13 +944,20 @@ class Store:
             conditions.append(query.c.ref.in_(select(ArticleRow.ref).where(
                 ArticleRow.search_text.like(f"%{needle}%", escape="\\"))))
         with Session(self.engine) as session:
+            alert_count = session.scalar(select(func.count()).select_from(query).where(
+                *conditions, query.c.needs_human_check.is_(True)))
+            if needs_human_check is not None:
+                conditions.append(query.c.needs_human_check == needs_human_check)
             total = session.scalar(select(func.count()).select_from(query).where(*conditions))
             rows = session.execute(select(query).where(*conditions).order_by(
                 query.c.activity.desc(), query.c.ref).limit(limit).offset(offset)).mappings()
             items = [{key: value for key, value in row.items() if key != "activity"} for row in rows]
             for item in items:
+                item.update(alert_fields(item["latest_verdict"], item.pop("flags"),
+                                         item["needs_human_check"]))
                 item["removed_at"] = readable_removed_at(item["removed_at"])
-            return {"items": items, "total": total, "limit": limit, "offset": offset}
+            return {"items": items, "total": total, "limit": limit, "offset": offset,
+                    "needs_human_check_count": alert_count}
 
     def article(self, ref: str) -> dict | None:
         from audit.run_summary import summarize_run
@@ -900,6 +967,8 @@ class Store:
                 return None
             summary = dict(session.execute(self._article_query().where(ArticleRow.ref == ref)).mappings().one())
             summary.pop("activity")
+            summary.update(alert_fields(summary["latest_verdict"], summary.pop("flags"),
+                                        summary["needs_human_check"]))
             summary["removed_at"] = readable_removed_at(summary["removed_at"])
             runs = session.scalars(select(Run).where(Run.article_ref == ref)
                                    .order_by(Run.created_at.desc(), Run.id.desc())).all()

@@ -16,8 +16,8 @@ export function useApi() {
 }
 
 export function useServiceStatus() {
-  const { status, serviceError, retryStatus } = useApi();
-  return { status, error: serviceError, retry: retryStatus };
+  const { status, serviceError, retryStatus, lastStatusSuccessAt } = useApi();
+  return { status, error: serviceError, retry: retryStatus, lastStatusSuccessAt };
 }
 
 function useResource<T>(

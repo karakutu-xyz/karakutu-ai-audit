@@ -34,6 +34,8 @@ export interface Reaction {
 }
 
 export interface RunSummary {
+  needs_human_check: boolean;
+  needs_human_check_reasons: string[];
   id: string;
   workflow_id: string;
   category: Category;
@@ -204,7 +206,7 @@ export interface PollingStatus {
   last: PollCycle | null;
   lookback_days: number;
   history: PollHistoryCycle[];
-  gaps?: PollGap[];
+  gaps: PollGap[];
   last_success_at: string | null;
 }
 
@@ -337,6 +339,8 @@ export interface RunStory {
 }
 
 export interface ArticleSummary {
+  needs_human_check: boolean;
+  needs_human_check_reasons: string[];
   ref: string;
   title: string;
   source: string | null;
@@ -362,6 +366,7 @@ export interface ArticleImported {
 }
 
 export interface ArticleList {
+  needs_human_check_count: number;
   items: ArticleSummary[];
   total: number;
   limit: number;

@@ -2729,7 +2729,7 @@ async def test_existing_database_migrates_and_first_poll_adopts_archive(tmp_path
             assert identity.address_key == archive_address_key('https://archive.example/api')
             assert identity.adopted_at
         with store.engine.connect() as connection:
-            assert db.get_version(connection) == 11
+            assert db.get_version(connection) == 12
 
 
 async def test_archive_claim_exception_uses_poll_error(tmp_path, monkeypatch, caplog):

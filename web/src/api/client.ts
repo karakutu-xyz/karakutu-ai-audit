@@ -1,4 +1,4 @@
-import type { ArticleImported, AuditResult } from "../types";
+import type { ArticleImported, AuditResult, ServiceStatus } from "../types";
 
 export class ApiError extends Error {
   /** The server's safe error code (`{"error": {"code": ...}}`), when it sent one. */
@@ -120,4 +120,30 @@ export function pollingError(error: unknown) {
     if (error.status === 422) return "Check the polling values and their allowed ranges.";
   }
   return errorMessage(error);
+}
+
+/** A timeout is a visible failure; caller cancellation stays a silent abort. */
+export async function requestStatus(token: string, signal: AbortSignal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 15_000);
+  try {
+    return await request<ServiceStatus>("/api/status", token, {
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (timedOut && !signal.aborted) {
+      throw new Error("Status request timed out. Please try again.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
 }

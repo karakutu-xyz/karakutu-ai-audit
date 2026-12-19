@@ -593,14 +593,16 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return {"name": name, "from_version": from_version, "to_version": to_version, "diff": diff}
 
     @app.get("/api/runs", response_model=RunList)
-    async def runs(category: Literal["benchmark", "live"] | None = None,
+    async def runs(needs_human_check: bool | None = None,
+                   category: Literal["benchmark", "live"] | None = None,
                    limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
                    verdict: Verdict | None = None, workflow_id: str | None = None,
                    status: Literal["queued", "running", "succeeded", "failed", "cancelled"] | None = None,
                    origin: Literal["benchmark", "api", "webhook", "article", "poll"] | None = None):
         return app.state.store.runs(category=category, limit=limit, offset=offset,
                                     verdict=verdict.value if verdict else None, workflow_id=workflow_id,
-                                    status=status, origin=origin)
+                                    status=status, origin=origin,
+                                    needs_human_check=needs_human_check)
 
     def run_or_404(run_id: str) -> dict:
         result = app.state.store.run(run_id)
@@ -870,12 +872,14 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return result
 
     @app.get("/api/articles", response_model=ArticleList)
-    async def articles(status: ArticleStatus | None = None, verdict: Verdict | None = None,
+    async def articles(needs_human_check: bool | None = None,
+                       status: ArticleStatus | None = None, verdict: Verdict | None = None,
                        category: Literal["live", "benchmark"] | None = None,
                        q: str | None = Query(default=None, max_length=200),
                        limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
         return app.state.store.articles(status=status, verdict=verdict.value if verdict else None,
-                                         category=category, q=q, limit=limit, offset=offset)
+                                         category=category, q=q, limit=limit, offset=offset,
+                                         needs_human_check=needs_human_check)
 
     @app.post("/api/articles/import", response_model=ArticleImported,
               responses={409: {"model": SafeErrorResponse}})

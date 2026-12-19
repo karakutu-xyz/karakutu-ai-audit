@@ -1,3 +1,4 @@
+import { pollReasonText } from "./reasons";
 import { useEffect, useState } from "react";
 import { useApi, usePollingControl, usePollingSettings } from "../../api/hooks";
 import type {
@@ -14,8 +15,8 @@ const numbers = [
   { name: "auto_audit_max_per_poll", label: "Auto-audit batch size", max: 50 },
 ] as const;
 
-export function PollingControls({ polling, mode }: {
-  polling: PollingStatus; mode: RunMode;
+export function PollingControls({ polling, mode, modelUnavailable = false }: {
+  polling: PollingStatus; mode: RunMode; modelUnavailable?: boolean;
 }) {
   const { token, epoch } = useApi();
   const settings = usePollingSettings();
@@ -68,11 +69,16 @@ export function PollingControls({ polling, mode }: {
     </div>;
   }
 
-  return <section className="ruled-section" aria-labelledby="polling-title">
+  return <section id="polling" className="ruled-section" aria-labelledby="polling-title">
     <h2 id="polling-title">Polling</h2>
-    <p role="status">{state}{running ? " · Polling now"
+    <p role="status">{state}{polling.last?.outcome === "skipped"
+      ? ` · last cycle skipped: ${pollReasonText(polling.last.reason)}` : ""}
+      {running ? " · Polling now"
       : polling.next_poll_at ? ` · Next poll ${new Date(polling.next_poll_at)
         .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}</p>
+    {polling.auto_audit_enabled && modelUnavailable && <p className="help">
+      The model is unavailable, so auto-audit queues nothing until it answers.
+    </p>}
     {settings.error && <ErrorState message={settings.error} onRetry={settings.refresh} />}
     {!data && !settings.error && <Loading>Loading polling settings…</Loading>}
     {data && <form onSubmit={async (event) => {

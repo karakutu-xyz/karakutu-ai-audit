@@ -25,8 +25,9 @@
   padding: var(--space-2) 0;
 }
 
+/* Never shrink below the links: the top bar wraps the pills to a new row instead. */
 .topbar nav {
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
 }
 
@@ -120,4 +121,35 @@
   color: var(--secondary);
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+.experimental-pill {
+  border: 1px dashed var(--rule-strong);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 12px;
+  color: var(--secondary);
+  background: var(--surface);
+  white-space: nowrap;
+}
+
+.sync-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 10px 20px;
+  background: var(--review-bg);
+  border-bottom: 1px solid var(--review-border);
+  color: var(--review-text);
+  font-size: 14px;
+}
+
+.sync-notice a {
+  color: inherit;
+  font-weight: 500;
+}
+
+.status-freshness {
+  color: var(--secondary);
+  font-size: 12px;
 }

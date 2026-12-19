@@ -21,7 +21,7 @@ from audit.clients.concepts import Concept, ConceptCatalog
 from audit.config import has_demo_marker, is_test_database_path
 from audit.db import (
     begin_write,
-    ACTIVATION_ORDER, ArticleRow, article_values, ERRORS, PromptActivation, PromptVersion, Reaction, Run, Store, Workflow,
+    ACTIVATION_ORDER, ArticleRow, article_values, ERRORS, PromptActivation, PromptVersion, Reaction, Run, run_alert, Store, Workflow,
 )
 from audit.domain import (
     Article, AuditFlag, AuditRequest, AuditResponse, Classification, ConceptTag,
@@ -503,7 +503,7 @@ def _run(slug, title, story, mode, *, prompt_texts: dict[str, str], version=3, d
         finished_at=None if pending else _date(day, hour, 2), label=f"DEMO · {title}",
         article_title=title, verdict=response.verdict.value if response else None,
         synthetic=mode == "disabled", input=dump(AuditRequest(removed_article=article)),
-        output=dump(response), steps=trace.steps,
+        output=dump(response), **run_alert(status, dump(response)), steps=trace.steps,
         model={"name": f"demo-model-{version}", "enabled": mode != "disabled"},
         error={"code": code, "message": ERRORS[code]} if failed or mode == "cancelled" else None,
         expected_verdict=expected.value if expected else None)

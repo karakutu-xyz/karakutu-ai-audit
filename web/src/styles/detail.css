@@ -336,3 +336,18 @@ pre {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.experimental-result {
+  color: var(--secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.person-callout {
+  border: 1px solid var(--review-border);
+  background: var(--review-bg);
+  color: var(--review-text);
+  border-radius: 3px;
+  padding: 10px 14px;
+  margin: 12px 0;
+}
