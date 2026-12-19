@@ -150,8 +150,10 @@ response shape are **UNCONFIRMED** until the trial validates its accessible docs
 
 All API queries, including the source step's cited-outlet `site:` lookup,
 share serial pacing (default 1.1 seconds between starts). Each request has a
-20-second overall deadline (excluding the pacing wait) and a 2 MiB decoded body
-cap. A non-empty hit list without any usable HTTP(S) URL is malformed.
+20-second overall deadline (excluding the pacing wait) and a 2 MiB body cap. Only
+gzip or unencoded answers are accepted and gzip is inflated in bounded steps, so the
+cap holds for the decoded body too. A non-empty hit list without any usable HTTP(S)
+URL (with a host, a valid port and no whitespace) is malformed.
 Three consecutive 4xx or Mojeek application-status refusals open a 900-second
 breaker; numeric 429 `Retry-After` can extend it up to 24 hours. A Mojeek status other than
 `OK` (ignoring surrounding whitespace and case) is a refusal; a missing status

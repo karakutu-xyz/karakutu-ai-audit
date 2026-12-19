@@ -21,14 +21,14 @@ def results_from_hits(
     provider: str,
     max_results: int,
 ) -> List[SearchResult]:
-    """Map raw hits to `SearchResult`s, dropping non-http(s) or hostless URLs, capped at `max_results`."""
+    """Map raw hits to `SearchResult`s, dropping non-http(s), hostless or whitespace-bearing URLs, capped at `max_results`."""
     results: List[SearchResult] = []
     if max_results <= 0:
         return results
     for raw in raw_hits:
         url, title, snippet = extract(raw)
         url = (url or "").strip()
-        if not url.startswith(("http://", "https://")):
+        if not url.startswith(("http://", "https://")) or any(c.isspace() for c in url):
             continue
         try:
             parts = urlsplit(url)

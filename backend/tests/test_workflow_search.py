@@ -1,4 +1,5 @@
 """Query failures change descriptions, never evidence verdicts or lead standing."""
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -145,6 +146,28 @@ async def test_default_checked_provider_and_independent_archive_upgrade():
 async def test_disabled_provider_does_not_count_queries():
     hits, queries, failed, disabled = await web_search._gather_hits(article(), Search(''), [])
     assert (hits, queries, failed, disabled) == ([], 0, 0, True)
+
+
+async def test_disabled_search_with_unreadable_leads_does_not_blame_search(monkeypatch):
+    from audit.search.fetch import UnreadableCandidate
+
+    async def fetch(hits, **kwargs):
+        return FetchOutcome(unreadable=[UnreadableCandidate(url=h.url, title=h.title,
+                                                            reason='pdf') for h in hits])
+
+    async def judge(*args, **kwargs):
+        pytest.fail('No pages to judge')
+
+    monkeypatch.setattr(web_search, 'fetch_candidates', fetch)
+    evidence = await web_search.run(article(), Search(''), SimpleNamespace(run=judge),
+                                    extra_hits=[hit('archive', 'archive')])
+    assert evidence.search_disabled and evidence.unreadable_count == 1
+    verdict, findings = pipeline._decide(evidence)
+    assert verdict == Verdict.INCONCLUSIVE
+    for text in (evidence.reasoning, findings):
+        assert 'search-quality' not in text.lower()
+    assert 'Web search is disabled, so only earlier leads were tried' in evidence.reasoning
+    assert 'no readable news page came back from the earlier leads' in findings
 
 
 @pytest.mark.parametrize('with_leads', [False, True])
@@ -311,7 +334,8 @@ async def test_source_and_web_share_three_queries_per_audit(monkeypatch, adapter
         body = ({'web': {'results': [item]}} if adapter is BraveSearchProvider else
                 {'response': {'results': [item]}} if adapter is MojeekSearchProvider else
                 {'results': [item]})
-        return httpx.Response(200, json=body)
+        # A raw stream, as from a connection: API adapters read wire bytes.
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(body).encode()))
 
     transport = httpx.MockTransport(route)
     search = (Search('https://search.example', transport=transport) if adapter is Search else

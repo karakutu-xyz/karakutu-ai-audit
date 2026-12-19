@@ -4,7 +4,7 @@
 
 - Mark every search API 4xx as refused and count it toward the breaker; reject
   non-empty answers without usable URLs as malformed. Bound each API request by
-  a 20-second overall deadline and a 2 MiB response cap. Explain disabled web
+  a 20-second overall deadline and a 2 MiB response cap (gzip-decoded bodies too). Explain disabled web
   search explicitly and include cited-outlet lookups in query and failure totals.
 
 - Surface succeeded audit results that need a person in article and run ledgers,

@@ -723,7 +723,9 @@ and cited-source leads (0) were available." The counts reflect the available lea
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
 "With web search disabled, only archive and cited-source leads could be checked, so
 this inconclusive result does not mean the story is absent." If live pages were
-read, the usual top-results recall caveat is left out.
+read, the usual top-results recall caveat is left out. If every lead was unreadable,
+the step and verdict say no readable page came back from the earlier leads, not that
+search quality failed.
 
 Step and verdict explanations prefix total failure with "Web search failed: all
 3 search queries failed, so the web was not searched. Only archive candidates (2)
@@ -737,7 +739,8 @@ and the audit `AUDIT_FAILED`, but the step keeps these counts and both explanati
 still carry the search note. A search answer without a `results` list counts as a
 failed query. API answers with non-empty hits but no usable HTTP(S) URLs also
 count as malformed failures. API requests have a 20-second overall deadline and
-a 2 MiB decoded body cap; deadline failures are `unreachable`, oversized bodies
+a 2 MiB body cap that also bounds gzip-decoded bodies (other encodings are
+refused); deadline failures are `unreachable`, oversized or undecodable bodies
 are `rejected`, and both are remembered for the audit. These descriptions do not
 change verdicts, thresholds or prompts.
 

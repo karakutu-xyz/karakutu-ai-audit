@@ -265,7 +265,9 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
             f"Nothing could be established: {len(hits)} candidate link(s), of which "
             f"{len(fetched.unreadable)} were non-article files, blocked, or unreachable — "
             "so no readable news page was returned, and nothing was demonstrably removed. "
-            "This is a search-quality problem, not evidence about the removed article."
+            + ("Web search is disabled, so only earlier leads were tried; this is not evidence "
+               "about the removed article." if disabled else
+               "This is a search-quality problem, not evidence about the removed article.")
         )
         archive_dead = len(fetched.dead) - len(web_dead)
         if archive_dead:

@@ -430,6 +430,14 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             "but none was confirmed to be the same story, and no copy was demonstrably gone. "
             f"{limitation}No inference of censorship.",
         )
+    if web.unreadable_count and web.search_disabled:
+        return (
+            Verdict.INCONCLUSIVE,
+            f"The candidate list contained {candidate_counts(web)}, but all {web.unreadable_count} "
+            "were non-article files (PDFs, sitemaps), bot-blocked, or unreachable — no readable "
+            "news page came back from the earlier leads. This is not evidence about the removed "
+            "article. No inference of censorship.",
+        )
     if web.unreadable_count:
         return (
             Verdict.INCONCLUSIVE,

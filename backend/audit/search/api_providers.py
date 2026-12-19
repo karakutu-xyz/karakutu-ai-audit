@@ -7,6 +7,7 @@ import asyncio
 from datetime import date, datetime, timezone
 import json
 import time
+import zlib
 
 import httpx
 
@@ -64,6 +65,26 @@ class APISearchProvider(BaseSearchProvider):
     def _request(self, query, max_results, language, since):
         raise NotImplementedError
 
+    async def _read_body(self, response) -> bytes:
+        """Wire bytes, gunzipped by hand so neither size passes `max_body_bytes`."""
+        encoding = response.headers.get('Content-Encoding', '').strip().lower()
+        if encoding not in {'', 'identity', 'gzip'}:
+            raise ValueError('Unsupported search response encoding')
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == 'gzip' else None
+        body = bytearray()
+        async for chunk in response.aiter_raw():
+            if inflater is not None:
+                chunk = inflater.decompress(chunk, self.max_body_bytes + 1 - len(body))
+                if inflater.unconsumed_tail:
+                    raise ValueError('Search response too large')
+            if len(body) + len(chunk) > self.max_body_bytes:
+                raise ValueError('Search response too large')
+            body.extend(chunk)
+        if inflater is not None:
+            if not inflater.eof:
+                raise ValueError('Truncated search response')
+        return bytes(body)
+
     def _hits(self, payload):
         raise NotImplementedError
 
@@ -100,18 +121,16 @@ class APISearchProvider(BaseSearchProvider):
                         return fail('MonthlyCapReached', 'capped', remember=True)
                     self._pacing.last_start = self._pacing.clock()
                     async with asyncio.timeout(self.overall_timeout):
+                        # Only gzip is accepted, so the body cap bounds the decoded size too.
                         async with client.stream('GET', self.endpoint, params=params,
-                                                 headers=headers) as response:
+                                                 headers={**headers, 'Accept-Encoding': 'gzip'}
+                                                 ) as response:
                             if response.status_code in {401, 403, 429}:
                                 self._pacing.refused(response.headers.get('Retry-After')
                                                      if response.status_code == 429 else None)
                                 return fail('HTTPStatusError', 'rejected', remember=True)
                             response.raise_for_status()
-                            body = bytearray()
-                            async for chunk in response.aiter_bytes():
-                                if len(body) + len(chunk) > self.max_body_bytes:
-                                    raise ValueError('Search response too large')
-                                body.extend(chunk)
+                            body = await self._read_body(response)
                             hits = self._hits(json.loads(body))
                 if not isinstance(hits, list):
                     raise ValueError('Invalid search response')
