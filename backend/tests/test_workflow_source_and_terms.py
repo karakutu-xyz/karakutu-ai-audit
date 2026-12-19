@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from audit.domain import Article
+from audit.search.base import BaseSearchProvider
 from audit.search.fetch import FetchOutcome, LivePage
 from audit.workflow import related_removals as rr
 from audit.workflow import source
@@ -53,6 +54,32 @@ async def test_a_cited_page_carrying_the_story_is_the_same_story_and_a_lead(monk
     assert ev.source_containment >= source.CITED_SAME_STORY_MIN
     assert ev.live_source is not None and ev.live_source.url == CITED
     assert "LIVE and the same story" in ev.reasoning
+
+
+async def test_failed_cited_outlet_lookup_counts_query_and_failure(monkeypatch):
+    calls = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, *args, **kwargs):
+            pytest.fail('Cited lookup must use search_checked')
+
+        async def search_checked(self, query, **kwargs):
+            calls.append(query)
+            return [], True
+
+    async def no_self(*args):
+        return None
+
+    async def claim(*args, **kwargs):
+        return SimpleNamespace(data=source.SourceResult(source_kind='agency',
+                                                       source_name='Fictional Wire'))
+
+    monkeypatch.setattr(source, 'probe_removed_url', no_self)
+    monkeypatch.setattr(source, 'host_for', lambda name: 'wire.example')
+    article = removed().model_copy(update={'content': 'Credit: Fictional Wire.'})
+    ev = await source.run(article, SimpleNamespace(run=claim), Provider())
+    assert len(calls) == ev.search_queries == ev.search_queries_failed == 1
+    assert ev.source_status == 'not_located' and not ev.extra_hits
 
 
 @pytest.mark.parametrize("page_text", [OTHER, "— · —"], ids=["other-story", "unmeasurable"])

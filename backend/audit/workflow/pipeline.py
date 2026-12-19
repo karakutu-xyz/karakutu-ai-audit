@@ -209,6 +209,7 @@ def _web_details(web) -> dict:
         "hits_searched": web.hits_searched, "live_pages_read": web.live_pages_read,
         "search_queries": web.search_queries,
         "search_queries_failed": web.search_queries_failed,
+        "search_disabled": web.search_disabled,
         "web_hits": web.web_hits,
         "archive_candidates": web.archive_candidates,
         "cited_source_leads": web.cited_source_leads,
@@ -249,9 +250,13 @@ def _decide(web) -> tuple[Verdict, str]:
         )
     note = search_failure_note(web)
     if note and verdict == Verdict.INCONCLUSIVE:
-        # Say what a degraded search means for this result; the verdict stays as decided.
-        note += ("With search degraded, this inconclusive result may only mean the story "
-                 "could not be fully checked, not that it is absent. ")
+        # Explain the search limitation without changing the evidence verdict.
+        if web.search_disabled:
+            note += ("With web search disabled, this inconclusive result only means the story "
+                     "could not be checked on the web, not that it is absent. ")
+        else:
+            note += ("With search degraded, this inconclusive result may only mean the story "
+                     "could not be fully checked, not that it is absent. ")
     return verdict, note + findings
 
 
@@ -414,12 +419,17 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
     #    measures the search's misses, not absence. Re-enable this on top of a real search API
     #    with measured recall, NOT before.
     if web.live_pages_read:
+        limitation = (
+            "Only earlier leads were read because web search is disabled, so this is not "
+            "evidence the story is absent. " if web.search_disabled else
+            "The search only covers the top results and its recall is known to be poor, so this "
+            "is not evidence the story is absent. "
+        )
         return (
             Verdict.INCONCLUSIVE,
             f"Read {web.live_pages_read} live page(s) from {candidate_counts(web)}, "
             "but none was confirmed to be the same story, and no copy was demonstrably gone. "
-            "The search only covers the top results and its recall is known to be poor, so this "
-            "is not evidence the story is absent. No inference of censorship.",
+            f"{limitation}No inference of censorship.",
         )
     if web.unreadable_count:
         return (

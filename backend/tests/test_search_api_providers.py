@@ -642,12 +642,118 @@ async def test_query_specific_rejection_is_not_remembered_for_the_run():
     token = run_failures.set({})
     try:
         assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected' and run_failures.get() == {}
         results, failed = await search.search_checked(QUERY)
         assert not failed and [r.url for r in results] == [HIT['url']]
         assert len(calls) == 2 and run_failures.get() == {}
         assert search.state == 'ok'
     finally:
         run_failures.reset(token)
+
+
+async def test_three_query_specific_refusals_open_breaker():
+    calls = []
+
+    def route(request):
+        calls.append(request)
+        return httpx.Response(400, json={})
+
+    search = provider(BraveSearchProvider, route)
+    events = []
+    token = trace.set(events)
+    memory_token = run_failures.set({})
+    try:
+        for _ in range(3):
+            assert await search.search_checked(QUERY) == ([], True)
+            assert search.state == 'rejected' and run_failures.get() == {}
+        assert await search.search_checked(QUERY) == ([], True)
+        assert len(calls) == 3
+        assert events[-1]['error_type'] == 'CircuitOpen'
+    finally:
+        run_failures.reset(memory_token)
+        trace.reset(token)
+
+
+async def test_success_between_query_refusals_resets_breaker_streak():
+    statuses = iter([400, 400, 200, 400, 400, 200])
+    calls = []
+
+    def route(request):
+        calls.append(request)
+        return httpx.Response(next(statuses), json=payload(BraveSearchProvider, []))
+
+    search = provider(BraveSearchProvider, route)
+    for failed in [True, True, False, True, True, False]:
+        assert await search.search_checked(QUERY) == ([], failed)
+        assert search.state == ('rejected' if failed else 'ok')
+    assert len(calls) == 6 and search._pacing.refusals == 0
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_hits_without_usable_urls_are_remembered_as_malformed(adapter):
+    search = provider(adapter, lambda req: httpx.Response(200, json=payload(adapter, [
+        {'title': 'Invented missing address'}, {'url': 'ftp://paper.example/copy'},
+    ])))
+    token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected'
+        assert run_failures.get() == {search.provider: ('ValueError', 'rejected')}
+    finally:
+        run_failures.reset(token)
+
+
+async def test_oversized_body_is_rejected_and_remembered():
+    chunks_read = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in [b' ' * 20, b' ' * 20, b' ' * 20]:
+                chunks_read.append(chunk)
+                yield chunk
+
+    search = provider(StaanSearchProvider, lambda req: httpx.Response(
+        200, stream=Body()), max_body_bytes=32)
+    token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected'
+        assert run_failures.get() == {'staan': ('ValueError', 'rejected')}
+        assert len(chunks_read) == 2  # stop as soon as the cap is exceeded
+    finally:
+        run_failures.reset(token)
+
+
+@pytest.mark.parametrize('slow_body', [False, True])
+async def test_overall_timeout_is_remembered_and_releases_lock(slow_body):
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{'
+            await asyncio.sleep(1)
+            yield b'}'
+
+    async def slow(request):
+        if slow_body:
+            return httpx.Response(200, stream=Body())
+        await asyncio.sleep(1)
+        return httpx.Response(200, json=payload(BraveSearchProvider, []))
+
+    search = provider(BraveSearchProvider, slow, overall_timeout=0.05)
+    token = run_failures.set({})
+    events = []
+    trace_token = trace.set(events)
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'unreachable' and not search._pacing.lock.locked()
+        assert events[-1]['error_type'] == 'TimeoutError'
+        assert run_failures.get() == {'brave': ('TimeoutError', 'unreachable')}
+    finally:
+        run_failures.reset(token)
+        trace.reset(trace_token)
+    search._transport = httpx.MockTransport(lambda req: httpx.Response(
+        200, json=payload(BraveSearchProvider, [HIT])))
+    results, failed = await asyncio.wait_for(search.search_checked(QUERY), timeout=1)
+    assert not failed and len(results) == 1 and search.state == 'ok'
 
 
 def test_phrases_are_cut_at_whole_words_within_provider_limits():

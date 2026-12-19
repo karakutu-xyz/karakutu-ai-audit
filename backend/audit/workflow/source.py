@@ -133,6 +133,8 @@ class SourceEvidence(BaseModel):
     dead_source: Optional[DeadCandidate] = None
     live_source: Optional[LivePage] = None
     extra_hits: List[SearchResult] = Field(default_factory=list)
+    search_queries: int = 0
+    search_queries_failed: int = 0
     model_failed: bool = False
     reasoning: str = ""
 
@@ -201,9 +203,12 @@ async def run(removed: Article, agent, search_provider: BaseSearchProvider) -> S
             ev.source_host = host
             hits = []
             if search_provider.enabled and consume_search_query():
-                hits = await search_provider.search(f"site:{host} {bounded_phrase(removed.title)}",
-                                                    max_results=CITED_SEARCH_RESULTS,
-                                                    language=guess_language(removed.url))
+                hits, failed = await search_provider.search_checked(
+                    f"site:{host} {bounded_phrase(removed.title)}",
+                    max_results=CITED_SEARCH_RESULTS, language=guess_language(removed.url),
+                )
+                ev.search_queries = 1
+                ev.search_queries_failed = int(failed)
             ev.extra_hits = [h.model_copy(update={"source": "cited"}) for h in hits]
             ev.source_status = "leads_only" if ev.extra_hits else "not_located"
         else:

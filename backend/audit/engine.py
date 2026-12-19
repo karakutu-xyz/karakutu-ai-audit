@@ -333,6 +333,7 @@ class AuditEngine:
             out = await web_search.run(
                 article, self.search, s['agents'].web_search,
                 prefetched=prefetched, extra_hits=leads,
+                prior_queries=(src.search_queries, src.search_queries_failed),
                 rewrites=({normalize_url(sim.rewrite.url): sim.rewrite} if sim.rewrite else {}),
             )
         except web_search.WebSearchModelFailure as exc:

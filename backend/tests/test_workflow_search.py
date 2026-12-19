@@ -53,6 +53,7 @@ async def test_query_failure_counts_and_explanations(monkeypatch, failures):
     evidence = await web_search.run(article(), search, SimpleNamespace(run=judge), extra_hits=leads)
     assert len(calls) == evidence.search_queries == 3
     assert evidence.search_queries_failed == failures
+    assert not evidence.search_disabled
     assert evidence.archive_candidates == evidence.cited_source_leads == 1
     assert evidence.web_hits == (0 if failures == 3 else 1)
     assert evidence.hits_searched == evidence.web_hits + 2
@@ -76,6 +77,7 @@ async def test_query_failure_counts_and_explanations(monkeypatch, failures):
     else:
         assert not note
         assert 'could not be fully checked' not in findings
+        assert 'recall is known to be poor' in findings
     details = pipeline._web_details(evidence)
     for key in ('search_queries', 'search_queries_failed', 'web_hits',
                 'archive_candidates', 'cited_source_leads', 'hits_searched'):
@@ -135,14 +137,78 @@ async def test_default_checked_provider_and_independent_archive_upgrade():
     provider = Provider()
     assert await provider.search_checked('fictional') == (
         [lead.model_copy(update={'source': 'web'})], False)
-    hits, queries, failed = await web_search._gather_hits(article(), provider, [lead])
+    hits, queries, failed, disabled = await web_search._gather_hits(article(), provider, [lead])
     assert queries == 3 and failed == 0
     assert len(hits) == 1 and hits[0].source == 'web'
 
 
 async def test_disabled_provider_does_not_count_queries():
-    hits, queries, failed = await web_search._gather_hits(article(), Search(''), [])
-    assert (hits, queries, failed) == ([], 0, 0)
+    hits, queries, failed, disabled = await web_search._gather_hits(article(), Search(''), [])
+    assert (hits, queries, failed, disabled) == ([], 0, 0, True)
+
+
+@pytest.mark.parametrize('with_leads', [False, True])
+async def test_disabled_search_note_and_inconclusive_findings(monkeypatch, with_leads):
+    leads = [hit('archive', 'archive'), hit('cited', 'cited')] if with_leads else []
+
+    async def fetch(hits, **kwargs):
+        return FetchOutcome(live=[LivePage(url=h.url, final_url=h.url, status=200,
+                                          title=h.title, text='Invented unrelated page')
+                                  for h in hits])
+
+    async def judge(*args, **kwargs):
+        assert with_leads
+        return SimpleNamespace(data=web_search.WebSearchResult(reasoning='No same-story match.'))
+
+    monkeypatch.setattr(web_search, 'fetch_candidates', fetch)
+    evidence = await web_search.run(article(), Search(''), SimpleNamespace(run=judge),
+                                    extra_hits=leads)
+    assert evidence.search_disabled
+    assert evidence.search_queries == evidence.search_queries_failed == 0
+    assert pipeline._web_details(evidence)['search_disabled'] is True
+    count = int(with_leads)
+    note = ('Web search is disabled, so the web was not searched. '
+            f'Only archive candidates ({count}) and cited-source leads ({count}) '
+            'were available. ')
+    assert web_search.search_failure_note(evidence) == note
+    assert web_search.search_failure_note(evidence.model_copy(update={
+        'search_queries': 1, 'search_queries_failed': 1})) == note
+    assert evidence.reasoning.startswith(note)
+    verdict, findings = pipeline._decide(evidence)
+    assert verdict == Verdict.INCONCLUSIVE and findings.startswith(note)
+    assert ('With web search disabled, this inconclusive result only means the story '
+            'could not be checked on the web, not that it is absent. ') in findings
+    assert 'With search degraded' not in findings
+    assert 'recall is known to be poor' not in findings
+    if with_leads:
+        assert ('Only earlier leads were read because web search is disabled, so this is not '
+                'evidence the story is absent.') in findings
+
+
+async def test_prior_failed_lookup_is_included_in_query_totals():
+    calls = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, query, *args, **kwargs):
+            calls.append(query)
+            return []
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail('No pages to judge')
+
+    token = run_search_budget.set([2])  # the cited lookup already consumed one slot
+    try:
+        evidence = await web_search.run(article(), Provider(), SimpleNamespace(run=forbidden),
+                                        prior_queries=(1, 1))
+    finally:
+        run_search_budget.reset(token)
+    assert len(calls) == 2
+    assert evidence.search_queries == 1 + len(calls)
+    assert evidence.search_queries_failed == 1
+    note = ('Web search was degraded: 1 of 3 search queries failed, so part '
+            'of the web was not searched. ')
+    assert web_search.search_failure_note(evidence) == note
+    assert evidence.reasoning.startswith(note)
 
 
 @pytest.mark.parametrize('evidence, verdict', [
@@ -204,7 +270,7 @@ async def test_exact_phrase_passes_language_and_since(path, first_phrase):
         'title': 'Imagined "library" opens',
         'published_at': datetime(2026, 6, 1, tzinfo=timezone.utc),
     })
-    _, queries, failed = await web_search._gather_hits(removed, Provider(), [])
+    _, queries, failed, disabled = await web_search._gather_hits(removed, Provider(), [])
     phrase = web_search.distinctive_phrase(web_search.prose_of(removed.content)).replace('"', '')
     assert [call[0] for call in calls] == [
         f'site:paper.example "{first_phrase}"', '"Imagined library opens"', f'"{phrase}"']
@@ -222,12 +288,12 @@ async def test_duplicate_and_empty_phrase_passes_are_skipped(monkeypatch):
 
     monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: 'Imagined "report"')
     removed = article().model_copy(update={'title': 'Imagined "report"'})
-    assert (await web_search._gather_hits(removed, Provider(), []))[1:] == (2, 0)
+    assert (await web_search._gather_hits(removed, Provider(), []))[1:] == (2, 0, False)
     assert calls == [('site:paper.example "Imagined report"', None), ('"Imagined report"', None)]
     calls.clear()
     removed = removed.model_copy(update={'url': 'relative', 'title': ''})
     monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: '')
-    assert await web_search._gather_hits(removed, Provider(), []) == ([], 0, 0)
+    assert await web_search._gather_hits(removed, Provider(), []) == ([], 0, 0, False)
     assert not calls
 
 
@@ -271,11 +337,13 @@ async def test_source_and_web_share_three_queries_per_audit(monkeypatch, adapter
     async def run(*args):
         assert remaining_search_queries() == 3
         src = await source.run(removed, SimpleNamespace(run=claim), search)
+        assert src.search_queries == int(cited) and src.search_queries_failed == 0
         assert remaining_search_queries() == (2 if cited else 3)
-        hits, queries, failed = await web_search._gather_hits(removed, search, src.extra_hits)
+        hits, queries, failed, disabled = await web_search._gather_hits(
+            removed, search, src.extra_hits)
         assert (queries, failed) == (2 if cited else 3, 0)
         assert remaining_search_queries() == 0
-        assert await web_search._gather_hits(removed, search, []) == ([], 0, 0)
+        assert await web_search._gather_hits(removed, search, []) == ([], 0, 0, False)
         # Source leads stay first; retained web passes keep their result order.
         assert [h.url for h in hits] == [
             f'https://copy.example/story/{i}' for i in range(len(calls) - 2, len(calls) + 1)]
@@ -316,6 +384,7 @@ async def test_source_does_not_spend_budget_without_a_query(monkeypatch, enabled
         removed = article().model_copy(update={'content': 'Credit: Fictional Wire.'})
         result = await source.run(removed, SimpleNamespace(run=claim), search)
         assert result.source_status == 'not_located'
+        assert result.search_queries == result.search_queries_failed == 0
         assert remaining_search_queries() == budget
     finally:
         run_search_budget.reset(token)
@@ -332,7 +401,7 @@ async def test_budget_trims_after_deduplication_and_preserves_merge_order(monkey
     monkeypatch.setattr(web_search, 'distinctive_phrase', lambda text: 'Imagined report')
     token = run_search_budget.set([2])
     try:
-        hits, queries, failed = await web_search._gather_hits(article(), Provider(), [])
+        hits, queries, failed, disabled = await web_search._gather_hits(article(), Provider(), [])
         assert calls == ['site:paper.example "Imagined report"', '"Imagined report"']
         assert [h.url for h in hits] == [hit('web', 'pass1').url, hit('web', 'pass2').url]
         assert (queries, failed) == (2, 0)
