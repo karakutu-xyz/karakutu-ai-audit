@@ -415,12 +415,13 @@ def test_record_lineage_selects_only_latest_eligible_id(database_url):
             statements.append(statement)
 
         event.listen(store.engine, "before_cursor_execute", capture)
-        assert store.previous_record_run_id(current) == previous["id"]
+        assert store.previous_record_run_id(current) == first["id"]
         assert len(statements) == 1
         projection = statements[0].split("FROM", 1)[0].strip()
         assert projection == "SELECT runs.id"
         event.remove(store.engine, "before_cursor_execute", capture)
         assert store.previous_record_run_id(first) is None
+        assert store.previous_record_run_id(previous) is None
         assert store.previous_record_run_id({**current, "article_ref": None}) is None
         assert store.previous_record_run_id({**current, "category": "benchmark"}) is None
     finally:

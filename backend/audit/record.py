@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from audit.domain import (
-    AuditFlag, GeographicScope, StageName, StageOutcome, Verdict, needs_human_check,
+    ALERT_VERDICTS, AuditFlag, GeographicScope, StageName, StageOutcome, Verdict, needs_human_check,
 )
 
 SCHEMA_VERSION = "2.1"
@@ -129,7 +129,7 @@ class Evidence(FixedObject):
 
 
 class Error(FixedObject):
-    code: Literal["audit_failed"]
+    code: Literal["audit_failed", "interrupted", "cancelled"]
     message: str
 
 
@@ -363,13 +363,12 @@ def _count(value):
 
 
 def _has_result(run):
-    return run.get("output") is not None or (run.get("error") or {}).get("code") == "audit_failed"
+    return run.get("output") is not None
 
 
 def _recordable(run):
-    return (run["category"] == "live" and run["status"] in {"succeeded", "failed"}
+    return (run["category"] == "live" and run["status"] == "succeeded"
             and bool(run.get("finished_at")) and _has_result(run)
-            and (run.get("error") or {}).get("code") != "interrupted"
             # Seed fixtures have descriptive IDs and cannot be portable records.
             and re.fullmatch(r"run_[0-9a-f]{32}", run["id"]) is not None)
 
@@ -437,7 +436,7 @@ def _build_result(run, *, lineage, revision, secret_values) -> dict:
             "search_queries": _count(web.get("search_queries")),
             "search_queries_failed": _count(web.get("search_queries_failed")),
         } if output else None,
-        "error": deepcopy(run.get("error")) if (run.get("error") or {}).get("code") == "audit_failed" else None,
+        "error": deepcopy(run.get("error")),
         "notice": NOTICE,
     }
     _redact(result)
@@ -483,8 +482,7 @@ def build_record(run, workflow, *, article_ref=None, archive_id=None, revision=0
                  secret_values=()) -> dict:
     if run["category"] != "live":
         raise RecordError("not_live")
-    if (run["status"] not in {"succeeded", "failed"} or not run.get("finished_at")
-            or (run.get("error") or {}).get("code") == "interrupted"):
+    if run["status"] != "succeeded" or not run.get("finished_at"):
         raise RecordError("not_finished")
     if not _has_result(run):
         raise RecordError("no_output")
@@ -510,10 +508,19 @@ def record_json_schema() -> dict:
     schema["properties"]["lineage"] = TypeAdapter(Lineage).json_schema(ref_template="#/$defs/{model}")
     schema["properties"]["lineage"].pop("$defs", None)
     run = schema["$defs"]["ResultRun"]["properties"]
-    run["status"] = {"type": "string", "enum": ["succeeded", "failed"]}
+    run["status"] = {"type": "string", "const": "succeeded"}
     run["category"] = {"type": "string", "const": "live"}
     run["origin"] = {"type": "string", "enum": ["api", "webhook", "article", "poll"]}
     run["finished_at"] = TypeAdapter(DateTime).json_schema()
+    schema["properties"]["error"] = {"type": "null"}
+    schema["allOf"] = [{
+        "if": {"anyOf": [
+            {"properties": {"verdict": {"enum": sorted(ALERT_VERDICTS)}}},
+            {"properties": {"flags": {"minItems": 1}}},
+        ]},
+        "then": {"properties": {"needs_human_check": {"const": True}}},
+        "else": {"properties": {"needs_human_check": {"const": False}}},
+    }]
     return {**schema, "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "urn:karakutu-ai-audit:audit-record:2",
             "title": "karakutu-ai-audit audit record v2"}

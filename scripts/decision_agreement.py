@@ -30,7 +30,7 @@ def plain_text(report):
         ("Total", report["total"]),
     ]:
         print(f"{label}: articles={summary['articles']}")
-        for key in ("matrix", "by_check", "missed", "discarded_alerts"):
+        for key in ("matrix", "by_check", "missed", "discarded_alerts", "unaudited"):
             print(f"  {key}: {json.dumps(summary[key], sort_keys=True)}")
 
 

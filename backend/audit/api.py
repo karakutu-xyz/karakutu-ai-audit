@@ -666,7 +666,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return error is None and bool(available) and needed <= set(available)
 
     async def execute_run(run_id: str, request: AuditRequest, definition: dict,
-                          origin: str, workflow_id: str):
+                          origin: str, workflow_id: str, article_ref: str | None):
         store = app.state.store
         poll = origin == "poll"
         retries = 0
@@ -725,7 +725,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                             store.complete_run(run_id, result)
                         if poll:
                             await app.state.poller.record_run_outcome(
-                                failed=failed)
+                                failed=failed, article_ref=article_ref)
                         return
                 # Re-queued after an outage: wait outside the slot, then check the
                 # current models and workflow again before restarting.
@@ -745,11 +745,13 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             if run and run["status"] in {"queued", "running"}:
                 store.fail_run(run_id)
                 if poll:
-                    await app.state.poller.record_run_outcome(failed=True)
+                    await app.state.poller.record_run_outcome(
+                        failed=True, article_ref=article_ref)
 
     def schedule_run(run: dict, request: AuditRequest, definition: dict):
         task = asyncio.create_task(execute_run(
-            run["id"], request, definition, run["origin"], run["workflow_id"]))
+            run["id"], request, definition, run["origin"], run["workflow_id"],
+            run["article_ref"]))
         app.state.tasks.add(task)
         app.state.run_tasks[run["id"]] = task
 

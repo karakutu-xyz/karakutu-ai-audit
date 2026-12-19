@@ -12,6 +12,12 @@
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- Retry failed automatic audits at +1 h, +24 h and +48 h from the first failure,
+  with at least one hour between failures and the next retry, then mark them
+  `retries_exhausted` locally. Due retries take priority within existing limits;
+  the failure breaker counts each article once per streak. Expose durable retry
+  state on articles and unaudited decision aggregates. Only succeeded audits can
+  become consumer records or lineage, and the record schema enforces alert rules.
 - Preserve queued automatic audits across graceful restarts when their workflow
   is still current; withdraw stale work for fresh intake. Wait through model
   outages with bounded re-queues, and persistently pause auto-audit after three

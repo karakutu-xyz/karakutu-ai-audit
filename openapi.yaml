@@ -99,6 +99,10 @@ components:
           - type: string
           - type: "null"
           title: Removed At
+        retry:
+          anyOf:
+          - $ref: '#/components/schemas/ArticleRetry'
+          - type: "null"
         run_count:
           title: Run Count
           type: integer
@@ -152,6 +156,7 @@ components:
       - latest_verdict
       - latest_run_at
       - run_count
+      - retry
       - content
       - language
       - archive_id
@@ -281,6 +286,39 @@ components:
       - offset
       title: ArticleList
       type: object
+    ArticleRetry:
+      properties:
+        attempts:
+          title: Attempts
+          type: integer
+        max_attempts:
+          title: Max Attempts
+          type: integer
+        next_retry_at:
+          anyOf:
+          - type: string
+          - type: "null"
+          title: Next Retry At
+        reason:
+          anyOf:
+          - const: retries_exhausted
+            type: string
+          - type: "null"
+          title: Reason
+        state:
+          enum:
+          - scheduled
+          - exhausted
+          title: State
+          type: string
+      required:
+      - state
+      - attempts
+      - max_attempts
+      - next_retry_at
+      - reason
+      title: ArticleRetry
+      type: object
     ArticleRun:
       properties:
         category:
@@ -407,6 +445,10 @@ components:
           - type: string
           - type: "null"
           title: Removed At
+        retry:
+          anyOf:
+          - $ref: '#/components/schemas/ArticleRetry'
+          - type: "null"
         run_count:
           title: Run Count
           type: integer
@@ -448,6 +490,7 @@ components:
       - latest_verdict
       - latest_run_at
       - run_count
+      - retry
       title: ArticleSummary
       type: object
     AuditFlag:
@@ -644,7 +687,10 @@ components:
       additionalProperties: false
       properties:
         code:
-          const: audit_failed
+          enum:
+          - audit_failed
+          - interrupted
+          - cancelled
           title: Code
           type: string
         message:

@@ -1728,6 +1728,7 @@ function fictionalArticle(overrides = {}) {
     published_at: "2026-11-01T08:00:00Z", removed_at: null,
     category: "live", status: "not_audited", latest_run_id: null,
     latest_run_status: null, latest_verdict: null, latest_run_at: null, run_count: 0,
+    retry: null,
     content: "An invented article for an offline interface check.",
     language: null, archive_id: null, snapshot: null,
     links: { original_url: "https://ledger.invalid/report", archive_url: null },

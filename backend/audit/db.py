@@ -1,7 +1,8 @@
 """SQLAlchemy persistence for immutable workflows and append-only human reactions.
 
 One local service process owns the worker queue. Interrupted runs fail on restart;
-no model work is silently replayed. Workflow and input JSON are never updated.
+automatic retry eligibility is derived from saved failures. Workflow and input JSON
+are never updated.
 """
 from collections.abc import Callable
 import hashlib
@@ -21,13 +22,14 @@ from sqlalchemy import (
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, load_only, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, load_only, mapped_column
 from sqlalchemy.pool import QueuePool
 from sqlalchemy.schema import CreateColumn
 from sqlalchemy.sql.expression import ColumnElement
 
 from audit.config import database_backend
 from audit.domain import ALERT_VERDICTS, needs_human_check
+from audit.retries import retry_due, retry_state
 
 
 def now() -> str:
@@ -742,8 +744,7 @@ class Store:
                 article = session.get(ArticleRow, article_ref)
                 if article is None:
                     raise ArticleStoreError("not_found")
-                if origin == "poll" and session.scalar(
-                        select(Run.id).where(Run.article_ref == article_ref).limit(1)):
+                if origin == "poll" and not self._automatic_attempt_allowed(session, article):
                     raise ArticleStoreError("article_has_run")
                 active = session.scalar(select(Run.id).where(Run.article_ref == article_ref,
                     Run.status.in_(["queued", "running"])).order_by(Run.created_at.desc(), Run.id.desc()).limit(1))
@@ -863,16 +864,15 @@ class Store:
     def previous_record_run_id(self, run: dict) -> str | None:
         """Lineage needs only one ID; never load historical payloads or review data."""
         if (run["category"] != "live" or not run.get("article_ref")
-                or run["status"] not in {"succeeded", "failed"} or not run.get("finished_at")):
+                or run["status"] != "succeeded" or not run.get("finished_at")):
             return None
         with Session(self.engine) as session:
             return session.scalar(select(Run.id).where(
                 Run.article_ref == run["article_ref"], Run.category == "live",
-                Run.status.in_(["succeeded", "failed"]), Run.finished_at.is_not(None),
+                Run.status == "succeeded", Run.finished_at.is_not(None),
                 Run.created_at < run["created_at"],
                 Run.id.not_like("run_demo_%"),
-                or_(and_(Run.output.is_not(None), cast(Run.output, Text) != "null"),
-                    Run.error["code"].as_string() == "audit_failed"),
+                Run.output.is_not(None), cast(Run.output, Text) != "null",
             ).order_by(Run.created_at.desc(), Run.id.desc()).limit(1))
 
     def runs(self, *, category: str | None = None, limit: int = 50, offset: int = 0,
@@ -952,9 +952,11 @@ class Store:
             rows = session.execute(select(query).where(*conditions).order_by(
                 query.c.activity.desc(), query.c.ref).limit(limit).offset(offset)).mappings()
             items = [{key: value for key, value in row.items() if key != "activity"} for row in rows]
+            retries = self._article_retries(session, [item["ref"] for item in items])
             for item in items:
                 item.update(alert_fields(item["latest_verdict"], item.pop("flags"),
                                          item["needs_human_check"]))
+                item["retry"] = retries.get(item["ref"])
                 item["removed_at"] = readable_removed_at(item["removed_at"])
             return {"items": items, "total": total, "limit": limit, "offset": offset,
                     "needs_human_check_count": alert_count}
@@ -969,6 +971,7 @@ class Store:
             summary.pop("activity")
             summary.update(alert_fields(summary["latest_verdict"], summary.pop("flags"),
                                         summary["needs_human_check"]))
+            summary["retry"] = self._article_retries(session, [ref]).get(ref)
             summary["removed_at"] = readable_removed_at(summary["removed_at"])
             runs = session.scalars(select(Run).where(Run.article_ref == ref)
                                    .order_by(Run.created_at.desc(), Run.id.desc())).all()
@@ -981,26 +984,71 @@ class Store:
             return {**summary, **{key: getattr(article, key) for key in
                     ("content", "language", "archive_id", "snapshot")}, "runs": history}
 
-    def has_article_run(self, ref: str) -> bool:
-        """Any attempt is terminal for automatic intake, regardless of origin/status."""
+    @staticmethod
+    def _retry_metadata():
+        return (Run.origin, Run.status, Run.finished_at, Run.created_at)
+
+    def _article_retries(self, session, refs) -> dict:
+        if not refs:
+            return {}
+        grouped = {}
+        rows = session.execute(select(
+            ArticleRow.ref, ArticleRow.category, ArticleRow.archive_id,
+            *self._retry_metadata()).join(Run, Run.article_ref == ArticleRow.ref).where(
+                ArticleRow.ref.in_(refs)))
+        identities = {}
+        for ref, category, archive_id, *metadata in rows:
+            identities[ref] = {"ref": ref, "category": category, "archive_id": archive_id}
+            grouped.setdefault(ref, []).append(metadata)
+        return {ref: retry_state(runs, **identities[ref]) for ref, runs in grouped.items()}
+
+    def _automatic_attempt_allowed(self, session, article, at=None) -> bool:
+        runs = list(session.execute(select(*self._retry_metadata()).where(
+            Run.article_ref == article.ref)))
+        if not runs:
+            return True
+        retry = retry_state(runs, ref=article.ref, category=article.category,
+                            archive_id=article.archive_id)
+        return retry_due(retry, at or now())
+
+    def automatic_attempt_allowed(self, ref: str, at: str | None = None) -> bool:
         with Session(self.engine) as session:
-            return session.scalar(select(Run.id).where(Run.article_ref == ref).limit(1)) is not None
+            article = session.get(ArticleRow, ref)
+            return article is not None and self._automatic_attempt_allowed(session, article, at)
 
     def active_poll_runs(self) -> int:
         with Session(self.engine) as session:
             return session.scalar(select(func.count()).select_from(Run).where(
                 Run.origin == "poll", Run.status.in_(["queued", "running"])))
 
-    def unaudited_archive_refs(self) -> list[str]:
-        # IDs increase as the archive detects articles. Local registration timestamps
-        # instead follow the newest-first listing, reversing chronology within a batch.
+    def automatic_candidates(self, at: str | None = None) -> tuple[list[str], list[str]]:
+        # One metadata-only query covers fresh articles and all-failed poll histories.
+        # Archive IDs retain the existing numeric order for the fresh sweep.
+        other = aliased(Run)
         with Session(self.engine) as session:
-            return list(session.scalars(select(ArticleRow.ref).where(
-                ArticleRow.category == "live", ArticleRow.archive_id.is_not(None),
-                ArticleRow.ref.startswith("ka-"),
-                ~select(Run.id).where(Run.article_ref == ArticleRow.ref).exists(),
-            ).order_by(func.length(ArticleRow.archive_id),
-                       ArticleRow.archive_id, ArticleRow.ref)))
+            rows = session.execute(select(ArticleRow.ref, *self._retry_metadata()).outerjoin(
+                Run, Run.article_ref == ArticleRow.ref).where(
+                    ArticleRow.category == "live", ArticleRow.archive_id.is_not(None),
+                    ArticleRow.ref.startswith("ka-"),
+                    ~select(other.id).where(other.article_ref == ArticleRow.ref,
+                        or_(other.origin != "poll", other.status != "failed")).exists(),
+                ).order_by(func.length(ArticleRow.archive_id),
+                           ArticleRow.archive_id, ArticleRow.ref))
+            grouped = {}
+            for ref, *metadata in rows:
+                history = grouped.setdefault(ref, [])
+                if metadata[0] is not None:
+                    history.append(metadata)
+        due, fresh = [], []
+        at = at or now()
+        for ref, runs in grouped.items():
+            if not runs:
+                fresh.append(ref)
+                continue
+            retry = retry_state(runs, ref=ref, archive_id=ref[3:])
+            if retry_due(retry, at):
+                due.append((datetime.fromisoformat(retry["next_retry_at"]), ref))
+        return [ref for _, ref in sorted(due)], fresh
 
     @staticmethod
     def _observe_decision(session, row, audit_id, decision, archive_updated_at, source):
@@ -1053,7 +1101,8 @@ class Store:
                              or_(ArticleRow.archive_decision_checked_at.is_(None),
                                  ArticleRow.archive_decision_checked_at < decided_older_than))),
                     select(Run.id).where(Run.article_ref == ArticleRow.ref,
-                                         Run.status == "succeeded",
+                                         or_(Run.status == "succeeded",
+                                             and_(Run.status == "failed", Run.origin == "poll")),
                                          Run.category == "live").exists(),
                 ).order_by(ArticleRow.archive_decision_checked_at.asc().nulls_first(),
                            ArticleRow.ref).limit(limit)).mappings()]
@@ -1189,8 +1238,7 @@ class Store:
             row = session.get(ArticleRow, ref)
             if row is None or (row.content and not refresh):
                 return False
-            if refresh and session.scalar(
-                    select(Run.id).where(Run.article_ref == ref).limit(1)):
+            if refresh and not self._automatic_attempt_allowed(session, row):
                 return True
             if row.url != expected_url or row.archive_id != expected_archive_id:
                 return False

@@ -1502,12 +1502,12 @@ async def test_poll_shutdown_requeues_and_restart_checks_current_workflow(
         saved = app.state.store.run(run_id)
         if changed:
             assert saved is None
-            assert ref in app.state.store.unaudited_archive_refs()
+            assert ref in app.state.store.automatic_candidates()[1]
             assert second.received_models == second.received_prompts == []
             outcome.assert_not_awaited()
             assert app.state.store.runs()["total"] == 0
             return
-        outcome.assert_awaited_once_with(failed=False)
+        outcome.assert_awaited_once_with(failed=False, article_ref=ref)
         assert saved["status"] == "succeeded"
         assert saved["input"] == captured["input"]
         assert saved["workflow_id"] == captured["workflow_id"]

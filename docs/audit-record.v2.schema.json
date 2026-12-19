@@ -177,7 +177,11 @@
       "additionalProperties": false,
       "properties": {
         "code": {
-          "const": "audit_failed",
+          "enum": [
+            "audit_failed",
+            "interrupted",
+            "cancelled"
+          ],
           "title": "Code",
           "type": "string"
         },
@@ -393,10 +397,7 @@
           "type": "string"
         },
         "status": {
-          "enum": [
-            "succeeded",
-            "failed"
-          ],
+          "const": "succeeded",
           "type": "string"
         },
         "workflow_id": {
@@ -480,6 +481,45 @@
   "$id": "urn:karakutu-ai-audit:audit-record:2",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "needs_human_check": {
+            "const": false
+          }
+        }
+      },
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "INCONCLUSIVE",
+                  "POSSIBLE_CENSORSHIP"
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "flags": {
+                "minItems": 1
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "needs_human_check": {
+            "const": true
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "article": {
       "$ref": "#/$defs/ArticleIdentity"
@@ -495,14 +535,7 @@
       ]
     },
     "error": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Error"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "type": "null"
     },
     "evidence": {
       "anyOf": [

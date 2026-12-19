@@ -338,6 +338,14 @@ export interface RunStory {
   human_review_note: string | null;
 }
 
+export interface ArticleRetry {
+  state: "scheduled" | "exhausted";
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  reason: "retries_exhausted" | null;
+}
+
 export interface ArticleSummary {
   needs_human_check: boolean;
   needs_human_check_reasons: string[];
@@ -357,6 +365,7 @@ export interface ArticleSummary {
   latest_verdict: Verdict | null;
   latest_run_at: string | null;
   run_count: number;
+  retry: ArticleRetry | null;
 }
 
 export interface ArticleImported {
@@ -445,6 +454,9 @@ export interface AuditResult {
   stages: { stage: StageName; outcome: "pass" | "fail" | "inconclusive";
     summary: string }[];
   evidence: ResultEvidence | null;
-  error: { code: "audit_failed"; message: string } | null;
+  error: {
+    code: "audit_failed" | "interrupted" | "cancelled";
+    message: string;
+  } | null;
   notice: string;
 }

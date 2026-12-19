@@ -303,7 +303,7 @@ async def test_manual_run_before_refresh_keeps_audited_article(tmp_path, monkeyp
                 archive.version = 2
 
             if timing == "query":
-                query = store.unaudited_archive_refs
+                query = store.automatic_candidates
                 loop = asyncio.get_running_loop()
 
                 def query_then_audit():
@@ -311,7 +311,7 @@ async def test_manual_run_before_refresh_keeps_audited_article(tmp_path, monkeyp
                     asyncio.run_coroutine_threadsafe(manual_audit(), loop).result(timeout=5)
                     return candidates
 
-                monkeypatch.setattr(store, "unaudited_archive_refs", query_then_audit)
+                monkeypatch.setattr(store, "automatic_candidates", query_then_audit)
             else:
                 fill = poller.fill_archive_text
 
@@ -348,7 +348,7 @@ async def test_import_merge_before_poll_submit_skips_without_cooldown(tmp_path, 
         submit = poller.submit
 
         def merge_then_submit(*args, **kwargs):
-            assert not store.has_article_run("ka-1")
+            assert store.automatic_attempt_allowed("ka-1")
             assert store.import_articles([{**archive.items[0], "url": url}])["updated"] == 1
             return submit(*args, **kwargs)
 
@@ -496,7 +496,7 @@ async def test_query_excludes_non_archive_and_benchmark_articles(tmp_path):
             session.get(ArticleRow, "ka-1").category = "benchmark"
             # A run-owned ref does not become an archive ref when import attaches an id.
             session.get(ArticleRow, "ka-2").ref = "u-fictional"
-        assert store.unaudited_archive_refs() == ["ka-3"]
+        assert store.automatic_candidates() == ([], ["ka-3"])
 
 
 @pytest.mark.parametrize("failed_page", [1, 2])
@@ -656,7 +656,7 @@ async def test_import_and_candidate_query_run_in_worker_threads(
                          for i in range(1, 2001)]
         main_thread = threading.get_ident()
         store = app.state.store
-        original_import, original_query = store.import_articles, store.unaudited_archive_refs
+        original_import, original_query = store.import_articles, store.automatic_candidates
         called = []
 
         def import_in_worker(items):
@@ -671,7 +671,7 @@ async def test_import_and_candidate_query_run_in_worker_threads(
             return original_query()
 
         monkeypatch.setattr(store, "import_articles", import_in_worker)
-        monkeypatch.setattr(store, "unaudited_archive_refs", query_in_worker)
+        monkeypatch.setattr(store, "automatic_candidates", query_in_worker)
         if entrypoint == "poll":
             assert (await app.state.poller.run_cycle())["new"] == 2000
             assert called == ["import", "query"]
@@ -2479,13 +2479,13 @@ async def test_sweep_keeps_position_on_queue_pause(tmp_path, monkeypatch, exit_a
                        auto_audit_max_per_poll=5) as (app, archive, _):
         poller = app.state.poller
         poller.sweep_after = "ka-3"
-        original = app.state.store.unaudited_archive_refs
+        original = app.state.store.automatic_candidates
         if exit_at == "before_read":
             def candidates():
                 refs = original()
                 app.state.queue_paused = True
                 return refs
-            monkeypatch.setattr(app.state.store, "unaudited_archive_refs", candidates)
+            monkeypatch.setattr(app.state.store, "automatic_candidates", candidates)
         else:
             read = archive.get_article
 
@@ -2610,7 +2610,7 @@ async def test_changed_archive_stops_poll_and_import_before_reads(tmp_path, monk
             raise AssertionError('Changed archive must not reach refresh or sweep')
 
         monkeypatch.setattr(poller, '_refresh_decisions', unexpected)
-        monkeypatch.setattr(store, 'unaudited_archive_refs', unexpected)
+        monkeypatch.setattr(store, 'automatic_candidates', unexpected)
         poller.sweep_after = 'ka-1'
         cycle = await poller.run_cycle()
         assert cycle['reason'] == 'archive_changed'
