@@ -72,7 +72,11 @@ class APISearchProvider(BaseSearchProvider):
             raise ValueError('Unsupported search response encoding')
         inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == 'gzip' else None
         body = bytearray()
+        wire = 0
         async for chunk in response.aiter_raw():
+            wire += len(chunk)
+            if wire > self.max_body_bytes:
+                raise ValueError('Search response too large')
             if inflater is not None:
                 chunk = inflater.decompress(chunk, self.max_body_bytes + 1 - len(body))
                 if inflater.unconsumed_tail:
@@ -80,9 +84,8 @@ class APISearchProvider(BaseSearchProvider):
             if len(body) + len(chunk) > self.max_body_bytes:
                 raise ValueError('Search response too large')
             body.extend(chunk)
-        if inflater is not None:
-            if not inflater.eof:
-                raise ValueError('Truncated search response')
+        if inflater is not None and (not inflater.eof or inflater.unused_data):
+            raise ValueError('Truncated or trailing search response data')
         return bytes(body)
 
     def _hits(self, payload):

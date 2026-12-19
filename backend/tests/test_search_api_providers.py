@@ -742,6 +742,9 @@ async def test_gzip_body_is_decoded_within_the_cap():
     ('gzip', 'bomb'),        # small on the wire, far over the cap once decoded
     ('gzip', b'not gzip'),
     ('gzip', 'truncated'),
+    ('gzip', 'trailing'),    # a valid stream followed by data past the wire cap
+    ('gzip', 'junk'),        # a valid stream followed by a little junk
+    ('', 'oversized'),
     ('br', b'{}'),
 ])
 async def test_unsafe_or_broken_encodings_are_rejected(encoding, body):
@@ -750,6 +753,12 @@ async def test_unsafe_or_broken_encodings_are_rejected(encoding, body):
         body = gzip.compress(b' ' * 100_000)
     elif body == 'truncated':
         body = gzip.compress(b'{"results": []}')[:-8]
+    elif body == 'trailing':
+        body = gzip.compress(b'{"results": []}') + b'x' * 5000
+    elif body == 'junk':
+        body = gzip.compress(b'{"results": []}') + b'xx'
+    elif body == 'oversized':
+        body = b'{"results": []}' + b' ' * 5000
     search = provider(StaanSearchProvider, lambda req: httpx.Response(
         200, headers={'Content-Encoding': encoding}, stream=httpx.ByteStream(body)),
         max_body_bytes=1000)
