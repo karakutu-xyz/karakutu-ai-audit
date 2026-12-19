@@ -213,9 +213,14 @@ Live runs audit saved live articles: manual requests use origin `article`, and
 opt-in automatic audits use origin `poll`. Benchmark submissions stay in the
 benchmark category; historical `api` and `webhook` origins remain readable.
 Archive polling registers metadata every five minutes by default, then optionally
-queues first attempts in numeric archive-id order (oldest detections first), independent
-of local registration time, within the configured backlog budget. Any existing
-run, including failed, stopped or interrupted work, prevents an automatic retry.
+queues due retries first, then first attempts in numeric archive-id order (oldest
+detections first), independent of local registration time, within the configured
+backlog budget. A failed automatic audit (`AUDIT_FAILED`, an engine error or a crash
+interruption) is retried at +1 h, +24 h and +48 h from its first failure, never sooner
+than an hour after the latest failure; after the fourth failed attempt the article is
+finally failed locally (`retries_exhausted`) and intake skips it. Do not start a manual
+audit just because an automatic one failed: a manual audit, a success or a person's
+stop ends the schedule. Retries obey the same readiness, budget and binding rules.
 Polling requires a complete, structurally valid listing before registering or
 queueing anything. Metadata imports commit in batches of at most 100 listing rows,
 releasing the writer lock and connection between batches for foreground requests;
@@ -236,7 +241,8 @@ rules are unchanged. See
 [Archive polling](data-and-api.md#archive-polling) for scheduling and status.
 
 After each successful metadata import, the poller refreshes archive decisions
-for archive articles with a succeeded live run, even with auto-audit off.
+for archive articles with a succeeded live run or a failed automatic run, even
+with auto-audit off.
 Undecided and unknown decisions wait at least 24 hours between attempts;
 known non-censored decisions wait at least seven days, including failed reads.
 Censored decisions are not refreshed. It makes at most ten sequential GETs,
@@ -250,12 +256,14 @@ resumes queued poll runs only if their captured workflow ID is still current.
 After current models become ready, stale queued runs are withdrawn so the next
 cycle can capture the current workflow and fresh archive text; reviewed queued
 rows instead fail with `interrupted`. A poll run still running after a crash
-becomes failed with `interrupted` and consumes its automatic attempt.
+becomes failed with `interrupted` and counts as a failed automatic attempt in the
+retry schedule.
 Other incomplete runs also fail with `interrupted`. Poll work waits queued while
 the current workflow models are unavailable, probing before it takes a slot,
 and re-queues up to three times per process when a failure coincides with the
-run's own captured models being unavailable. Three consecutive
-recorded failed poll runs attempt to persistently turn auto-audit off; failed
+run's own captured models being unavailable. Three distinct articles failing in
+a row (retries count, each article once per streak) attempt to persistently turn
+auto-audit off; failed
 writes retry on later failures and set no pause reason until successful. Already-off controls
 are left alone. Enabling clears the pause reason and count under the same lock as
 the threshold check and disable write. The consecutive count and sweep position
