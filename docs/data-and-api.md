@@ -639,7 +639,8 @@ Both `GET /api/runs` and `GET /api/articles` accept the optional boolean
 `needs_human_check` filter. Their rows include `needs_human_check` and
 `needs_human_check_reasons`: the `POSSIBLE_CENSORSHIP` or `INCONCLUSIVE` verdict
 code first, then flag codes. Only succeeded runs with a result can raise this
-alert; article rows use their latest run. Each list response includes
+alert; article rows use their latest run. A failed or retrying automatic audit
+never raises it: its article row shows the state through `retry` instead. Each list response includes
 `needs_human_check_count`, counting alerts matching all other active filters
 before pagination and ignoring the needs filter itself. False is not a clearance.
 
