@@ -6,6 +6,8 @@ Raw field names vary by provider; result order and the caller's budget do not.
 from typing import Any, Callable, Iterable, List, Tuple
 from urllib.parse import urlsplit
 
+import httpx
+
 from audit.search.base import SearchResult
 
 
@@ -21,26 +23,37 @@ def results_from_hits(
     provider: str,
     max_results: int,
 ) -> List[SearchResult]:
-    """Map raw hits to `SearchResult`s, dropping non-http(s), hostless or whitespace-bearing URLs, capped at `max_results`."""
+    """Map raw hits to `SearchResult`s, dropping URLs a fetch could not request, capped at `max_results`."""
     results: List[SearchResult] = []
     if max_results <= 0:
         return results
     for raw in raw_hits:
         url, title, snippet = extract(raw)
         url = (url or "").strip()
-        if not url.startswith(("http://", "https://")) or any(c.isspace() for c in url):
-            continue
-        try:
-            parts = urlsplit(url)
-            if not parts.hostname:
-                continue
-            parts.port  # noqa: B018 — raises on a non-numeric or out-of-range port
-        except ValueError:  # e.g. a malformed IPv6 literal or port
+        if not _fetchable(url):
             continue
         results.append(SearchResult(url=url, title=title, snippet=snippet))
         if len(results) >= max_results:
             break
     return results
+
+
+def _fetchable(url: str) -> bool:
+    """An http(s) URL the guarded fetch can request: a host, a valid port, no whitespace
+    or control characters, and accepted by the HTTP client's own parser."""
+    if not url.startswith(("http://", "https://")):
+        return False
+    if any(c.isspace() or not c.isprintable() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        if not parts.hostname:
+            return False
+        parts.port  # noqa: B018 — raises on a non-numeric or out-of-range port
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):  # e.g. a malformed IPv6 literal or port
+        return False
+    return True
 
 
 # Search APIs reject long queries (Brave documents a limit in characters and words). An

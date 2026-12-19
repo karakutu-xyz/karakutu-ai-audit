@@ -712,6 +712,7 @@ async def test_hits_without_usable_urls_are_remembered_as_malformed(adapter):
         {'url': 'https://'}, {'url': 'http://[broken/copy'},
         {'url': 'https://paper.example:bad/copy'}, {'url': 'https://paper.example:70000/copy'},
         {'url': 'https:// /copy'}, {'url': 'https://paper.example/two words'},
+        {'url': 'https://paper.example/\x00copy'}, {'url': 'https://paper.example/\x7fcopy'},
     ])))
     token = run_failures.set({})
     try:
