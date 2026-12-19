@@ -157,11 +157,15 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     # after an already emitted quote, '"none"' would be malformed, not "none".
     complete = _COMPLETE_NONE_WITH_QUOTE if '"' in lead else _COMPLETE_NONE_AFTER_QUOTE
     path_logprob = 0.0
-    for _, token in path:
+    continuation_doubt = 0.0
+    for index, (_, token) in enumerate(path):
         own = _get(token, "logprob")
         if not _valid_logprob(own):
             return None
         path_logprob += own
+        # Judged per token: a tiny log probability can vanish from the rounded sum.
+        if index and own < 0:
+            continuation_doubt = _SMALLEST_MASS
     first = path[0][1]
     first_own = _get(first, "logprob")
     chosen = _get(first, "token", "")
@@ -189,7 +193,6 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
         return None
     # expm1 keeps a tiny path doubt from rounding to an exactly certain "none"; any doubt in
     # the continuation, and the listed share of the other first-token alternatives, are floors.
-    continuation_doubt = _SMALLEST_MASS if path_logprob < first_own else 0.0
     return min(1.0, max(-math.expm1(path_logprob) - complete_mass, other_mass / total,
                         continuation_doubt))
 

@@ -235,8 +235,12 @@ def test_an_own_probability_that_disagrees_with_its_listed_one_is_unavailable():
     assert relevance.field_probabilities(stream)["exposure_not_none"] is None
 
 
-def test_a_tiny_continuation_doubt_never_rounds_to_a_certain_none():
-    stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
+@pytest.mark.parametrize("alternatives", [
+    [{"token": "none", "logprob": 0.0}],
+    [{"token": "none", "logprob": math.log(0.75)}, {"token": 'None"', "logprob": math.log(0.25)}],
+])
+def test_a_tiny_continuation_doubt_never_rounds_to_a_certain_none(alternatives):
+    stream = _one_exposure("none", alternatives)
     stream["content"][3]["logprob"] = -1e-20
     q = relevance.field_probabilities(stream)["exposure_not_none"]
     assert q > 0
