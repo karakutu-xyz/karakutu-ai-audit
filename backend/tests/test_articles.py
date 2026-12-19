@@ -195,7 +195,7 @@ def test_demo_list_filters_detail_and_sql_projection(tmp_path):
         event.listen(client.app.state.store.engine, "before_cursor_execute", capture)
         client.get("/api/articles")
         event.remove(client.app.state.store.engine, "before_cursor_execute", capture)
-        assert len(statements) == 3
+        assert len(statements) == 4  # Alert count, total, rows, retry metadata.
         assert not any("runs.input" in s or "runs.output" in s or "runs.steps" in s for s in statements)
         assert any("row_number() OVER" in s for s in statements)
 
