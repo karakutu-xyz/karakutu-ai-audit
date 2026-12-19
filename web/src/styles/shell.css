@@ -25,8 +25,9 @@
   padding: var(--space-2) 0;
 }
 
+/* Never shrink below the links: the top bar wraps the pills to a new row instead. */
 .topbar nav {
-  flex: 1;
+  flex: 1 0 auto;
   min-width: 0;
 }
 
