@@ -99,6 +99,9 @@ class Search(BaseSearchProvider):
                 self._rejected = False
                 self._search_generation += 1
                 return [], True
+            if hits and not results and max_results > 0:
+                # Hits without one requestable URL are a malformed answer, not an empty search.
+                raise ValueError('search hits carry no usable URL')
             self.state = 'ok'
             self._rejected = False
             self._degraded = False
