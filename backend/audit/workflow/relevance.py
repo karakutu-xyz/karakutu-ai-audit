@@ -173,10 +173,10 @@ def _path_token(token, complete=None):
     norm = max(1.0, total)
     p_lp = min(chosen_lp, own) - math.log(norm)
     # Doubt this token leaves for sure: the other alternatives' listed share, the unlisted mass,
-    # and any probability below one or own/listed disagreement (kept above zero so rounding
-    # cannot erase it).
+    # and a positive floor unless the emitted token is exactly certain. Sums of alternatives
+    # that should fill the rest can round to one, so they never prove an exact zero.
     floor = max(other_mass / total, 1.0 - listed,
-                _SMALLEST_MASS if (p_lp < 0 and complete_mass == 0) or chosen_lp != own else 0.0)
+                _SMALLEST_MASS if p_lp < 0 or chosen_lp != own else 0.0)
     return p_lp, complete_mass / norm, floor
 
 

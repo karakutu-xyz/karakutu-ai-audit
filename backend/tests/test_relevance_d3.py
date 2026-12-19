@@ -361,6 +361,18 @@ def test_an_own_and_listed_disagreement_below_rounding_still_leaves_doubt():
     assert result.details["decision"] == "kept"
 
 
+def test_complete_alternatives_that_round_to_one_never_prove_an_exact_none():
+    alternatives = [{"token": "none", "logprob": math.log(0.51)},
+                    {"token": 'None"', "logprob": math.log(0.01)},
+                    {"token": 'NONE"', "logprob": math.log(0.48)}]
+    q = relevance.field_probabilities(_one_exposure("none", alternatives))["exposure_not_none"]
+    assert q > 0
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q}, cutoff=1.0)
+    assert result.details["decision"] == "kept"
+
+
 def test_a_continuation_without_listed_alternatives_is_unavailable():
     stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
     stream["content"][3]["top_logprobs"] = []
