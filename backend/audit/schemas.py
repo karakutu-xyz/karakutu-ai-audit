@@ -98,6 +98,7 @@ class SafeErrorResponse(BaseModel):
 
 PollReason = ArchiveState | Literal[
     "archive_page_failed", "archive_page_malformed", "archive_page_cap",
+    "archive_changed", "archive_tabs_changed", "archive_total_mismatch",
     "archive_error", "poll_error", "import_in_progress", "queue_paused",
     "model_disabled", "model_unavailable", "shutdown"]
 

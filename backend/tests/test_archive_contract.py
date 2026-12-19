@@ -607,17 +607,18 @@ async def test_current_continues_chunks_and_dedups_per_tab(archive_client):
 
 async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
     calls = {tab: 0 for tab in AUDIT_TABS}
-    oldest = {}
+    starts = {}
 
     def handle(request):
         params = request.url.params
         tab, page = params['tab'], int(params['page'])
         upper = int(params['date_to'])
         calls[tab] += 1
-        oldest[tab] = upper - page * 100 - AUDIT_TABS.index(tab) * 10
+        starts[tab] = upper
+        oldest = upper - page * 100 - AUDIT_TABS.index(tab) * 10
         return [current_audit(
             AUDIT_TABS.index(tab) * 10000000 + upper * 1000 + page * 100 + i,
-            created_at=oldest[tab] + i, article=current_article(i),
+            created_at=oldest + i, article=current_article(i),
         ) for i in range(100)]
 
     client = await archive_client(current_server(handle))
@@ -626,7 +627,123 @@ async def test_current_continuation_budget_and_coverage_per_tab(archive_client):
     assert len(rows) == 150000
     assert list(calls.values()) == [300] * 5
     assert client.listing_reason == 'archive_page_cap'
-    assert client.listing_covered_from == max(oldest.values()) + 1
+    # Audits created exactly at a handoff instant stay outside verified coverage.
+    assert client.listing_covered_from == max(starts.values()) + 1
+
+
+@pytest.mark.parametrize('repeat_page', [False, True])
+@pytest.mark.parametrize('per_second', [1, 3, 100])
+@pytest.mark.parametrize('inclusive', [True, False])
+async def test_current_capped_walk_verifies_handoffs_and_preserves_boundary_overlap(
+        archive_client, repeat_page, per_second, inclusive):
+    calls = []
+    top, total = 100000, 40000
+
+    def handle(request):
+        params = request.url.params
+        upper, page = int(params['date_to']), int(params['page'])
+        if params['tab'] != AUDIT_TABS[0]:
+            items, remaining = [], 0
+        else:
+            calls.append((upper, page))
+            # An inclusive date_to also lists the boundary second in the next window,
+            # where those audits must not also vouch for rows above it.
+            start = max(0, (top - upper + (0 if inclusive else 1)) * per_second)
+            remaining = total - start
+            # An early repeated page leaves a hole above the handoff boundary,
+            # even though all ten chunks would otherwise reach the 300-page cap.
+            index = 1 if repeat_page and upper == top + 1 and page == 2 else page
+            items = [current_audit(i, created_at=top - i // per_second)
+                     for i in range(start + (index - 1) * 100, start + index * 100)]
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = remaining
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(handle, contract='current')
+    rows = await client.audits_created_between(
+        0, top + 1, require_complete=True, continue_past_cap=True)
+    if repeat_page:
+        assert rows is None
+        assert client.listing_reason == 'archive_total_mismatch'
+        assert client.listing_covered_from is None
+        assert len(calls) == 31
+    else:
+        assert rows is not None
+        assert len(calls) == 300
+        assert client.listing_reason == 'archive_page_cap'
+        assert client.listing_covered_from == calls[-30][0] + 1
+        # Last-chunk rows remain returned below the conservative coverage boundary.
+        assert min(row['created_at'] for row in rows) < client.listing_covered_from
+        # Multiple rows in each boundary second are re-read without a mismatch.
+        assert len(rows) < 30000
+
+
+def filtered_archive(stamps, *, inclusive, repeat=None):
+    """A first tab holding `stamps` (newest first), filtered and paged like the archive."""
+    def handle(request):
+        params = request.url.params
+        upper, page = int(params['date_to']), int(params['page'])
+        if params['tab'] != AUDIT_TABS[0]:
+            window = []
+        else:
+            window = [(i, stamp) for i, stamp in enumerate(stamps)
+                      if (stamp <= upper if inclusive else stamp < upper)]
+        index = 1 if repeat is not None and (upper, page) == repeat else page
+        items = [current_audit(i, created_at=stamp)
+                 for i, stamp in window[(index - 1) * 100:index * 100]]
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = len(window)
+        return httpx.Response(200, json=body)
+    return handle
+
+
+@pytest.mark.parametrize('inclusive', [True, False])
+async def test_current_handoff_accepts_fractional_boundary_stamps(archive_client, inclusive):
+    # Half-second spacing: an inclusive bound re-lists the boundary instant only.
+    stamps = [10000 - i / 2 for i in range(4000)]
+    client = await archive_client(filtered_archive(stamps, inclusive=inclusive),
+                                  contract='current')
+    rows = await client.audits_created_between(
+        0, 10001, require_complete=True, continue_past_cap=True)
+    assert client.listing_reason is None
+    assert len({row['audit_id'] for row in rows}) == 4000
+
+
+async def test_current_capped_coverage_leaves_unverified_boundary_instant_out(
+        archive_client):
+    # Many audits share each second; an inclusive handoff cannot vouch for the
+    # audits created exactly at its boundary, so coverage starts after it.
+    stamps = [100000 - i // 1501 for i in range(40000)]
+    client = await archive_client(
+        filtered_archive(stamps, inclusive=True, repeat=(100000, 2)), contract='current')
+    await client.audits_created_between(
+        0, 100001, require_complete=True, continue_past_cap=True)
+    assert client.listing_reason == 'archive_page_cap'
+    assert client.listing_covered_from == 100001
+
+
+@pytest.mark.parametrize('unknown', ['id', 'created_at'])
+async def test_current_handoff_counts_unknown_identity_or_stamp_conservatively(
+        archive_client, unknown):
+    def handle(request):
+        upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        if upper == 10001:
+            items = [current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
+                     for i in range(100)]
+            if page == 30:
+                items[-1][unknown] = None
+            # One uncertain row can cover a potential miss above the boundary.
+            total = 2999 if unknown == 'id' else 2998
+        else:
+            items, total = [], 0
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = total
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(handle, contract='current')
+    assert await client.audits_created_between(
+        0, 10001, require_complete=True, continue_past_cap=True) is not None
+    assert client.listing_reason is None
 
 
 @pytest.mark.parametrize('lookup', ['url', 'id'])
@@ -784,3 +901,194 @@ async def test_current_poll_import_stores_decision(tmp_path, archive_client):
         await app.state.poller.run_cycle()
         with Session(store.engine) as session:
             assert session.get(ArticleRow, 'ka-7').archive_decision == 'relocated'
+
+
+@pytest.mark.parametrize('address', [
+    'https://ARCHIVE.example:443/api/', ' HTTPS://archive.EXAMPLE/api/// ',
+    'https://archive.example/api',
+])
+def test_archive_address_key_normalizes(address):
+    from audit.clients.karakutu import archive_address_key
+    key = archive_address_key(address)
+    assert key == archive_address_key('https://archive.example/api')
+    assert key.startswith('sha256:') and len(key) == 71
+    assert 'archive.example' not in key
+    assert key != archive_address_key('https://other.example/api')
+    assert key != archive_address_key('https://archive.example/other')
+    assert key != archive_address_key('https://archive.example/API')
+    assert key != archive_address_key('https://archive.example:444/api')
+    assert archive_address_key('http://ARCHIVE.example:80/') == archive_address_key(
+        'http://archive.example')
+
+
+@pytest.mark.parametrize('counts', [None, [], {},
+    dict.fromkeys(AUDIT_TABS[:-1], 0), dict.fromkeys((*AUDIT_TABS, 'invented_tab'), 0),
+])
+@pytest.mark.parametrize('complete', [False, True])
+async def test_current_counts_require_exact_tab_keys(archive_client, counts, complete):
+    def handle(request):
+        body = listing_page(request, [current_audit()], workflow=CURRENT_TABS).json()
+        if counts is None:
+            body.pop('counts')
+        else:
+            body['counts'] = counts
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=complete)
+    assert rows is None if complete else rows == []
+    assert client.listing_reason == 'archive_tabs_changed'
+
+
+@pytest.mark.parametrize('total,reason', [
+    (2, 'archive_total_mismatch'), (1, None), (None, None), ('2', None), (True, None),
+])
+@pytest.mark.parametrize('complete', [False, True])
+async def test_current_total_counts_each_tab_before_cross_tab_dedup(
+        archive_client, total, reason, complete):
+    def handle(request):
+        body = listing_page(request, [current_audit()], workflow=CURRENT_TABS).json()
+        if total is None:
+            body.pop('total')
+        else:
+            body['total'] = total
+        # Values need not agree with the date-filtered rows.
+        body['counts'] = dict.fromkeys(AUDIT_TABS, 9999)
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=complete,
+                                               continue_past_cap=True)
+    assert rows is None if complete and reason else len(rows) == 1
+    assert client.listing_reason == reason
+
+
+async def test_current_total_counts_all_pages(archive_client):
+    def handle(request):
+        page = int(request.url.params['page'])
+        items = [current_audit(i) for i in range(100)] if page == 1 else [current_audit(100)]
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = 101 if page == 1 else 9999
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert len(rows) == 101 and client.listing_reason is None
+
+
+@pytest.mark.parametrize('last_total,reason', [
+    (3, None), (4, 'archive_total_mismatch'),
+])
+async def test_current_total_checked_per_continuation_chunk(
+        archive_client, last_total, reason):
+    def handle(request):
+        upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        first_chunk = upper == 10001
+        items = ([current_audit(page * 100 + i, created_at=10000 - page * 100 - i)
+                  for i in range(100)] if first_chunk else [
+                      current_audit(3098, created_at=6902),
+                      current_audit(3099, created_at=6901), current_audit(9999)])
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        # The next chunk re-reads both rows at/below the inclusive handoff boundary.
+        body['total'] = 3001 if first_chunk else last_total
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 10001, require_complete=True,
+                                               continue_past_cap=True)
+    assert client.listing_reason == reason
+    assert rows is None if reason else len(rows) == 3001
+
+
+async def test_current_total_checked_across_chunks(archive_client):
+    def handle(request):
+        upper, page = map(int, (request.url.params['date_to'], request.url.params['page']))
+        if upper == 10001:
+            # Page 2 repeats page 1: the first chunk hides 100 audits.
+            index = 1 if page == 2 else page
+            items = [current_audit(index * 100 + i, created_at=10000 - index * 100 - i)
+                     for i in range(100)]
+            total = 3001
+        else:
+            items, total = [current_audit(9999)], 1
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = total
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 10001, require_complete=True,
+                                               continue_past_cap=True)
+    assert rows is None and client.listing_reason == 'archive_total_mismatch'
+
+
+async def test_current_total_counts_distinct_audits_within_a_tab(archive_client):
+    def handle(request):
+        page = int(request.url.params['page'])
+        # Pages one and two repeat the same audits; the archive claims 200.
+        items = [current_audit(i) for i in range(100)] if page <= 2 else []
+        body = listing_page(request, items, workflow=CURRENT_TABS).json()
+        body['total'] = 200
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    rows = await client.audits_created_between(0, 200, require_complete=True)
+    assert rows is None and client.listing_reason == 'archive_total_mismatch'
+
+
+@pytest.mark.parametrize('retry', [False, True])
+@pytest.mark.parametrize('cached', [None, 'legacy'])
+@pytest.mark.parametrize('complete', [False, True])
+async def test_fallback_current_rejects_legacy_workflow(
+        archive_client, retry, cached, complete):
+    fallback_calls = 0
+
+    def handle(request):
+        nonlocal fallback_calls
+        if 'view' in request.url.params:
+            return problem()
+        fallback_calls += 1
+        if retry and fallback_calls == 1:
+            return httpx.Response(503)
+        return listing_page(request, [{
+            'id': 12, 'audit_status': 0, 'article': current_article(),
+        }], workflow=(*LEGACY_TABS, 'ready_to_publish'))
+
+    client = await archive_client(handle, contract=cached)
+    assert await client.audits_created_between(0, 200, require_complete=complete) is None
+    assert client.audit_contract == cached
+    assert client.listing_reason is not None
+    assert fallback_calls == ((2 if cached else 10) if complete else (1 if cached else 5))
+
+
+@pytest.mark.parametrize('reason', ['archive_tabs_changed', 'archive_total_mismatch'])
+async def test_incomplete_listing_stops_poll_but_import_keeps_rows_and_gaps(
+        tmp_path, archive_client, reason):
+    def handle(request):
+        tab = request.url.params['tab']
+        body = listing_page(request, [current_audit()] if tab == 'to_review' else [],
+                            workflow=CURRENT_TABS).json()
+        if tab == 'closed':
+            if reason == 'archive_tabs_changed':
+                body['counts']['invented_tab'] = 0
+            else:
+                body['total'] = 1
+        return httpx.Response(200, json=body)
+
+    client = await archive_client(current_server(handle), contract='current')
+    async with service(tmp_path, archive=client) as (app, _, _):
+        store = app.state.store
+        stamp = '2026-11-20T00:00:00+00:00'
+        store.save_poll_position(stamp, {'from': '2026-11-19T00:00:00+00:00',
+                                        'to': stamp, 'causes': ['page_cap']})
+        await app.state.poller.load_state()
+        gaps = store.poll_status()['gaps']
+        cycle = await app.state.poller.run_cycle()
+        assert cycle['reason'] == reason and cycle['new'] == cycle['queued'] == 0
+        assert store.poll_status()['last_success_at'] == stamp
+        assert store.article('ka-7') is None
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url='http://testserver') as api:
+            response = await api.post('/api/articles/import?days=90')
+        assert response.status_code == 200 and response.json()['imported'] == 1
+        assert store.article('ka-7') is not None
+        assert store.poll_status()['gaps'] == gaps

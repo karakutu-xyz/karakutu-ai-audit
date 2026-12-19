@@ -805,7 +805,8 @@ def test_migration_batches_metadata_and_links_for_two_thousand_runs(tmp_path):
 def test_archive_identity_merges_url_article_and_refills_after_url_change(tmp_path, database_url):
     engine = FakeEngine()
     engine.archive = FakeArchive()
-    with TestClient(create_app(settings(tmp_path, database_url=database_url), engine)) as client:
+    with TestClient(create_app(settings(
+            tmp_path, database_url=database_url, poll_interval_minutes=0), engine)) as client:
         store = client.app.state.store
         workflow(store)
         assert client.post("/api/articles/import").json()["imported"] == 1
@@ -1011,7 +1012,9 @@ def test_stale_archive_fill_after_concurrent_url_change_is_dropped(tmp_path, dat
 
 @pytest.mark.parametrize("text", ["", " \t\n", "Invented updated prose."])
 @pytest.mark.parametrize("versions", [False, True])
-def test_refresh_preserves_saved_text_when_newest_is_blank(database_url, text, versions):
+@pytest.mark.parametrize("record_text", ["", "Invented record prose."])
+def test_refresh_preserves_saved_text_when_newest_is_blank(
+        database_url, text, versions, record_text):
     store = Store(database_url)
     try:
         url = "https://paper.example/fictional-refresh"
@@ -1021,21 +1024,22 @@ def test_refresh_preserves_saved_text_when_newest_is_blank(database_url, text, v
         assert store.fill_article("ka-42", record, **identity)
         newest = {"title": "Invented newest title", "news_text": text, "check_date": 2}
         record = ArticleRecord(id=42, url=url, title=newest["title"],
-            news_text="Ignored top-level prose." if versions else text,
+            news_text=record_text if versions else text,
             versions=[{"news_text": "Ignored older prose.", "check_date": 1}, newest]
             if versions else [], checks={"entries": [{"status": 404, "check_date": 2}]})
         assert store.fill_article("ka-42", record, refresh=True, **identity)
         refreshed = store.article("ka-42")
-        assert refreshed["content"] == (text if text.strip() else "Invented saved prose.")
+        expected = record_text if versions and not text.strip() else text
+        assert refreshed["content"] == (expected if expected.strip() else "Invented saved prose.")
         assert refreshed["title"] == "Invented newest title"
         assert refreshed["removed_at"] == "1970-01-01T00:00:02+00:00"
         assert len(refreshed["snapshot"]["versions"]) == (2 if versions else 0)
-        # A first fill still saves the newest text as-is, including whitespace.
+        # A first fill also falls back to the record body when the newest is blank.
         store.import_articles([{"article_id": 43, "url": url + "-first"}])
         record.id = 43
         assert store.fill_article("ka-43", record, expected_url=url + "-first",
                                   expected_archive_id="43")
-        assert store.article("ka-43")["content"] == text
+        assert store.article("ka-43")["content"] == expected
     finally:
         store.close()
 

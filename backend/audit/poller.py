@@ -26,6 +26,7 @@ POLL_FAILURE_PAUSE = 3
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
 DECISION_REFRESH_MAX_READS = 10
 DECISION_REFRESH_MIN_AGE = timedelta(hours=24)
+DECISION_REFRESH_DECIDED_MIN_AGE = timedelta(days=7)
 DECISION_REFRESH_PAUSE_SECONDS = 1.0
 ARCHIVE_FAILURES = frozenset(get_args(ArchiveState)) - {"ok", "unchecked", "disabled"}
 
@@ -70,9 +71,11 @@ def sweep_key(ref):
 
 class ArchivePoller:
     def __init__(self, settings, state, client, fill_archive_text, submit, *,
-                 model_ready=None, model_signature=None, clock=utc_now, sleep=asyncio.sleep, startup_delay=1):
+                 archive_bound, model_ready=None, model_signature=None, clock=utc_now,
+                 sleep=asyncio.sleep, startup_delay=1):
         self.settings, self.state, self.client = settings, state, client
         self.fill_archive_text, self.submit = fill_archive_text, submit
+        self.archive_bound = archive_bound
         self.model_ready = model_ready
         # The current workflow's model assignments; readiness holds only for those.
         self.model_signature = model_signature
@@ -365,6 +368,8 @@ class ArchivePoller:
             candidates = await store_in_thread(
                 store.decision_refresh_candidates,
                 older_than=(self.clock() - DECISION_REFRESH_MIN_AGE).isoformat(),
+                decided_older_than=(
+                    self.clock() - DECISION_REFRESH_DECIDED_MIN_AGE).isoformat(),
                 limit=DECISION_REFRESH_MAX_READS)
             for index, candidate in enumerate(candidates[:DECISION_REFRESH_MAX_READS]):
                 if index:
@@ -390,6 +395,8 @@ class ArchivePoller:
         if lock.locked():
             return "import_in_progress"
         async with lock:
+            if not await self.archive_bound():
+                return "archive_changed"
             end = self.clock()
             oldest = end - timedelta(days=values.lookback_days)
             resume = (min(self.last_success - timedelta(days=1), end - timedelta(days=2))

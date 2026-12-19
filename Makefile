@@ -55,6 +55,7 @@ storage-sqlite:
 	  'import os,sys; from audit.config import database_backend; url=os.environ.get("DATABASE_URL", ""); sys.exit("backup/restore supports SQLite only; use PostgreSQL provider backups" if url and database_backend(url).get_backend_name() != "sqlite" else 0)'
 
 # Copy the live data volume into BACKUP_DIR while the API is stopped, then start it again.
+# Keep the live stack's ARCHIVE_BASE_URL and PROJECT in the calling shell: this restarts API.
 # Paths are resolved by the shell (not Make's abspath), so they may contain spaces.
 backup: storage-sqlite
 	@test -n "$(BACKUP_DIR)" -a -d "$(BACKUP_DIR)" || { echo "set BACKUP_DIR to an existing directory"; exit 1; }
@@ -70,6 +71,7 @@ backup: storage-sqlite
 # Replace the live data volume with BACKUP_FILE. The archive and its database are checked first,
 # so a damaged backup changes nothing (scripts/volume_restore.py). START=0 leaves the API stopped
 # afterwards (used for a rollback to an older version).
+# Keep the live stack's ARCHIVE_BASE_URL and PROJECT in the calling shell: this restarts API.
 START ?= 1
 restore: storage-sqlite
 	@test -f "$(BACKUP_FILE)" || { echo "set BACKUP_FILE to a backup archive"; exit 1; }

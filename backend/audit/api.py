@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 
 from sqlalchemy.engine import make_url
 
+from audit.clients.karakutu import archive_address_key
 from audit.config import MODEL_STEPS, Settings, canonical_request_host
 from audit.db import ArticleStoreError, PromptStoreError, Store
 from audit.domain import AuditRequest, Verdict
@@ -280,6 +281,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             app.state.article_lock = asyncio.Lock()
             app.state.article_fill_lock = asyncio.Lock()
             app.state.article_import_lock = asyncio.Lock()
+            app.state.archive_address_bound = False
             # None marks a successful read; a deadline marks a retryable failure.
             app.state.article_fill_attempts = {}
             app.state.article_fill_failures = {}
@@ -295,6 +297,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 app.state.tasks.add(asyncio.create_task(retry_model_discovery()))
             app.state.poller = ArchivePoller(
                 settings, app.state, archive_client(), fill_archive_text, submit,
+                archive_bound=archive_bound,
                 model_ready=model_ready,
                 model_signature=model_signature)
             await app.state.poller.load_state()
@@ -846,6 +849,14 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         client = archive_client()
         return getattr(client, "state", "unchecked") if client and client.enabled else "disabled"
 
+    async def archive_bound():
+        # Settings are fixed for this process. Refusals must remain retryable.
+        if not app.state.archive_address_bound:
+            app.state.archive_address_bound = await store_in_thread(
+                app.state.store.claim_archive_address,
+                archive_address_key(settings.archive_base_url))
+        return app.state.archive_address_bound
+
     def archive_unavailable():
         state = archive_state()
         reason = "not_configured" if state == "disabled" else state
@@ -881,6 +892,9 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             # The archive's audit listing filters on Unix seconds, never ISO dates.
             end = int(datetime.now(timezone.utc).timestamp())
             try:
+                if not await archive_bound():
+                    return JSONResponse(status_code=409,
+                                        content={"error": {"code": "archive_changed"}})
                 start = end - days * 86400
                 items = await client.audits_created_between(start, end, continue_past_cap=True)
                 reason = getattr(client, "listing_reason", None)
@@ -908,6 +922,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         client = archive_client()
         if (ref.startswith("ka-") and (refresh or not result["content"])
                 and client is not None and client.enabled):
+            if not await archive_bound():
+                return None if refresh else result
             async with app.state.article_fill_lock:
                 identity = (ref, result["url"])
                 attempts = app.state.article_fill_attempts
@@ -952,6 +968,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
     async def article_audit(ref: str):
         # RequestGuards applies access rules before the route reads missing archive text.
         article = article_or_404(ref)
+        client = archive_client()
+        if client is not None and client.enabled and not await archive_bound():
+            return JSONResponse(status_code=409,
+                                content={"error": {"code": "archive_changed"}})
         refusal, checked = await model_refusal()
         if refusal:
             return refusal

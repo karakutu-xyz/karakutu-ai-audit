@@ -21,6 +21,10 @@ export function importError(error: unknown) {
   if (error.code === "archive_unavailable") {
     return "The archive could not be reached. Try again later (archive_unavailable).";
   }
+  if (error.code === "archive_changed") {
+    return "This database is bound to another archive address. Use a separate " +
+      "PROJECT (archive_changed).";
+  }
   if (error.code === "import_in_progress") {
     return "An import is already running. Refresh in a moment to see it (import_in_progress).";
   }

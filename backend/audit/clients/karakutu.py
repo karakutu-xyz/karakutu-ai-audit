@@ -2,9 +2,11 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
+import hashlib
 import math
 import re
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from audit.clients.models import ArticleRecord, SimilarArticle
@@ -42,6 +44,22 @@ AUDIT_STATUSES = (
 AUDIT_TABS = (
     'to_review', 'in_progress', 'ready_to_publish', 'republished', 'closed',
 )
+
+
+def archive_address_key(base_url: str) -> str:
+    """Fingerprint a configured address without retaining the address itself."""
+    parts = urlsplit(base_url.strip())
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = parts.port
+    if port is not None and (scheme, port) not in {("http", 80), ("https", 443)}:
+        host += f":{port}"
+    if "@" in parts.netloc:
+        host = parts.netloc.rsplit("@", 1)[0] + "@" + host
+    address = urlunsplit((scheme, host, parts.path.rstrip("/"), parts.query, parts.fragment))
+    return "sha256:" + hashlib.sha256(address.encode("utf-8")).hexdigest()
 
 
 def audit_status_code(value) -> int | None:
@@ -281,6 +299,12 @@ class KarakutuClient:
         while (partition := next(partitions, None)) is not None:
             status = partition if contract == 'legacy' else None
             upper, page, chunk_times, seen = date_to, 1, [], set()
+            # Each chunk is its own window: its page-1 total counts distinct audits.
+            # The first chunk's total covers the whole tab window, so the tab's
+            # distinct audits across all chunks must reach it too.
+            first_total, chunk_ids, chunk_anonymous = None, set(), 0
+            chunk_observations, handoff = [], None
+            tab_total, tab_ids, tab_anonymous = None, set(), 0
             for total_page in range(1, (300 if continue_past_cap else 30) + 1):
                 params = audit_listing_params(contract, partition, date_from, upper, page)
                 outcome, retried = {}, False
@@ -301,11 +325,15 @@ class KarakutuClient:
                             other, other_partitions[0], date_from, upper, page)
                         other_outcome = {}
                         other_body = await self._get('/audits', other_params, other_outcome)
+                        if other == 'current' and is_legacy_workflow(other_body):
+                            other_body = None
                         if other_body is None and require_complete:
                             # Retry the fallback page, not the rejected primary contract.
                             other_outcome, retried = {}, True
                             other_body = await self._get(
                                 '/audits', other_params, other_outcome)
+                        if other == 'current' and is_legacy_workflow(other_body):
+                            other_body = None
                         if other_outcome.get('status') == 200 and other_body is not None:
                             # Only page 1 of a partition reaches here: restart the
                             # partitions under the accepted contract.
@@ -336,7 +364,44 @@ class KarakutuClient:
                 if not isinstance(body, dict) or not isinstance(body.get('items'), list):
                     reason = reason or 'archive_page_malformed'
                     break
+                if contract == 'current':
+                    counts = body.get('counts')
+                    if not isinstance(counts, dict) or set(counts) != set(AUDIT_TABS):
+                        reason = reason or 'archive_tabs_changed'
+                        break
+                    if page == 1:
+                        value = body.get('total')
+                        first_total = value if type(value) is int else None
+                        if handoff is not None and first_total is not None:
+                            previous_total, received, at_boundary = handoff
+                            # Newest first: an archive whose date_to is inclusive lists
+                            # audits created exactly at the boundary at the top of this
+                            # page; they belong to this window's total, not the earlier one.
+                            relisted = any(
+                                isinstance(item, dict) and listing_timestamp(
+                                    item.get('created_at')) == upper
+                                for item in body['items'])
+                            if not relisted:
+                                received += at_boundary
+                            if (previous_total is not None
+                                    and received < previous_total - first_total):
+                                reason = reason or 'archive_total_mismatch'
+                                break
+                        if upper == date_to:
+                            tab_total = first_total
                 items = body['items']
+                for item in items:
+                    if isinstance(item, dict):
+                        audit_id = item.get('id')
+                        if contract == 'current' and continue_past_cap:
+                            chunk_observations.append((
+                                audit_id, listing_timestamp(item.get('created_at'))))
+                        if isinstance(audit_id, (str, int, float)):
+                            chunk_ids.add(audit_id)
+                            tab_ids.add(audit_id)
+                        else:
+                            chunk_anonymous += 1
+                            tab_anonymous += 1
                 for item in items:
                     if not isinstance(item, dict):
                         reason = reason or 'archive_page_malformed'
@@ -371,6 +436,12 @@ class KarakutuClient:
                         'publish_date': art.get('publish_date'),
                     })
                 if len(items) < 100:
+                    if contract == 'current' and (
+                            (first_total is not None
+                             and len(chunk_ids) + chunk_anonymous < first_total)
+                            or (tab_total is not None
+                                and len(tab_ids) + tab_anonymous < tab_total)):
+                        reason = reason or 'archive_total_mismatch'
                     break
                 if not continue_past_cap:
                     if page == 30:
@@ -382,12 +453,30 @@ class KarakutuClient:
                     if boundary is None or boundary >= upper:
                         # A stalled chunk proves nothing new; earlier chunks still
                         # cover every time from their boundary. A first chunk does not.
-                        capped.append(upper if upper < date_to else None)
+                        # A current handoff verifies only what follows its boundary
+                        # instant: audits created exactly at it may belong to this window.
+                        verified = upper + 1 if contract == 'current' else upper
+                        capped.append(verified if upper < date_to else None)
                         break
                     if total_page == 300:
-                        capped.append(boundary)
+                        # The final full chunk has no next total to verify its rows.
+                        capped.append(upper + 1 if contract == 'current' else boundary)
                         break
+                    if contract == 'current':
+                        above, at_boundary, anonymous = set(), set(), 0
+                        for audit_id, stamp in chunk_observations:
+                            # Unknown identities/times can hide a miss, never prove one.
+                            if not isinstance(audit_id, (str, int, float)):
+                                anonymous += 1
+                            elif stamp is None or stamp > boundary:
+                                above.add(audit_id)
+                            elif stamp == boundary:
+                                at_boundary.add(audit_id)
+                        handoff = (first_total, len(above) + anonymous,
+                                   len(at_boundary - above))
+                        chunk_observations = []
                     upper, page, chunk_times = boundary, 1, []
+                    first_total, chunk_ids, chunk_anonymous = None, set(), 0
                     continue
                 page += 1
         coverage = None
