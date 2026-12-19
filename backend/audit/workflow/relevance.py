@@ -135,6 +135,51 @@ def _valid_logprob(lp) -> bool:
     return isinstance(lp, (int, float)) and math.isfinite(lp) and lp <= 0
 
 
+def _path_token(token, complete=None):
+    """One emitted token on the exposure path, read conservatively.
+
+    Returns (p_chosen, complete_mass, floor) or None when the token cannot be read: its own and
+    every listed log probability must be finite and at most zero, the emitted token must be
+    listed with the same probability as its own (within the rounding tolerance), and the listed
+    mass may exceed one only by that tolerance. The emitted token's probability is the smaller
+    of its own and listed value, normalized by a listed total above one, so rounding can only
+    raise the doubt. ``floor`` is a positive lower bound on the doubt this token leaves.
+    """
+    own = _get(token, "logprob")
+    if not _valid_logprob(own):
+        return None
+    chosen = _get(token, "token", "")
+    complete_mass = other_mass = total = listed = 0.0
+    chosen_lp = None
+    for alternative in _get(token, "top_logprobs", []) or []:
+        lp = _get(alternative, "logprob")
+        if not _valid_logprob(lp):
+            return None
+        text = _get(alternative, "token", "")
+        raw = math.exp(lp)
+        mass = max(raw, _SMALLEST_MASS)
+        total += mass
+        listed += raw
+        if text == chosen:
+            if raw <= 0 or abs(raw - math.exp(own)) > MASS_TOLERANCE:
+                return None
+            chosen_lp = lp if chosen_lp is None else min(chosen_lp, lp)
+        elif complete is not None and complete.fullmatch(text.lower()):
+            complete_mass += raw
+        else:
+            other_mass += mass
+    if chosen_lp is None or total > 1 + MASS_TOLERANCE:
+        return None
+    norm = max(1.0, total)
+    p_lp = min(chosen_lp, own) - math.log(norm)
+    # Doubt this token leaves for sure: the other alternatives' listed share, the unlisted mass,
+    # and any probability below one or own/listed disagreement (kept above zero so rounding
+    # cannot erase it).
+    floor = max(other_mass / total, 1.0 - listed,
+                _SMALLEST_MASS if (p_lp < 0 and complete_mass == 0) or chosen_lp != own else 0.0)
+    return p_lp, complete_mass / norm, floor
+
+
 def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     """P(the exposure value is not "none"), bounded from above by what was measured.
 
@@ -142,7 +187,8 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     closing quote (the product of those tokens' probabilities), and alternatives of the first
     value token that are themselves the complete value "none". Every other alternative, and
     every unmeasured continuation of one ("none_of", "None" then "theless"), counts as a
-    possible exposure, so the bound can only keep more articles in the audit.
+    possible exposure, so the bound can only keep more articles in the audit. Every token on
+    the path is read with the same checks (``_path_token``).
     """
     matches = list(re.finditer(r'"exposure"\s*:\s*"([^"\\]*)"', text))
     if len(matches) != 1:
@@ -157,52 +203,23 @@ def _exposure_not_none_probability(text: str, spans: list) -> float | None:
     # after an already emitted quote, '"none"' would be malformed, not "none".
     complete = _COMPLETE_NONE_WITH_QUOTE if '"' in lead else _COMPLETE_NONE_AFTER_QUOTE
     path_logprob = 0.0
-    continuation_doubt = 0.0
+    complete_mass = 0.0
+    floor = 0.0
     for index, (_, token) in enumerate(path):
-        own = _get(token, "logprob")
-        if not _valid_logprob(own):
+        read = _path_token(token, complete if index == 0 else None)
+        if read is None:
             return None
-        path_logprob += own
-        # Judged per token: a tiny log probability can vanish from the rounded sum.
-        if index and own < 0:
-            continuation_doubt = _SMALLEST_MASS
-    first = path[0][1]
-    first_own = _get(first, "logprob")
-    chosen = _get(first, "token", "")
-    complete_mass = other_mass = total = listed = 0.0
-    chosen_lp = None
-    for alternative in _get(first, "top_logprobs", []) or []:
-        lp = _get(alternative, "logprob")
-        if not _valid_logprob(lp):
-            return None
-        alternative_text = _get(alternative, "token", "")
-        raw = math.exp(lp)
-        mass = max(raw, _SMALLEST_MASS)
-        total += mass
-        listed += raw
-        if alternative_text == chosen:
-            # The emitted token's own probability must agree with its listed one, or the
-            # path and the alternatives describe different distributions.
-            if raw <= 0 or abs(raw - math.exp(first_own)) > MASS_TOLERANCE:
-                return None
-            chosen_lp = lp if chosen_lp is None else min(chosen_lp, lp)
-        elif complete.fullmatch(alternative_text.lower()):
-            complete_mass += raw
+        p_lp, complete_part, token_floor = read
+        path_logprob += p_lp
+        if index == 0:
+            complete_mass = complete_part
+            floor = token_floor
         else:
-            other_mass += mass
-    if chosen_lp is None or total > 1 + MASS_TOLERANCE:
-        return None
-    # Within the tolerance, take the smaller of the emitted token's own and listed probability,
-    # so a disagreement can never erase unlisted mass; a list that sums to slightly more than
-    # one is normalized, which can only raise q.
-    norm = max(1.0, total)
-    path_logprob += min(chosen_lp, first_own) - first_own - math.log(norm)
-    complete_mass /= norm
-    # expm1 keeps a tiny path doubt from rounding to an exactly certain "none"; any doubt in
-    # the continuation, the listed share of the other first-token alternatives and the unlisted
-    # mass are floors.
-    return min(1.0, max(-math.expm1(path_logprob) - complete_mass, other_mass / total,
-                        continuation_doubt, 1.0 - listed))
+            # A continuation's doubt is reached only along the emitted first token, but it is
+            # still doubt: keep it above zero.
+            floor = max(floor, _SMALLEST_MASS if token_floor > 0 else 0.0)
+    # expm1 keeps a tiny path doubt from rounding to an exactly certain "none".
+    return min(1.0, max(-math.expm1(path_logprob) - complete_mass, floor))
 
 
 def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> dict[str, float | None]:

@@ -166,7 +166,8 @@ async def test_a_none_split_over_tokens_is_measured_along_its_path():
     tokens = agent.logprobs["content"]
     index = next(i for i, token in enumerate(tokens) if token["token"] == "none")
     tokens[index]["token"] = tokens[index]["top_logprobs"][0]["token"] = "no"
-    tokens.insert(index + 1, {"token": "ne", "logprob": math.log(0.9), "top_logprobs": []})
+    tokens.insert(index + 1, {"token": "ne", "logprob": math.log(0.9),
+                              "top_logprobs": [{"token": "ne", "logprob": math.log(0.9)}]})
     result = await relevance.run(ARTICLE, agent)
     # P(none) is the path: P("no") x P("ne") x the certain closing quote.
     assert result.details["exposure_not_none"] == pytest.approx(1 - 0.999 * 0.9)
@@ -202,8 +203,16 @@ def _one_exposure(token_text, alternatives, prefix=' "'):
         {"token": head, "top_logprobs": []},
         {"token": prefix, "top_logprobs": []},
         {"token": token_text, "logprob": own, "top_logprobs": alternatives},
-        {"token": tail, "logprob": 0.0, "top_logprobs": []},
+        {"token": tail, "logprob": 0.0, "top_logprobs": [{"token": tail, "logprob": 0.0}]},
     ]}
+
+
+def _set_tail(stream, logprob, *others):
+    """Give the closing token its own probability, listed consistently, plus alternatives."""
+    tail = stream["content"][3]
+    tail["logprob"] = logprob
+    tail["top_logprobs"] = [{"token": tail["token"], "logprob": logprob},
+                            *({"token": token, "logprob": lp} for token, lp in others)]
 
 
 def test_exposure_probability_counts_only_the_measured_path_and_complete_none_alternatives():
@@ -240,7 +249,7 @@ def test_an_overfull_list_within_tolerance_is_normalized_before_q():
                     {"token": 'None"', "logprob": math.log(0.35)},
                     {"token": "some", "logprob": math.log(0.0500005)}]
     stream = _one_exposure("none", alternatives)
-    stream["content"][3]["logprob"] = math.log(0.5500001 / 0.6)
+    _set_tail(stream, math.log(0.5500001 / 0.6))
     q = relevance.field_probabilities(stream)["exposure_not_none"]
     assert q == pytest.approx(1 - (0.5500001 + 0.35) / 1.0000005, rel=1e-9)
     probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
@@ -292,7 +301,7 @@ def test_an_own_probability_within_tolerance_never_erases_unlisted_mass():
 ])
 def test_a_tiny_continuation_doubt_never_rounds_to_a_certain_none(alternatives):
     stream = _one_exposure("none", alternatives)
-    stream["content"][3]["logprob"] = -1e-20
+    _set_tail(stream, -1e-20)
     q = relevance.field_probabilities(stream)["exposure_not_none"]
     assert q > 0
     probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
@@ -321,13 +330,41 @@ def test_none_with_trailing_syntax_still_counts_as_none():
 def test_an_unsure_continuation_after_a_sure_none_counts_as_possible_exposure():
     # "none" is certain, but the closing quote only 0.55 likely ("theless" could follow).
     stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
-    stream["content"][3]["logprob"] = math.log(0.55)
+    _set_tail(stream, math.log(0.55), ("theless", math.log(0.45)))
     q = relevance.field_probabilities(stream)["exposure_not_none"]
     assert q == pytest.approx(0.45)
     probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (0.99, 0.001, 0.001)))
     result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
                               {**probabilities, "exposure_not_none": q})
     assert result.details["decision"] == "kept"
+
+
+def test_a_continuation_whose_alternatives_contradict_its_own_probability_is_unavailable():
+    # The closing token claims certainty but lists only 0.55 for itself.
+    stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
+    tail = stream["content"][3]
+    tail["top_logprobs"] = [{"token": tail["token"], "logprob": math.log(0.55)},
+                            {"token": "theless", "logprob": math.log(0.45)}]
+    assert relevance.field_probabilities(stream)["exposure_not_none"] is None
+
+
+def test_an_own_and_listed_disagreement_below_rounding_still_leaves_doubt():
+    alternatives = [{"token": "none", "logprob": math.log(0.5)},
+                    {"token": 'None"', "logprob": math.log(0.5)}]
+    stream = _one_exposure("none", alternatives)
+    stream["content"][2]["logprob"] = math.nextafter(math.log(0.5), -math.inf)
+    q = relevance.field_probabilities(stream)["exposure_not_none"]
+    assert q > 0
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
+    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+                              {**probabilities, "exposure_not_none": q}, cutoff=1.0)
+    assert result.details["decision"] == "kept"
+
+
+def test_a_continuation_without_listed_alternatives_is_unavailable():
+    stream = _one_exposure("none", [{"token": "none", "logprob": 0.0}])
+    stream["content"][3]["top_logprobs"] = []
+    assert relevance.field_probabilities(stream)["exposure_not_none"] is None
 
 
 def test_an_unmeasured_continuation_token_makes_the_exposure_unavailable():
