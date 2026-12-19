@@ -67,7 +67,8 @@ succeeded live run, whose latest failed poll run finished in the reporting windo
 It contains `articles`, `by_state` (`retrying`, `retries_exhausted`, `stopped`, each
 split by current decision label), and `censored` (the current censored count).
 `stopped` means the automatic schedule ended without a successful live audit,
-including a manual audit or a person's stop; in-progress runs also have no schedule.
+including a manual audit or a person's stop. A queued or running automatic retry
+counts as `retrying`; a queued or running manual audit counts as `stopped`.
 A stored decision outside the four known values is counted as `unknown`, never printed;
 undecided and unknown articles are excluded from rate denominators. Alerts follow the result's
 `needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other

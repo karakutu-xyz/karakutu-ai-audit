@@ -152,9 +152,16 @@ def _unaudited(connection, *, since, until):
         "retrying": {}, "retries_exhausted": {}, "stopped": {}}, "censored": 0}
     for ref, runs in grouped.items():
         archive_id, decision = articles[ref]
-        retry = retry_state(runs, ref=ref, archive_id=archive_id)
-        state = ("stopped" if retry is None else
-                 "retrying" if retry["state"] == "scheduled" else "retries_exhausted")
+        # A queued or running automatic retry has no schedule of its own yet: the
+        # history is still retrying unless a person's run or a success ended it.
+        active = [run for run in runs if run[1] in {"queued", "running"}]
+        settled = [run for run in runs if run[1] not in {"queued", "running"}]
+        retry = retry_state(settled, ref=ref, archive_id=archive_id)
+        if active and retry is not None and all(run[0] == "poll" for run in active):
+            state = "retrying"
+        else:
+            state = ("stopped" if retry is None or active else
+                     "retrying" if retry["state"] == "scheduled" else "retries_exhausted")
         counts = result["by_state"][state]
         label = _decision_label(decision)
         counts[label] = counts.get(label, 0) + 1

@@ -200,6 +200,19 @@ def test_agreement_unaudited_and_decision_refresh(tmp_path, monkeypatch):
         refresh = store.decision_refresh_candidates(
             older_than=at(100), decided_older_than=at(100), limit=10)
         assert {item["ref"] for item in refresh} == {"ka-2", "ka-3", "ka-4"}
+        # A queued automatic retry stays "retrying"; a queued manual audit does not.
+        monkeypatch.setattr(db, "now", lambda: at(4))
+        store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                         input={}, article_ref="ka-1")
+        article(store, 5)
+        failed(store, "ka-5", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(5))
+        store.create_run(workflow_id="wf_test", category="live", origin="article",
+                         input={}, article_ref="ka-5")
+        result = agreement_summary(store.engine, since=FIRST, until=FIRST + timedelta(days=3))
+        assert result["unaudited"]["by_state"] == {
+            "retrying": {"censored": 1}, "retries_exhausted": {"relocated": 1},
+            "stopped": {"undecided": 2}}
         outside = agreement_summary(store.engine, since=FIRST + timedelta(hours=49),
                                     until=FIRST + timedelta(days=3))
         assert outside["unaudited"]["articles"] == 0
