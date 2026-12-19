@@ -4,6 +4,7 @@ Every provider drops non-http(s) leads here before downstream guarded fetching.
 Raw field names vary by provider; result order and the caller's budget do not.
 """
 from typing import Any, Callable, Iterable, List, Tuple
+from urllib.parse import urlsplit
 
 from audit.search.base import SearchResult
 
@@ -20,7 +21,7 @@ def results_from_hits(
     provider: str,
     max_results: int,
 ) -> List[SearchResult]:
-    """Map raw hits to `SearchResult`s, dropping non-http(s) URLs, capped at `max_results`."""
+    """Map raw hits to `SearchResult`s, dropping non-http(s) or hostless URLs, capped at `max_results`."""
     results: List[SearchResult] = []
     if max_results <= 0:
         return results
@@ -28,6 +29,11 @@ def results_from_hits(
         url, title, snippet = extract(raw)
         url = (url or "").strip()
         if not url.startswith(("http://", "https://")):
+            continue
+        try:
+            if not urlsplit(url).hostname:
+                continue
+        except ValueError:  # e.g. a malformed IPv6 literal
             continue
         results.append(SearchResult(url=url, title=title, snippet=snippet))
         if len(results) >= max_results:

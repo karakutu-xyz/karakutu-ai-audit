@@ -716,7 +716,8 @@ the merged total for saved-run and audit-record compatibility. Historical record
 stay unchanged; absent new counts are not inferred as web hits in the UI.
 Demo counts describe simulated queries, never real network calls.
 
-When web search is disabled, step and verdict explanations start with
+When web search is disabled and the web-search step runs (it is skipped when the
+removed URL is live or the article is of low interest), step and verdict explanations start with
 "Web search is disabled, so the web was not searched. Only archive candidates (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
