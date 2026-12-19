@@ -237,6 +237,16 @@ def test_article_api_retry_and_lineage_skips_failures(tmp_path, monkeypatch):
         exhausted = client.get("/api/articles/ka-1").json()["retry"]
         assert exhausted["state"] == "exhausted" and exhausted["reason"] == "retries_exhausted"
         assert client.get("/api/articles").json()["items"][0]["retry"] == exhausted
+        # A failed audit carries no result, so it never raises the needs-a-person alert:
+        # its row says so through `retry`, and the alert filter leaves it out.
+        row = client.get("/api/articles").json()
+        assert row["items"][0]["needs_human_check"] is False
+        assert row["items"][0]["needs_human_check_reasons"] == []
+        assert row["needs_human_check_count"] == 0
+        assert client.get("/api/articles", params={"needs_human_check": True}).json()[
+            "total"] == 0
+        assert client.get("/api/articles", params={"needs_human_check": False}).json()[
+            "items"][0]["retry"] == exhausted
         monkeypatch.setattr(db, "now", lambda: at(49))
         success = store.create_run(workflow_id="wf_test", category="live", origin="article",
                                    input={}, article_ref="ka-1")
