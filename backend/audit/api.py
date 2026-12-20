@@ -572,7 +572,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         async with app.state.prompt_lock:
             active, snapshot = app.state.store.activate_prompt(
                 name, version, kind, body.author, body.note,
-                lambda texts: with_prompts(app.state.workflow_base, texts, current_models()))
+                lambda texts: with_prompts(app.state.workflow_base, texts, current_models()),
+                validate=lambda text: validation_codes(name, text))
             app.state.workflow = snapshot
             return {"name": name, "active": active, "workflow_id": app.state.workflow["id"]}
 

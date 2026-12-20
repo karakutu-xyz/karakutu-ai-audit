@@ -417,7 +417,7 @@ def test_low_interest_ignores_candidates_without_live_measured_partial_fit(chang
     response = low_interest_response(sim)
     assert response.verdict is Verdict.LIKELY_LOW_PUBLIC_INTEREST
     assert response.findings == (
-        "The relevance screen met the closing cutoff: Closed: P(out) 0.990 is at or above "
+        "The relevance screen met the closing cutoff: Closed: P(out) 0.981 is at or above "
         "the 0.9 cutoff; subject: Fictional council spending; exposure: none. "
         "Related removals: not checked (invented archive unavailable)."
     )

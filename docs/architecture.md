@@ -110,7 +110,8 @@ flowchart LR
 
 Step 3 closes scope only when measured d3 P(out) reaches the configured cutoff;
 the model's own relevance answer is reference only. Closing scope does not stop the audit
-by itself. Step 4 runs first: a pattern of related removals keeps the article in scope. What each step reads and writes, and
+by itself. Step 4 runs first: a pattern of related removals keeps the article in scope, and so
+does a step 4 that could not run. What each step reads and writes, and
 the thresholds, are in [the workflow guide](workflow.md).
 
 ### The deterministic decision

@@ -29,7 +29,8 @@ async def test_low_interest_short_circuits_after_related_check(monkeypatch):
     async def rel(*a, **kw):
         return decided(False)
     async def related(*a, **kw):
-        return related_removals.RelatedRemovalsEvidence(reason='unavailable')
+        return related_removals.RelatedRemovalsEvidence(
+            available=True, reason='No related removals')
     monkeypatch.setattr(classification, 'run', cls)
     monkeypatch.setattr(similarity, 'run', sim)
     monkeypatch.setattr(relevance, 'run', rel)
@@ -43,8 +44,112 @@ async def test_low_interest_short_circuits_after_related_check(monkeypatch):
     assert result['response']['verdict'] == 'LIKELY_LOW_PUBLIC_INTEREST'
     assert [s['status'] for s in result['steps']] == ['skipped','completed','completed','completed','skipped','skipped']
     assert result['response']['short_circuited_at'] == 'relevance'
+    assert result['steps'][3]['output']['details']['kept_unchecked'] is False
     # The relevance call succeeded; the later steps must not read as a failure.
     assert [s['output']['explanation'] for s in result['steps'][4:]] == ['Skipped: the article was judged of low public interest'] * 2
+
+
+@pytest.mark.parametrize('mode', ['unavailable', 'model_failed', 'exception'])
+async def test_unchecked_related_removals_keep_low_interest_article_in_full_pipeline(
+    monkeypatch, mode,
+):
+    from types import SimpleNamespace
+    from audit.workflow import source, web_search
+
+    reached = []
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='No catalog')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence(reason='No archive candidates')
+
+    async def rel(*args, **kwargs):
+        return decided(False)
+
+    async def related(*args, **kwargs):
+        if mode == 'exception':
+            raise RuntimeError('Private failure body must never be retained')
+        return related_removals.RelatedRemovalsEvidence(
+            available=mode == 'model_failed', model_failed=mode == 'model_failed',
+            reason=('archive client disabled' if mode == 'unavailable'
+                    else 'Model confirmation failed'))
+
+    async def src(*args, **kwargs):
+        reached.append('source')
+        return source.SourceEvidence(reasoning='No source evidence')
+
+    async def web(*args, **kwargs):
+        reached.append('web_search')
+        return web_search.WebSearchEvidence(reasoning='No invented match')
+
+    for module, fn in ((classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, related), (source, src), (web_search, web)):
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                    source=None, web_search=None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=Article(
+            url='https://fictional.example/story', title='Fictional report',
+            content='Fabricated text')))
+    finally:
+        await engine.close()
+    assert result['response']['verdict'] == 'INCONCLUSIVE'
+    assert result['response']['short_circuited_at'] is None
+    assert result['response']['flags'] == []
+    assert reached == ['source', 'web_search']
+    details = result['steps'][3]['output']['details']
+    assert details['kept_unchecked'] is True
+    assert details['kept_in_scope'] is False
+    assert result['steps'][3]['output']['outcome'] == 'inconclusive'
+    findings = result['response']['findings']
+    assert ('the related-removals check could not run '
+            f"({details['reason']}), so the article stayed in the audit.") in findings
+    assert decided(False).reasoning in findings
+    assert 'Private failure body' not in str(result)
+
+
+
+async def test_unchecked_related_removals_sentence_survives_a_later_audit_failure(monkeypatch):
+    from types import SimpleNamespace
+    from audit.workflow import source, web_search
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='No catalog')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence(reason='No archive candidates')
+
+    async def rel(*args, **kwargs):
+        return decided(False)
+
+    async def related(*args, **kwargs):
+        return related_removals.RelatedRemovalsEvidence(reason='archive client disabled')
+
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(reasoning='No source evidence')
+
+    async def web(*args, **kwargs):
+        raise web_search.WebSearchModelFailure('Private model failure body')
+
+    for module, fn in ((classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, related), (source, src), (web_search, web)):
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                    source=None, web_search=None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=Article(
+            url='https://fictional.example/story', title='Fictional report',
+            content='Fabricated text')))
+    finally:
+        await engine.close()
+    response = result['response']
+    assert response['verdict'] == 'AUDIT_FAILED'
+    assert result['steps'][3]['output']['details']['kept_unchecked'] is True
+    assert ('the related-removals check could not run (archive client disabled), so the '
+            'article had stayed in the audit.') in response['findings']
 
 @pytest.mark.asyncio
 async def test_model_adapter_captures_complete_call_and_failure():

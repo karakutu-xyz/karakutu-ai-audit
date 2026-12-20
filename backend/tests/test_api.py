@@ -529,6 +529,37 @@ def test_prompt_lifecycle_workflow_history_and_restart(tmp_path, database_url):
 
 
 @pytest.mark.parametrize('kind', ['activate', 'rollback'])
+def test_prompt_activation_rejects_invalid_stored_version(tmp_path, kind, database_url):
+    from audit.provenance import with_prompts
+
+    app = create_app(
+        settings(tmp_path, database_url=database_url, api_auth_token=TOKEN), FakeEngine())
+    with TestClient(app) as client:
+        # Older stores can contain versions created before today's validation requirements.
+        invalid = app.state.store.create_prompt_version(
+            'relevance', 'Fictional obsolete prompt', 'Reviewer', '')
+        if kind == 'rollback':
+            app.state.store.activate_prompt(
+                'relevance', invalid['version'], 'activate', 'Reviewer', '',
+                lambda texts: with_prompts(app.state.workflow_base, texts,
+                                          app.state.workflow['definition']['models']))
+            assert client.post('/api/prompts/relevance/activate', headers=AUTH,
+                               json={'version': 1, 'author': 'Reviewer'}).status_code == 200
+        active_before = app.state.store.active_prompts()
+        history_before = app.state.store.prompt_activations('relevance')
+        workflow_before = client.get('/api/workflow', headers=AUTH).json()
+        body = {'author': 'Reviewer'}
+        if kind == 'activate':
+            body['version'] = invalid['version']
+        response = client.post(f'/api/prompts/relevance/{kind}', headers=AUTH, json=body)
+        assert response.status_code == 409
+        assert response.json() == {'error': {'code': 'prompt_fails_validation'}}
+        assert app.state.store.active_prompts() == active_before
+        assert app.state.store.prompt_activations('relevance') == history_before
+        assert client.get('/api/workflow', headers=AUTH).json() == workflow_before
+
+
+@pytest.mark.parametrize('kind', ['activate', 'rollback'])
 def test_prompt_snapshot_failure_is_atomic_and_retry_succeeds(tmp_path, monkeypatch, kind, database_url):
     import audit.api as api
     from audit.workflow.prompt_registry import DEFAULTS
