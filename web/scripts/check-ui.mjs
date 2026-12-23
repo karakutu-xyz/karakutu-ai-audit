@@ -3653,3 +3653,19 @@ test("article detail says No verdict for a failed run without one, as its row do
   }
   harness.unmount();
 });
+
+test("a failed article read is retried slowly, then follows an active run fast", async () => {
+  const harness = resourceHarness();
+  const intervals = () => [...harness.timers.values()].map((timer) => timer.interval);
+  harness.render("useArticle", "ref_fictional");
+  harness.requests.at(-1).reject(new Error("Fictional article read failure."));
+  await settle();
+  assert.equal(harness.render().error, "Fictional article read failure.");
+  assert.deepEqual(intervals(), [30000]);
+  harness.poll();
+  harness.requests.at(-1).resolve(fictionalArticle({ latest_run_status: "running" }));
+  await settle();
+  assert.equal(harness.render().error, "");
+  assert.deepEqual(intervals(), [1500]);
+  harness.unmount();
+});

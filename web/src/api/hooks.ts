@@ -220,13 +220,14 @@ export function useArticles(query: string) {
   );
 }
 
+// A retry state ends with a run started elsewhere (by the poller or on another
+// page), so an open page that shows one keeps watching, slowly.
 const pollArticle = (article: ArticleDetail) =>
   pending(article.latest_run_status ?? "") || !!article.retry;
 
-// A retry state ends with a run started elsewhere (by the poller or on another
-// page), so an open page that shows one keeps watching, slowly.
+// Only an active run is polled fast; a failed first read is retried slowly too.
 const articleInterval = (article: ArticleDetail | null) =>
-  article?.retry ? 30000 : 1500;
+  pending(article?.latest_run_status ?? "") ? 1500 : 30000;
 
 export function useArticle(ref: string | null) {
   return useResource<ArticleDetail>(
