@@ -87,7 +87,7 @@ const hooks = {
     capturedQuery = new URLSearchParams(query);
     return articlesState;
   },
-  useArticle: () => articleState ?? { data: null, error: "" },
+  useArticle: () => articleState ?? { data: null, error: "", refresh() {} },
   useArticleInventory: () => ({ data: { total: 1 }, loading: false }),
   useQueue: () => ({
     data: { paused: false, max_concurrent_runs: 1, running: [], queued: [] },
@@ -1464,7 +1464,7 @@ function detailNavigationHarness() {
         return {
           useApi: () => ({ token: "", epoch: 0 }),
           useRun: () => state,
-          useArticle: () => ({ data: null, error: "" }),
+          useArticle: () => ({ data: null, error: "", refresh() {} }),
           useWorkflow: () => ({ data: null, error: "" }),
         };
       }
@@ -3577,5 +3577,73 @@ test("useArticle with null makes no request and clears an earlier article", asyn
   assert.ok(harness.render().data);
   assert.equal(harness.render("useArticle", null).data, null);
   assert.equal(harness.requests.length, 1);
+  harness.unmount();
+});
+
+test("an open article watches a scheduled retry until the next run finishes", async () => {
+  const harness = resourceHarness();
+  harness.render("useArticle", "ref_fictional");
+  const answer = async (article) => {
+    harness.requests.at(-1).resolve(article);
+    await settle();
+    return harness.render().data;
+  };
+  await answer(retryArticle(scheduledRetry));
+  assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [30000]);
+  harness.poll();
+  const running = await answer({ ...retryArticle(null), status: "in_progress",
+    latest_run_id: "run_retry", latest_run_status: "running" });
+  assert.equal(running.latest_run_id, "run_retry");
+  assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [1500]);
+  harness.poll();
+  assert.equal((await answer(retryArticle(exhaustedRetry))).retry.state, "exhausted");
+  assert.equal(harness.timers.size, 0, "nothing more is scheduled after the last retry");
+  harness.unmount();
+});
+
+test("run detail drops the retry once a newer run exists and refreshes both reads", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const originalArticle = hooks.useArticle;
+  const refreshed = [];
+  let latest = "run_fictional";
+  hooks.useArticle = () => ({ data: { ...retryArticle(scheduledRetry), latest_run_id: latest },
+    error: "", refresh: () => refreshed.push("article") });
+  snapshotState = { data: null, error: "", refresh() {} };
+  runState = { data: failedPollRun(), loading: false, error: "",
+    refresh: () => refreshed.push("run"), setData() {} };
+  const runtime = hookRuntime();
+  const { RunDetailPage: Page } = evaluateModule(
+    path.join(root, "pages/RunDetailPage.tsx"), (name) => {
+      if (name === "react") return runtime.reactHooks;
+      if (name === "../api/hooks") return hooks;
+      if (!name.startsWith(".")) return require(name);
+      const base = path.resolve(root, "pages", name);
+      return load(base + (existsSync(base + ".tsx") ? ".tsx" : ".ts"));
+    });
+  try {
+    assert.ok(render(RunDetailPage, { id: "run_fictional" }).includes("retry-state"));
+    latest = "run_retry";
+    assert.ok(!render(RunDetailPage, { id: "run_fictional" }).includes("retry-state"));
+    const tree = runtime.render(() => Page({ id: "run_fictional" }));
+    findNode(tree, (node) => node.type === "button"
+      && node.props.children === "Refresh run").props.onClick();
+    assert.deepEqual(refreshed, ["run", "article"]);
+  } finally {
+    hooks.useArticle = originalArticle;
+    runtime.unmount();
+  }
+});
+
+test("article detail says No verdict for a failed run without one, as its row does", () => {
+  // The service words the summary of such a run as AUDIT_FAILED.
+  const run = failedPollRun({ origin: "article",
+    summary: fictionalStory({ verdict: "AUDIT_FAILED", verdict_label: "Audit failed" }) });
+  const harness = articleDetailHarness(retryArticle(null, run));
+  for (const loaded of [null, run]) {
+    harness.setRun(loaded);
+    const overview = harness.render().split('aria-label="Verdict"')[1].split("</section>")[0];
+    assert.ok(overview.includes("No verdict"));
+    assert.ok(!overview.includes("Audit failed"));
+  }
   harness.unmount();
 });

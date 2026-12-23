@@ -220,12 +220,20 @@ export function useArticles(query: string) {
   );
 }
 
+// A scheduled retry starts on the server, so an open page keeps watching, slowly.
+const retryScheduled = (article: ArticleDetail | null) =>
+  article?.retry?.state === "scheduled";
+
 const pollArticle = (article: ArticleDetail) =>
-  pending(article.latest_run_status ?? "");
+  pending(article.latest_run_status ?? "") || retryScheduled(article);
+
+const articleInterval = (article: ArticleDetail | null) =>
+  retryScheduled(article) ? 30000 : 1500;
 
 export function useArticle(ref: string | null) {
   return useResource<ArticleDetail>(
-    ref ? `/api/articles/${encodeURIComponent(ref)}` : null, 1500, pollArticle,
+    ref ? `/api/articles/${encodeURIComponent(ref)}` : null,
+    articleInterval, pollArticle,
   );
 }
 

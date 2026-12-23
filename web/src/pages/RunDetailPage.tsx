@@ -124,7 +124,9 @@ export function RunDetailPage({ id }: { id: string }) {
                   onStopped={refresh}
                 />
               )}
-              <button className="button secondary" onClick={refresh}>
+              <button className="button secondary" onClick={() => {
+                refresh(); article.refresh();
+              }}>
                 Refresh run
               </button>
               <button

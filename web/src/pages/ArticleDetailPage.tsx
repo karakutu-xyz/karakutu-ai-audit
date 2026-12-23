@@ -157,8 +157,8 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                         ? <span className="chip status-chip">
                             {summary.verdict_label}
                           </span>
-                        : <VerdictChip verdict={summary.verdict}
-                            status={latest.status} />}
+                        : <VerdictChip verdict={(run ?? latest).verdict}
+                            status={(run ?? latest).status} />}
                     <h2 className="verdict-headline">{summary.headline}</h2>
                     {article.retry && <RetryNote retry={article.retry}
                       reason={run?.error?.message} status={status} />}
