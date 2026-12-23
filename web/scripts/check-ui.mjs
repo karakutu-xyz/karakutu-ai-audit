@@ -87,7 +87,7 @@ const hooks = {
     capturedQuery = new URLSearchParams(query);
     return articlesState;
   },
-  useArticle: () => articleState,
+  useArticle: () => articleState ?? { data: null, error: "" },
   useArticleInventory: () => ({ data: { total: 1 }, loading: false }),
   useQueue: () => ({
     data: { paused: false, max_concurrent_runs: 1, running: [], queued: [] },
@@ -1464,6 +1464,7 @@ function detailNavigationHarness() {
         return {
           useApi: () => ({ token: "", epoch: 0 }),
           useRun: () => state,
+          useArticle: () => ({ data: null, error: "" }),
           useWorkflow: () => ({ data: null, error: "" }),
         };
       }
@@ -1936,7 +1937,7 @@ function fictionalStory(overrides = {}) {
 function articleDetailHarness(initial = fictionalArticle()) {
   const runtime = hookRuntime();
   const api = { token: "", epoch: 0, articlesCache: new Map(),
-    status: { mode: "live" } };
+    status: { mode: "live", polling: pollingFixture } };
   let article = initial;
   let run = null;
   let tree;
@@ -3382,4 +3383,199 @@ test("sync settings anchor waits for status and preserves history scroll", () =>
   show();
   assert.equal(timers.length, 1, "history restoration retains its saved position");
   runtime.unmount();
+});
+
+const scheduledRetry = {
+  state: "scheduled", attempts: 1, max_attempts: 4,
+  next_retry_at: "2099-01-02T03:04:00Z", reason: null,
+};
+const exhaustedRetry = {
+  state: "exhausted", attempts: 4, max_attempts: 4,
+  next_retry_at: null, reason: "retries_exhausted",
+};
+
+function failedPollRun(overrides = {}) {
+  return {
+    ...baseRun, origin: "poll", verdict: null, article_ref: "ref_fictional",
+    model: {}, steps: [], output: null,
+    summary: fictionalStory({ verdict: null, verdict_label: "No verdict" }),
+    error: { code: "model_failed", message: "Fictional stored failure reason." },
+    input: { removed_article: { url: "https://ledger.invalid/report",
+      content: "An invented audit input." } }, ...overrides,
+  };
+}
+
+function retryArticle(retry, run = failedPollRun()) {
+  return fictionalArticle({ status: "failed", retry, runs: [run], run_count: 1,
+    latest_run_id: run.id, latest_run_status: "failed" });
+}
+
+function assertNoPersonTone(html) {
+  for (const markup of ["needs-person", "person-callout", "verdict-review", "badge amber"]) {
+    assert.ok(!html.includes(markup), markup);
+  }
+}
+
+test("article rows show future, overdue, undated and exhausted retries", () => {
+  const { ArticlesPage } = load(path.join(root, "pages/ArticlesPage.tsx"));
+  const { date } = load(path.join(root, "format.ts"));
+  visit("https://workbench.invalid/articles");
+  for (const [retry, wording] of [
+    [scheduledRetry, "No verdict · retry at"],
+    [{ ...scheduledRetry, next_retry_at: "2000-01-02T03:04:00Z" },
+      "No verdict · retry due since"],
+    [{ ...scheduledRetry, next_retry_at: null }, "No verdict · retry scheduled"],
+    [exhaustedRetry, "Failed after retries"],
+    [null, "No verdict"],
+  ]) {
+    const article = retryArticle(retry);
+    articlesState = { data: { items: [article], total: 1 }, loading: false,
+      error: "", refresh() {} };
+    const html = render(ArticlesPage).split("<tbody>")[1].split("</tbody>")[0];
+    assert.ok(html.includes(wording));
+    assertNoPersonTone(html);
+    assert.ok(!html.includes("Pending verdict"));
+    if (retry?.state === "scheduled") {
+      assert.ok(html.includes('class="chip status-chip">Failed'));
+      assert.ok(html.includes('class="retry-state"'));
+      assert.ok(html.includes("(attempt 2 of 4)"));
+      assert.ok(!html.includes("verdict-failure"));
+      if (retry.next_retry_at) {
+        assert.ok(html.includes(`dateTime="${retry.next_retry_at}"`));
+        assert.ok(html.includes(date(retry.next_retry_at)));
+      } else assert.ok(!html.includes("<time"));
+    } else {
+      assert.ok(html.includes('class="chip verdict-failure">Failed'));
+    }
+  }
+});
+
+test("article retry results explain disabled audits and keep the manual action clear", () => {
+  const failed = failedPollRun({ verdict: "AUDIT_FAILED" });
+  const harness = articleDetailHarness(retryArticle(scheduledRetry, failed));
+  harness.setRun(failed);
+  let html = harness.render();
+  assert.ok(html.includes("No verdict · retry at"));
+  assert.ok(!html.includes("Experimental result"));
+  assert.ok(html.includes("Starts a new run and stops the automatic retries; " +
+    "earlier runs stay in history."));
+  const note = "Automatic audits are off, so this retry waits until they are turned on.";
+  assert.ok(html.includes(note));
+  assertNoPersonTone(html);
+  for (const polling of [
+    { ...pollingFixture, enabled: false, auto_audit_enabled: true },
+    { ...pollingFixture, polling_enabled: false, auto_audit_enabled: true },
+  ]) {
+    harness.api.status = { mode: "live", polling };
+    assert.ok(harness.render().includes(note));
+  }
+  harness.api.status = { mode: "live", polling: { ...pollingFixture,
+    enabled: true, polling_enabled: true, auto_audit_enabled: true } };
+  assert.ok(!harness.render().includes(note));
+  harness.api.status = null;
+  assert.ok(!harness.render().includes(note));
+  harness.setArticle(retryArticle(exhaustedRetry));
+  html = harness.render();
+  assert.ok(html.includes("Failed after retries"));
+  assert.ok(html.includes("All 4 automatic attempts failed. " +
+    "Fictional stored failure reason."));
+  assert.ok(!html.includes("stops the automatic retries"));
+  assertNoPersonTone(html);
+  harness.unmount();
+});
+
+test("starting a manual audit immediately clears automatic retry state", async () => {
+  const harness = articleDetailHarness(retryArticle(scheduledRetry));
+  harness.render();
+  const starting = harness.start();
+  const run = failedPollRun({ id: "run_new_fictional", status: "queued", origin: "article" });
+  harness.requests[0].resolve({ run, verdict: null, needs_human_check: false });
+  await starting;
+  assert.equal(harness.article.retry, null);
+  assert.equal(harness.article.latest_run_id, run.id);
+  assert.ok(harness.render().includes("Audit in progress"));
+  harness.unmount();
+});
+
+test("run detail shows retry state only for the latest failed automatic run", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const originalArticle = hooks.useArticle;
+  const originalApi = hooks.useApi;
+  const refs = [];
+  let resource;
+  hooks.useArticle = (ref) => { refs.push(ref); return resource; };
+  hooks.useApi = () => ({ ...originalApi(), status: { polling: pollingFixture } });
+  snapshotState = { data: null, error: "", refresh() {} };
+  const run = failedPollRun({ verdict: "AUDIT_FAILED",
+    output: { findings: "An invented explanation.", flags: [], stages: [] } });
+  runState = { data: run, loading: false, error: "", refresh() {}, setData() {} };
+  const show = () => render(RunDetailPage, { id: run.id });
+  try {
+    for (const retry of [scheduledRetry, exhaustedRetry]) {
+      resource = { data: retryArticle(retry), loading: false, error: "" };
+      const html = show();
+      assert.equal(refs.at(-1), run.article_ref);
+      assert.ok(html.includes(retry.state === "scheduled"
+        ? "No verdict · retry at" : "Failed after retries"));
+      if (retry.state === "exhausted") {
+        assert.ok(html.includes("All 4 automatic attempts failed."));
+      }
+      assert.equal(html.split(run.error.message).length - 1, 1);
+      assert.ok(!html.includes("Experimental result"));
+      assert.ok(html.includes("Inspect the step records for details."));
+      assert.ok(!html.includes("benchmark to try again"));
+      assertNoPersonTone(html);
+    }
+    resource = { data: { ...retryArticle(scheduledRetry), latest_run_id: "run_new" } };
+    assert.ok(!show().includes("retry-state"), "older runs have no retry badge");
+    runState.data = { ...run, origin: "article" };
+    resource = { data: retryArticle(scheduledRetry) };
+    assert.ok(!show().includes("retry-state"));
+    assert.equal(refs.at(-1), null, "manual runs do not request an article");
+    assert.ok(show().includes("or create a new benchmark to try again."));
+    runState.data = run;
+    for (const state of [
+      { data: null, loading: true, error: "" },
+      { data: null, loading: false, error: "Fictional article read failure." },
+      { data: null, loading: false, error: "" },
+    ]) {
+      resource = state;
+      const html = show();
+      assert.ok(html.includes("Audit failed"));
+      assert.ok(html.includes("Experimental result"));
+      assert.ok(html.includes(run.article_title));
+      assert.ok(!html.includes("retry-state"));
+      assert.ok(!html.includes("Loading run"));
+      assert.ok(!html.includes("Fictional article read failure."));
+    }
+  } finally {
+    hooks.useArticle = originalArticle;
+    hooks.useApi = originalApi;
+  }
+});
+
+test("run rows distinguish missing failed verdicts from pending verdicts", () => {
+  const { RunsPage } = load(path.join(root, "pages/RunsPage.tsx"));
+  visit("https://workbench.invalid/runs");
+  for (const status of ["failed", "queued", "running"]) {
+    runsState = { data: { items: [{ ...baseRun, status, verdict: null }], total: 1 },
+      loading: false, error: "", refresh() {} };
+    const html = render(RunsPage).split("<tbody>")[1].split("</tbody>")[0];
+    assert.ok(html.includes(status === "failed" ? "No verdict" : "Pending verdict"));
+    if (status === "failed") assert.ok(!html.includes("Pending verdict"));
+    assertNoPersonTone(html);
+  }
+});
+
+test("useArticle with null makes no request and clears an earlier article", async () => {
+  const harness = resourceHarness();
+  assert.equal(harness.render("useArticle", null).data, null);
+  assert.equal(harness.requests.length, 0);
+  harness.render("useArticle", "ref_fictional");
+  harness.requests.at(-1).resolve(retryArticle(scheduledRetry));
+  await settle();
+  assert.ok(harness.render().data);
+  assert.equal(harness.render("useArticle", null).data, null);
+  assert.equal(harness.requests.length, 1);
+  harness.unmount();
 });

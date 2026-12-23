@@ -223,9 +223,9 @@ export function useArticles(query: string) {
 const pollArticle = (article: ArticleDetail) =>
   pending(article.latest_run_status ?? "");
 
-export function useArticle(ref: string) {
+export function useArticle(ref: string | null) {
   return useResource<ArticleDetail>(
-    `/api/articles/${encodeURIComponent(ref)}`, 1500, pollArticle,
+    ref ? `/api/articles/${encodeURIComponent(ref)}` : null, 1500, pollArticle,
   );
 }
 
