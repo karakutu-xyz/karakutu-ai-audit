@@ -3744,13 +3744,36 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
       assert.ok(!html.includes(promise));
       assert.equal(html.includes("The retry schedule could not be loaded."), !!article.error);
     }
-    const stale = show({ ...scheduled, error: "Fictional refresh failure." }, on);
-    assert.ok(stale.includes("The retry schedule could not be refreshed."));
-    assert.ok(stale.includes('class="retry-banner"'));
-    assert.ok(!stale.includes(promise), "a stale schedule promises nothing");
-    assert.ok(!stale.includes("Submit a new run"));
+    for (const error of ["Fictional refresh failure.", ""]) {
+      const stale = show({ ...scheduled, error, failed: true }, on);
+      assert.equal(stale.includes("The retry schedule could not be refreshed."), !!error);
+      assert.ok(stale.includes('class="retry-banner"'));
+      assert.ok(!stale.includes(promise), "a stale schedule promises nothing");
+      assert.ok(!stale.includes("Submit a new run"));
+    }
   } finally {
     hooks.useArticle = originalArticle;
     hooks.useApi = originalApi;
   }
+});
+
+test("a failed read stays marked while the next read runs", async () => {
+  const harness = resourceHarness();
+  harness.render("useArticle", "ref_fictional");
+  const article = retryArticle(scheduledRetry);
+  harness.requests.at(-1).resolve(article);
+  await settle();
+  assert.equal(harness.render().failed, false);
+  harness.poll();
+  harness.requests.at(-1).reject(new Error("Fictional refresh failure."));
+  await settle();
+  assert.equal(harness.render().failed, true);
+  harness.poll();
+  let state = harness.render();
+  assert.deepEqual([state.data, state.error, state.failed], [article, "", true]);
+  harness.requests.at(-1).resolve(article);
+  await settle();
+  state = harness.render();
+  assert.equal(state.failed, false);
+  harness.unmount();
 });

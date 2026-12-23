@@ -147,7 +147,7 @@ export function RunDetailPage({ id }: { id: string }) {
             message={`The retry schedule could not be ${
               article.data ? "refreshed" : "loaded"}. ${article.error}`} />}
           {retryOpen && <RetryBanner code={run.error?.code}
-            status={retryScheduled && !article.error ? status : null} />}
+            status={retryScheduled && !article.failed ? status : null} />}
           {run.error && run.status !== "cancelled" && !retryOpen && (
             <ErrorState
               message={
