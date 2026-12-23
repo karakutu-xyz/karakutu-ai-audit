@@ -12,7 +12,7 @@ import {
   runDuration,
   runModel,
 } from "../format";
-import { RetryState, RetryNote } from "../components/RetryState";
+import { RetryBanner, RetryState, RetryNote } from "../components/RetryState";
 import { VerdictChip, verdictLabel } from "../components/VerdictChip";
 import { StopRunButton } from "../components/StopRunButton";
 import { StatusChip } from "../components/StatusChip";
@@ -41,6 +41,9 @@ export function RunDetailPage({ id }: { id: string }) {
   const article = useArticle(retryArticleRef);
   const retry = retryArticleRef && article.data?.latest_run_id === run?.id
     ? article.data?.retry : null;
+  const retryScheduled = retry?.state === "scheduled";
+  // Until the article answers, the page cannot tell whether to advise a new run.
+  const retryUnknown = !!retryArticleRef && !article.data && !article.error;
   useScrollRestoration(!!run || !!error);
   const snapshot = useWorkflow(run?.workflow_id ?? null);
   const current = useWorkflow();
@@ -141,7 +144,8 @@ export function RunDetailPage({ id }: { id: string }) {
           {exportError && <ErrorState message={exportError} />}
           {article.error && <ErrorState onRetry={article.refresh}
             message={`The retry schedule could not be loaded. ${article.error}`} />}
-          {run.error && run.status !== "cancelled" && (
+          {retryScheduled && <RetryBanner code={run.error?.code} status={status} />}
+          {run.error && run.status !== "cancelled" && !retryScheduled && !retryUnknown && (
             <ErrorState
               message={
                 `${run.error.code}: ${run.error.message} ` +
@@ -165,7 +169,7 @@ export function RunDetailPage({ id }: { id: string }) {
                     ? "Audit in progress"
                     : "No verdict available"}
             </h2>
-            {retry && <RetryNote retry={retry} status={status} />}
+            {retry && !retryScheduled && <RetryNote retry={retry} status={status} />}
             {run.needs_human_check && <PersonCallout />}
             {run.status !== "cancelled" && (
               <p className="verdict-note">

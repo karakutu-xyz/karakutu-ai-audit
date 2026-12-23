@@ -3520,7 +3520,8 @@ test("run detail shows retry state only for the latest failed automatic run", ()
       if (retry.state === "exhausted") {
         assert.ok(html.includes("All 4 automatic attempts failed."));
       }
-      assert.equal(html.split(run.error.message).length - 1, 1);
+      assert.equal(html.split(run.error.message).length - 1,
+        retry.state === "scheduled" ? 0 : 1);
       assert.ok(!html.includes("Experimental result"));
       assert.ok(html.includes("Inspect the step records for details."));
       assert.ok(!html.includes("benchmark to try again"));
@@ -3683,5 +3684,56 @@ test("article detail gives the stored reason once the retries are used up", () =
     assert.ok(overview.includes("Failed after retries"));
     assert.ok(overview.includes(expected));
     harness.unmount();
+  }
+});
+
+test("the run banner asks for a new run only when no retry is scheduled", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const originalArticle = hooks.useArticle;
+  const originalApi = hooks.useApi;
+  const advice = "The audit could not be completed. Submit a new run to retry.";
+  const promise = "It is retried automatically.";
+  const waits = "Automatic audits are off, so this retry waits until they are turned on.";
+  const on = { polling: { ...pollingFixture, enabled: true, polling_enabled: true,
+    auto_audit_enabled: true } };
+  const off = { polling: { ...on.polling, auto_audit_enabled: false } };
+  const run = failedPollRun({ error: { code: "audit_failed", message: advice } });
+  snapshotState = { data: null, error: "", refresh() {} };
+  const show = (article, status, shown = run) => {
+    hooks.useArticle = () => ({ error: "", refresh() {}, ...article });
+    hooks.useApi = () => ({ ...originalApi(), status });
+    runState = { data: shown, loading: false, error: "", refresh() {}, setData() {} };
+    return render(RunDetailPage, { id: shown.id });
+  };
+  const count = (html, text) => html.split(text).length - 1;
+  try {
+    const scheduled = { data: retryArticle(scheduledRetry) };
+    for (const [status, promised, waiting] of [[on, 1, 0], [off, 0, 1], [null, 0, 0]]) {
+      const html = show(scheduled, status);
+      assert.ok(html.includes('class="retry-banner"'));
+      assert.ok(html.includes("The audit could not be completed (audit_failed)."));
+      assert.ok(!html.includes("error-box"));
+      assert.ok(!html.includes("Submit a new run"));
+      assert.equal(count(html, promise), promised);
+      assert.equal(count(html, waits), waiting, "the wait is explained once");
+      assertNoPersonTone(html);
+    }
+    for (const [article, shown] of [
+      [{ data: retryArticle(exhaustedRetry) }, run],
+      [{ data: retryArticle(null) }, run],
+      [{ data: null }, { ...run, origin: "article" }],
+    ]) {
+      const html = show(article, on, shown);
+      assert.ok(html.includes('class="error-box"'));
+      assert.ok(html.includes(`audit_failed: ${advice}`));
+      assert.ok(!html.includes("retry-banner"));
+      assert.ok(!html.includes(promise));
+    }
+    const loading = show({ data: null, loading: true }, on);
+    assert.ok(!loading.includes("Submit a new run"), "no advice before the schedule is known");
+    assert.ok(!loading.includes("retry-banner"));
+  } finally {
+    hooks.useArticle = originalArticle;
+    hooks.useApi = originalApi;
   }
 });

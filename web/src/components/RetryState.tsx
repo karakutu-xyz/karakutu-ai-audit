@@ -1,6 +1,12 @@
 import { date } from "../format";
 import type { ArticleRetry, ServiceStatus } from "../types";
 
+const AUDITS_OFF =
+  "Automatic audits are off, so this retry waits until they are turned on.";
+
+const auditsOff = (status: ServiceStatus) => !status.polling.enabled
+  || !status.polling.polling_enabled || !status.polling.auto_audit_enabled;
+
 export function RetryState({ retry }: { retry: ArticleRetry }) {
   if (retry.state === "exhausted") {
     return <span className="chip verdict-failure">Failed after retries</span>;
@@ -28,11 +34,20 @@ export function RetryNote({ retry, reason, status }: {
       All {retry.attempts} automatic attempts failed.{reason ? ` ${reason}` : ""}
     </p>;
   }
-  if (status && (!status.polling.enabled || !status.polling.polling_enabled
-    || !status.polling.auto_audit_enabled)) {
-    return <p className="help">
-      Automatic audits are off, so this retry waits until they are turned on.
-    </p>;
-  }
-  return null;
+  return status && auditsOff(status) ? <p className="help">{AUDITS_OFF}</p> : null;
+}
+
+/** A run page's error while its retry is scheduled. It never asks for a new run,
+ *  which would stop the schedule, and promises a retry only when audits are on. */
+export function RetryBanner({ code, status }: {
+  code?: string | null;
+  status: ServiceStatus | null | undefined;
+}) {
+  return <div className="retry-banner" role="status">
+    <p>
+      The audit could not be completed{code ? ` (${code})` : ""}.{" "}
+      {status && `${auditsOff(status) ? AUDITS_OFF : "It is retried automatically."} `}
+      Inspect the step records for details.
+    </p>
+  </div>;
 }
