@@ -42,9 +42,9 @@ export function RunDetailPage({ id }: { id: string }) {
   const retry = retryArticleRef && article.data?.latest_run_id === run?.id
     ? article.data?.retry : null;
   const retryScheduled = retry?.state === "scheduled";
-  // Without the article (loading or failed) a retry may be scheduled, so the page
-  // must not advise a new run.
-  const retryUnknown = !!retryArticleRef && !article.data;
+  // Without the article (loading or failed) a retry may be scheduled. While one is or
+  // may be, nothing on the page may ask for a new run: that would stop the schedule.
+  const retryOpen = retryScheduled || (!!retryArticleRef && !article.data);
   useScrollRestoration(!!run || !!error);
   const snapshot = useWorkflow(run?.workflow_id ?? null);
   const current = useWorkflow();
@@ -144,10 +144,11 @@ export function RunDetailPage({ id }: { id: string }) {
           </header>
           {exportError && <ErrorState message={exportError} />}
           {article.error && <ErrorState onRetry={article.refresh}
-            message={`The retry schedule could not be loaded. ${article.error}`} />}
-          {(retryScheduled || retryUnknown) && <RetryBanner code={run.error?.code}
-            status={retryScheduled ? status : null} />}
-          {run.error && run.status !== "cancelled" && !retryScheduled && !retryUnknown && (
+            message={`The retry schedule could not be ${
+              article.data ? "refreshed" : "loaded"}. ${article.error}`} />}
+          {retryOpen && <RetryBanner code={run.error?.code}
+            status={retryScheduled && !article.error ? status : null} />}
+          {run.error && run.status !== "cancelled" && !retryOpen && (
             <ErrorState
               message={
                 `${run.error.code}: ${run.error.message} ` +
@@ -184,7 +185,13 @@ export function RunDetailPage({ id }: { id: string }) {
                   "A person stopped this audit before it finished. This is not a result."}
               </p>
             ) : typeof run.output?.findings === "string" ? (
-              <p className="findings">{run.output.findings}</p>
+              retryOpen ? (
+                // The stored text of a failed audit says that it must be re-run.
+                <details>
+                  <summary>Saved findings</summary>
+                  <p className="findings">{run.output.findings}</p>
+                </details>
+              ) : <p className="findings">{run.output.findings}</p>
             ) : run.output?.findings != null ? (
               <details>
                 <summary>Saved findings</summary>

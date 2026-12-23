@@ -3697,7 +3697,11 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
   const on = { polling: { ...pollingFixture, enabled: true, polling_enabled: true,
     auto_audit_enabled: true } };
   const off = { polling: { ...on.polling, auto_audit_enabled: false } };
-  const run = failedPollRun({ error: { code: "audit_failed", message: advice } });
+  const findings = "The invented article must be re-run.";
+  const folded = `<summary>Saved findings</summary><p class="findings">${findings}</p>`;
+  const run = failedPollRun({ verdict: "AUDIT_FAILED",
+    error: { code: "audit_failed", message: advice },
+    output: { findings, flags: [], stages: [] } });
   snapshotState = { data: null, error: "", refresh() {} };
   const show = (article, status, shown = run) => {
     hooks.useArticle = () => ({ error: "", refresh() {}, ...article });
@@ -3710,6 +3714,7 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
     const scheduled = { data: retryArticle(scheduledRetry) };
     for (const [status, promised, waiting] of [[on, 1, 0], [off, 0, 1], [null, 0, 0]]) {
       const html = show(scheduled, status);
+      assert.ok(html.includes(folded));
       assert.ok(html.includes('class="retry-banner"'));
       assert.ok(html.includes("The audit could not be completed (audit_failed)."));
       assert.ok(!html.includes("error-box"));
@@ -3726,17 +3731,24 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
       const html = show(article, on, shown);
       assert.ok(html.includes('class="error-box"'));
       assert.ok(html.includes(`audit_failed: ${advice}`));
+      assert.ok(html.includes(findings) && !html.includes(folded));
       assert.ok(!html.includes("retry-banner"));
       assert.ok(!html.includes(promise));
     }
     for (const article of [{ data: null, loading: true },
       { data: null, loading: false, error: "Fictional article read failure." }]) {
       const html = show(article, on);
+      assert.ok(html.includes(folded));
       assert.ok(html.includes("The audit could not be completed (audit_failed)."));
       assert.ok(!html.includes("Submit a new run"), "no advice while the schedule is unknown");
       assert.ok(!html.includes(promise));
       assert.equal(html.includes("The retry schedule could not be loaded."), !!article.error);
     }
+    const stale = show({ ...scheduled, error: "Fictional refresh failure." }, on);
+    assert.ok(stale.includes("The retry schedule could not be refreshed."));
+    assert.ok(stale.includes('class="retry-banner"'));
+    assert.ok(!stale.includes(promise), "a stale schedule promises nothing");
+    assert.ok(!stale.includes("Submit a new run"));
   } finally {
     hooks.useArticle = originalArticle;
     hooks.useApi = originalApi;
