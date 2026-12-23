@@ -3580,7 +3580,7 @@ test("useArticle with null makes no request and clears an earlier article", asyn
   harness.unmount();
 });
 
-test("an open article watches a scheduled retry until the next run finishes", async () => {
+test("an open article watches its retry state until a run ends it", async () => {
   const harness = resourceHarness();
   harness.render("useArticle", "ref_fictional");
   const answer = async (article) => {
@@ -3597,7 +3597,13 @@ test("an open article watches a scheduled retry until the next run finishes", as
   assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [1500]);
   harness.poll();
   assert.equal((await answer(retryArticle(exhaustedRetry))).retry.state, "exhausted");
-  assert.equal(harness.timers.size, 0, "nothing more is scheduled after the last retry");
+  // A manual audit started on another page also ends the state shown here.
+  assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [30000]);
+  harness.poll();
+  const audited = await answer({ ...retryArticle(null), status: "audited",
+    latest_run_id: "run_manual", latest_run_status: "succeeded" });
+  assert.equal(audited.retry, null);
+  assert.equal(harness.timers.size, 0, "a finished article without a retry state is final");
   harness.unmount();
 });
 

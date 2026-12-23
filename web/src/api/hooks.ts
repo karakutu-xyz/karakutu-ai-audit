@@ -220,15 +220,13 @@ export function useArticles(query: string) {
   );
 }
 
-// A scheduled retry starts on the server, so an open page keeps watching, slowly.
-const retryScheduled = (article: ArticleDetail | null) =>
-  article?.retry?.state === "scheduled";
-
 const pollArticle = (article: ArticleDetail) =>
-  pending(article.latest_run_status ?? "") || retryScheduled(article);
+  pending(article.latest_run_status ?? "") || !!article.retry;
 
+// A retry state ends with a run started elsewhere (by the poller or on another
+// page), so an open page that shows one keeps watching, slowly.
 const articleInterval = (article: ArticleDetail | null) =>
-  retryScheduled(article) ? 30000 : 1500;
+  article?.retry ? 30000 : 1500;
 
 export function useArticle(ref: string | null) {
   return useResource<ArticleDetail>(
