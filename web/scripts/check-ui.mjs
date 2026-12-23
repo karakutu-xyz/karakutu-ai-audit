@@ -3670,3 +3670,18 @@ test("a failed article read is retried slowly, then follows an active run fast",
   assert.deepEqual(intervals(), [1500]);
   harness.unmount();
 });
+
+test("article detail gives the stored reason once the retries are used up", () => {
+  const reason = "AUDIT DID NOT COMPLETE. The invented search step gave no answer.";
+  const stored = failedPollRun({ verdict: "AUDIT_FAILED",
+    output: { findings: reason, flags: [], stages: [] } });
+  const interrupted = failedPollRun({ output: null });
+  for (const [run, expected] of [[stored, reason], [interrupted, interrupted.error.message]]) {
+    const harness = articleDetailHarness(retryArticle(exhaustedRetry, run));
+    harness.setRun(run);
+    const overview = harness.render().split('aria-label="Verdict"')[1].split("</section>")[0];
+    assert.ok(overview.includes("Failed after retries"));
+    assert.ok(overview.includes(expected));
+    harness.unmount();
+  }
+});

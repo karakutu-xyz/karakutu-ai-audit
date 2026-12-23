@@ -161,7 +161,9 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                             status={(run ?? latest).status} />}
                     <h2 className="verdict-headline">{summary.headline}</h2>
                     {article.retry && <RetryNote retry={article.retry}
-                      reason={run?.error?.message} status={status} />}
+                      reason={typeof run?.output?.findings === "string"
+                        ? run.output.findings : run?.error?.message}
+                      status={status} />}
                     {(run?.needs_human_check ?? article.needs_human_check)
                       && <PersonCallout />}
                     {summary.sentences.map((sentence, index) => (
