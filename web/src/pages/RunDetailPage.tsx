@@ -139,6 +139,8 @@ export function RunDetailPage({ id }: { id: string }) {
             </div>
           </header>
           {exportError && <ErrorState message={exportError} />}
+          {article.error && <ErrorState onRetry={article.refresh}
+            message={`The retry schedule could not be loaded. ${article.error}`} />}
           {run.error && run.status !== "cancelled" && (
             <ErrorState
               message={

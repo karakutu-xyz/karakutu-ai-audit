@@ -3546,7 +3546,8 @@ test("run detail shows retry state only for the latest failed automatic run", ()
       assert.ok(html.includes(run.article_title));
       assert.ok(!html.includes("retry-state"));
       assert.ok(!html.includes("Loading run"));
-      assert.ok(!html.includes("Fictional article read failure."));
+      assert.equal(html.includes("The retry schedule could not be loaded. " +
+        "Fictional article read failure."), !!state.error);
     }
   } finally {
     hooks.useArticle = originalArticle;
