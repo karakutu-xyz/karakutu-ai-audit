@@ -37,8 +37,8 @@ export function RetryNote({ retry, reason, status }: {
   return status && auditsOff(status) ? <p className="help">{AUDITS_OFF}</p> : null;
 }
 
-/** A run page's error while its retry is scheduled. It never asks for a new run,
- *  which would stop the schedule, and promises a retry only when audits are on. */
+/** A run page's error while its retry is, or may be, scheduled. It never asks for a
+ *  new run, which would stop the schedule. A null status says nothing about a retry. */
 export function RetryBanner({ code, status }: {
   code?: string | null;
   status: ServiceStatus | null | undefined;

@@ -3729,9 +3729,14 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
       assert.ok(!html.includes("retry-banner"));
       assert.ok(!html.includes(promise));
     }
-    const loading = show({ data: null, loading: true }, on);
-    assert.ok(!loading.includes("Submit a new run"), "no advice before the schedule is known");
-    assert.ok(!loading.includes("retry-banner"));
+    for (const article of [{ data: null, loading: true },
+      { data: null, loading: false, error: "Fictional article read failure." }]) {
+      const html = show(article, on);
+      assert.ok(html.includes("The audit could not be completed (audit_failed)."));
+      assert.ok(!html.includes("Submit a new run"), "no advice while the schedule is unknown");
+      assert.ok(!html.includes(promise));
+      assert.equal(html.includes("The retry schedule could not be loaded."), !!article.error);
+    }
   } finally {
     hooks.useArticle = originalArticle;
     hooks.useApi = originalApi;

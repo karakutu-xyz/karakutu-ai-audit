@@ -42,8 +42,9 @@ export function RunDetailPage({ id }: { id: string }) {
   const retry = retryArticleRef && article.data?.latest_run_id === run?.id
     ? article.data?.retry : null;
   const retryScheduled = retry?.state === "scheduled";
-  // Until the article answers, the page cannot tell whether to advise a new run.
-  const retryUnknown = !!retryArticleRef && !article.data && !article.error;
+  // Without the article (loading or failed) a retry may be scheduled, so the page
+  // must not advise a new run.
+  const retryUnknown = !!retryArticleRef && !article.data;
   useScrollRestoration(!!run || !!error);
   const snapshot = useWorkflow(run?.workflow_id ?? null);
   const current = useWorkflow();
@@ -144,7 +145,8 @@ export function RunDetailPage({ id }: { id: string }) {
           {exportError && <ErrorState message={exportError} />}
           {article.error && <ErrorState onRetry={article.refresh}
             message={`The retry schedule could not be loaded. ${article.error}`} />}
-          {retryScheduled && <RetryBanner code={run.error?.code} status={status} />}
+          {(retryScheduled || retryUnknown) && <RetryBanner code={run.error?.code}
+            status={retryScheduled ? status : null} />}
           {run.error && run.status !== "cancelled" && !retryScheduled && !retryUnknown && (
             <ErrorState
               message={
