@@ -230,11 +230,13 @@ and submission path as Run audit. Failed text reads create no run, increment the
 cycle's `unreadable` count and become retryable after a ten-minute cooldown,
 including reads with empty text. Each cycle makes at most
 `AUTO_AUDIT_MAX_PER_POLL` text reads and twice that many candidate attempts outside
-cooldown. Cooling candidates cost no read or attempt. A sweep that stops on that
-limit resumes after its last candidate next cycle, so unreadable older articles
-cannot block newer ones. A read that leaves the
-archive client unavailable or rejected ends the sweep with a fixed reason (the
-next sweep resumes after that article) while
+cooldown. Cooling candidates cost no read or attempt. Untried due retries take
+priority in due order, then one least-recently-tried queue combines fresh articles
+and already-tried due retries. Arrival gets the current read counter as its key;
+only an actual archive read assigns a new, higher key. Skips retain their place,
+so temporarily unreadable work stays ahead of later fresh arrivals. Candidate
+keys are pruned each cycle. A read that leaves the archive client unavailable or
+rejected ends the sweep with a fixed reason, retaining its read turn while
 keeping the metadata import result. Cancellation exits the poller after draining
 any persistence worker, including a failed worker. Workflow snapshots and verdict
 rules are unchanged. See
@@ -266,8 +268,8 @@ a row (retries count, each article once per streak) attempt to persistently turn
 auto-audit off; failed
 writes retry on later failures and set no pause reason until successful. Already-off controls
 are left alone. Enabling clears the pause reason and count under the same lock as
-the threshold check and disable write. The consecutive count and sweep position
-reset on restart; exceptions and cancellation retain sweep progress within the
+the threshold check and disable write. The consecutive count and candidate read order
+reset on restart; exceptions and cancellation retain completed read turns within the
 process.
 Cancelled polling cycles save skipped history with reason `shutdown`. See
 [Archive polling](data-and-api.md#archive-polling) for the full recovery contract.

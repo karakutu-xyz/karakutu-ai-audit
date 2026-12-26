@@ -319,3 +319,37 @@ def test_archive_removal_date_drops_nul_on_any_backend(database_url):
         assert filled["removed_at"] is None or "\x00" not in filled["removed_at"]
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("caller_isolation", [None, "REPEATABLE READ", "READ COMMITTED"])
+def test_report_snapshot_preserves_caller_transaction(caller_isolation):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from audit.db import read_snapshot
+
+    caller = Mock()
+    caller.dialect.name = "postgresql"
+    caller.in_transaction.return_value = caller_isolation is not None
+    caller.get_isolation_level.return_value = caller_isolation or "READ COMMITTED"
+    caller.begin.return_value = nullcontext()
+    separate = Mock()
+    separate.dialect.name = "postgresql"
+    separate.in_transaction.return_value = False
+    separate.get_isolation_level.return_value = "READ COMMITTED"
+    separate.begin.return_value = nullcontext()
+    caller.engine.connect.return_value = nullcontext(separate)
+
+    with read_snapshot(caller) as connection:
+        if caller_isolation == "READ COMMITTED":
+            assert connection is separate
+        else:
+            assert connection is caller
+        if caller_isolation != "REPEATABLE READ":
+            connection.execution_options.assert_called_with(isolation_level="REPEATABLE READ")
+    if caller_isolation is not None:
+        caller.commit.assert_not_called()
+        caller.rollback.assert_not_called()
+        caller.execution_options.assert_not_called()
+    owned = separate if caller_isolation == "READ COMMITTED" else caller
+    if caller_isolation != "REPEATABLE READ":
+        owned.execution_options.assert_called_with(isolation_level="READ COMMITTED")

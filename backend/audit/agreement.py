@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 from sqlalchemy.engine import Connection
 
-from audit.db import ARCHIVE_DECISIONS, ArchiveDecisionChange, ArticleRow, Run
+from audit.db import ARCHIVE_DECISIONS, ArchiveDecisionChange, ArticleRow, Run, read_snapshot
 from audit.domain import needs_human_check
 from audit.retries import retry_state
 
@@ -72,7 +72,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     No article identity or content is returned; run content is never loaded.
     """
     latest = select(
-        Run.article_ref, Run.verdict, Run.finished_at, Run.output["flags"].label("flags"),
+        Run.article_ref, Run.verdict, Run.finished_at, Run.flags,
         func.row_number().over(partition_by=Run.article_ref, order_by=(
             Run.finished_at.desc(), Run.id.desc())).label("position"),
     ).where(Run.status == "succeeded", Run.category == "live",
@@ -93,7 +93,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     matrix, by_check = {}, {"alert": {}, "close": {}}
     articles = late = 0
     context = nullcontext(engine) if isinstance(engine, Connection) else engine.connect()
-    with context as connection:
+    with context as connection, read_snapshot(connection) as connection:
         for verdict, flags, finished, decision, censored_at in connection.execute(query):
             articles += 1
             label = _decision_label(decision)

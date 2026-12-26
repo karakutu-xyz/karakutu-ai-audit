@@ -46,13 +46,13 @@ def main(argv=None):
     try:
         engine = report_engine(Settings.from_env().database_url)
         with engine.connect() as connection:
+            # Set the snapshot before the schema read starts a transaction.
+            if connection.dialect.name == "postgresql":
+                connection.execution_options(isolation_level="REPEATABLE READ")
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             if get_version(connection) != SCHEMA_VERSION:
                 print("Restart the service on this version first", file=sys.stderr)
                 return 2
-            # Enforce read-only transactions on the server backend as well.
-            if connection.dialect.name == "postgresql":
-                connection.rollback()
-                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
             result = weekly(connection, weeks=args.weeks, now=datetime.now(timezone.utc))
         if args.json:
             print(json.dumps(result, sort_keys=True))

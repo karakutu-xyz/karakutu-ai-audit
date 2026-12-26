@@ -61,7 +61,10 @@ live run within each UTC Monday-to-Monday week, newest first, plus an all-time
 total. Add `--json` for machine-readable aggregates. It uses `Settings` and
 `DATABASE_URL`, refuses a schema version mismatch (restart the service first),
 and never migrates or writes the database. It exposes no UI or API. Output holds
-counts and rates only, with one-sided 95% exact binomial upper bounds. The
+counts and rates only, with one-sided 95% exact binomial upper bounds. Each
+summary reads succeeded and unaudited counts from one stable snapshot (an
+explicit SQLite read transaction or PostgreSQL REPEATABLE READ). Alert flags
+come from the persisted flags column without extracting saved output JSON. The
 `unaudited` block covers live archive articles with a failed poll run and no
 succeeded live run, whose latest failed poll run finished in the reporting window.
 It contains `articles`, `by_state` (`retrying`, `retries_exhausted`, `stopped`, each
@@ -248,31 +251,26 @@ The budget is `AUTO_AUDIT_MAX_PER_POLL` minus queued/running `poll` runs, keepin
 that backlog at most N. At most N new runs are submitted in one cycle even if
 older work finishes during it. Each cycle also allows at most N archive text reads
 and 2×N candidate attempts outside cooldown, including failed or empty reads.
-Candidates in cooldown consume neither a read nor an attempt, allowing later
-candidates to progress. When a sweep stops on the read or attempt limit or fills
-the queue budget (`batch_queued`), the next cycle rotates only fresh candidates
-from the last fresh candidate tried, in the same numeric archive-id order.
-Due retries whose read or submission failed enter a separate in-memory FIFO.
-An actual archive read moves a deferred retry to the back; it leaves on successful
-read and queueing, or when no longer due. Deferred and fresh turns alternate:
-on a deferred turn, candidates are deferred FIFO, untried due retries, then fresh
-intake; on a fresh turn, they are untried due retries, fresh intake, then deferred
-FIFO. The turn changes only after its side gets an archive read (deferred FIFO on
-its turn, untried retries or fresh intake on the other), or has no candidate outside
-cooldown. With batch size one, deferred retries get a read within about twice the
-FIFO length even under continuous new failures and intake. Untried retries can be
-delayed by one deferred read; fresh intake gets turns once those retries are tried.
-Cooldown skips consume neither reads nor attempts and do not move the FIFO,
-including cooldowns established by foreground readers while polling waits for the
-text-fill lock. The read budget and FIFO rotation advance only when the refresh
-reaches the archive client.
-The FIFO and placement toggle reset on restart. A run of N unreadable texts can
-leave a cycle with nothing queued; later cycles continue through the candidates.
-Running out of candidates (`no_more_candidates`) resets that sweep position.
-Early exits, including store/read exceptions and cancellation, retain the last
-fresh candidate tried, or the previous position if no fresh candidate was tried.
-Polling and refresh checks read only current article identity and text; historical run payloads remain
-on the API detail path. The sweep position lives in memory and resets on restart.
+Candidates in cooldown consume neither a read nor an attempt. One in-memory
+least-recently-tried queue orders all candidates. Due retries not yet read by this
+poller take priority, in due order. Every other candidate (fresh articles and due
+retries already tried) follows by its turn key, then numeric archive id and ref.
+A newly seen candidate receives the current read counter as its arrival key;
+each actual archive read increments the counter and assigns that higher key to
+the candidate. Cooldown skips and reads skipped after waiting for a foreground
+text-fill lock keep their keys and spend no read budget. Each cycle prunes turn
+keys to current candidates; read membership lasts for this process.
+With batch size one, a candidate waiting behind K unreadable candidates gets a
+read within K+1 eligible cycles: later fresh arrivals cannot pass it. Other work
+already ahead and newly due, untried retries can add to that wait; those retries
+retain their explicit priority. A temporary
+first-read failure therefore keeps its place ahead of later arrivals. Exceptions,
+cancellation, archive refusal, pauses and budget exits retain completed read
+turns. Restart loses this ordering and starts arrivals in numeric archive-id order.
+A run of N unreadable texts can leave a cycle with nothing queued; later cycles
+continue with the least recently tried candidates. Polling and refresh checks
+read only current article identity and text; historical run payloads remain on
+the API detail path.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
 `reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
 `decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
@@ -280,8 +278,9 @@ ended: `batch_queued` (the budget was
 filled), `batch_running` (earlier poll runs are still queued or running),
 `read_limit` (the read or attempt bound was reached), `no_more_candidates`,
 `auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
-or rejected stops the sweep with its fixed failure reason (the next sweep resumes
-after that article). An article read (exactly `/articles/{id}`) returning 404 or 410 means the archive
+or rejected stops the sweep with its fixed failure reason; the completed read
+moves that article behind older waiting work. An article read (exactly
+`/articles/{id}`) returning 404 or 410 means the archive
 answered (a 404 from the listing, a nested route such as `/articles/{id}/similar`
 or another endpoint stays a failure): its client state remains `ok`, the article counts as unreadable, and
 the sweep continues without archive backoff. Metadata import counts
@@ -369,7 +368,7 @@ A successful poll run resets the count and article set; waiting/re-queued runs,
 operator stops and manual/benchmark runs do not affect it. Turning auto-audit on
 again clears the reason and resets the count and article set. Each article is counted once even if
 the disable write fails. The count, article set and pause reason live in memory
-and reset on restart; the saved off override survives. The sweep position also
+and reset on restart; the saved off override survives. The candidate read order also
 lives in memory and resets on restart.
 
 Registration adds no text storage. Opening or auditing loads only the latest
@@ -383,7 +382,7 @@ summaries and hashes, with full bodies only for `RECORD_FULL_EVIDENCE=true`.
 `last` (null until a cycle finishes). `last` holds RFC 3339 `started_at` and
 `finished_at`, `outcome` (`ok` or `skipped`), `reason` (a fixed label or null),
 `found`, `new`, `queued` and `unreadable`. Counts remain visible on a partial failed cycle.
-`last`, the failure counter, pause reason and sweep position reset on restart;
+`last`, the failure counter, pause reason and candidate read order reset on restart;
 the sync position, saved controls and 20-cycle history persist.
 Status also includes `polling_enabled` (the requested schedule state), `paused`,
 `running` (a cycle currently holds the lock), `next_poll_at` (ISO timestamp or null),

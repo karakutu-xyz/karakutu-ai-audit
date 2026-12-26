@@ -5,6 +5,7 @@ automatic retry eligibility is derived from saved failures. Workflow and input J
 are never updated.
 """
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 import hashlib
 import re
 from datetime import datetime, timezone
@@ -55,6 +56,38 @@ def begin_write(connection: Connection):
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     else:
         connection.exec_driver_sql(f"SELECT pg_advisory_xact_lock({WRITER_LOCK})")
+
+
+@contextmanager
+def read_snapshot(connection: Connection):
+    """Stable aggregate reads, preserving a caller-owned transaction.
+
+    An already-used PostgreSQL READ COMMITTED transaction cannot be upgraded;
+    use a separate read connection in that case, leaving the caller untouched.
+    """
+    if connection.dialect.name == "postgresql":
+        if connection.in_transaction() and connection.get_isolation_level() not in {
+                "REPEATABLE READ", "SERIALIZABLE"}:
+            with connection.engine.connect() as report_connection:
+                with read_snapshot(report_connection) as snapshot:
+                    yield snapshot
+            return
+        if not connection.in_transaction():
+            previous = connection.get_isolation_level()
+            connection.execution_options(isolation_level="REPEATABLE READ")
+            try:
+                with connection.begin():
+                    yield connection
+            finally:
+                connection.execution_options(isolation_level=previous)
+            return
+    transaction = nullcontext() if connection.in_transaction() else connection.begin()
+    with transaction:
+        if (connection.dialect.name == "sqlite"
+                and not connection.connection.driver_connection.in_transaction):
+            # Python's legacy SQLite mode does not BEGIN for SELECT statements.
+            connection.exec_driver_sql("BEGIN")
+        yield connection
 
 
 class _InsertionOrder(ColumnElement):

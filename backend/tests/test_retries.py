@@ -141,8 +141,9 @@ async def test_poller_retries_normal_path_and_budget(tmp_path, monkeypatch, enab
         original = failed(store, "ka-1", 0, monkeypatch)
         archive.version = 2
         monkeypatch.setattr(db, "now", lambda: at(2 if due else .5))
-        # Fresh work is rotated separately and must never precede a due retry.
-        poller.sweep_after = "ka-1"
+        # A due retry not read in this process must precede fresh work.
+        poller.candidate_turns = {"ka-1": 1, "ka-2": 0}
+        poller.read_turn = 1
         if not due:
             archive.items = archive.items[:1]
             # Stop the second article's fresh work to isolate the not-due assertion.
@@ -319,16 +320,16 @@ async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
                     queued.append(run.article_ref)
                     store.cancel_run(run.id)  # Free the next cycle's budget.
         assert set(archive.reads) == {"1", "2", "3"}
-        assert archive.reads[:3] == ["1", "1", "2"]
+        assert archive.reads[:3] == ["1", "2", "3"]
         assert queued == ["ka-2", "ka-3"]
-        assert list(poller.deferred_retries) == ["ka-1"]
+        assert "ka-1" in poller.tried_refs
         failed(store, "ka-1", 100, monkeypatch, origin="article")
         monkeypatch.setattr(db, "now", lambda: at(101))
         await poller.run_cycle()
-        assert not poller.deferred_retries
+        assert "ka-1" not in poller.candidate_turns
 
 
-async def test_readable_retry_leaves_deferred_sweep(tmp_path, monkeypatch):
+async def test_readable_retry_leaves_candidates(tmp_path, monkeypatch):
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
@@ -342,12 +343,15 @@ async def test_readable_retry_leaves_deferred_sweep(tmp_path, monkeypatch):
         monkeypatch.setattr(db, "now", lambda: at(2))
         archive.read_failure = True
         await poller.run_cycle()
-        assert list(poller.deferred_retries) == ["ka-1"]
+        assert "ka-1" in poller.tried_refs
         archive.read_failure = False
         app.state.article_fill_clock = lambda: float("inf")
         cycle = await poller.run_cycle()
         assert cycle["queued"] == 1
-        assert not poller.deferred_retries
+        for run in runs(app):
+            store.cancel_run(run.id)
+        await poller.run_cycle()
+        assert "ka-1" not in poller.candidate_turns
 
 
 @pytest.mark.parametrize("failure_mode", ["read", "submit"])
@@ -392,10 +396,11 @@ async def test_deferred_retry_progresses_under_continuous_intake(
                 if run.status == "queued":
                     queued.append((cycle, run.article_ref))
                     store.cancel_run(run.id)
-        assert archive.reads[:4] == ["1", "1", "2", "1"]
-        assert (3, "ka-1") in queued
+        assert archive.reads[:4] == ["1", "2", "1", "3"]
+        assert any(cycle >= 3 and ref == "ka-1" for cycle, ref in queued)
         assert any(ref != "ka-1" for _, ref in queued)
-        assert not poller.deferred_retries
+        await poller.run_cycle()
+        assert "ka-1" not in poller.candidate_turns
 
 
 @pytest.mark.parametrize("output,error,code", [
@@ -434,7 +439,7 @@ def test_api_record_identity_and_predecessor_skip_rejected_success(
         assert result["lineage"] == {"kind": "re_audit", "previous_record_id": first + ".r0"}
 
 
-async def test_deferred_fifo_bounds_wait_for_multiple_unreadable_retries(
+async def test_read_order_bounds_wait_for_multiple_unreadable_retries(
         tmp_path, monkeypatch):
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
@@ -466,11 +471,11 @@ async def test_deferred_fifo_bounds_wait_for_multiple_unreadable_retries(
             for run in runs(app):
                 if run.status == "queued":
                     store.cancel_run(run.id)
-        assert archive.reads == ["1", "1", "2", "1", "3", "2", "4", "1"]
-        assert list(poller.deferred_retries) == ["ka-2", "ka-1"]
+        assert archive.reads == ["1", "2", "3", "1", "4", "2", "5", "6"]
+        assert poller.candidate_turns["ka-1"] < poller.candidate_turns["ka-2"]
 
 
-async def test_deferred_turn_survives_continuous_new_priority_retries(
+async def test_untried_due_retries_take_priority_over_tried_work(
         tmp_path, monkeypatch):
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
@@ -487,10 +492,9 @@ async def test_deferred_turn_survives_continuous_new_priority_retries(
         monkeypatch.setattr(db, "now", lambda: at(2))
         archive.read_failure = True
         await poller.run_cycle()
-        assert list(poller.deferred_retries) == ["ka-1"]
+        assert "ka-1" in poller.tried_refs
         archive.read_failure = False
         archive.reads.clear()
-        poller.deferred_first = False  # Priority consumes this first turn.
         for cycle in range(12):
             archive.items = incoming[:cycle + 3]
             store.import_articles(archive.items)
@@ -505,13 +509,16 @@ async def test_deferred_turn_survives_continuous_new_priority_retries(
             for run in runs(app):
                 if run.status == "queued":
                     store.cancel_run(run.id)
-        assert archive.reads[:2] == ["2", "1"]
-        assert not poller.deferred_retries
+        assert archive.reads == [str(i) for i in range(2, 14)]
+        assert "ka-1" in poller.candidate_turns
+        # When untried due arrivals end, the oldest tried retry is next.
+        await poller.run_cycle()
+        assert archive.reads[-1] == "1"
 
 
-@pytest.mark.parametrize("initially_deferred", [True, False])
-async def test_locked_cooldown_does_not_spend_read_or_rotate_fifo(
-        tmp_path, monkeypatch, initially_deferred):
+@pytest.mark.parametrize("previously_tried", [True, False])
+async def test_locked_cooldown_does_not_spend_read_or_change_key(
+        tmp_path, monkeypatch, previously_tried):
     import asyncio
 
     async with service(tmp_path, auto_audit_enabled=True,
@@ -526,9 +533,8 @@ async def test_locked_cooldown_does_not_spend_read_or_rotate_fifo(
                 f"ka-{number}", store.article_for_polling(f"ka-{number}"), refresh=True)
             failed(store, f"ka-{number}", 0, monkeypatch)
         monkeypatch.setattr(db, "now", lambda: at(2))
-        poller.deferred_retries = ({"ka-1": None, "ka-2": None}
-                                   if initially_deferred else {"ka-2": None})
-        poller.deferred_first = initially_deferred
+        poller.candidate_turns = {"ka-1": 0, "ka-2": 0}
+        poller.tried_refs = {"ka-1", "ka-2"} if previously_tried else set()
         foreground_reading, finish_foreground = asyncio.Event(), asyncio.Event()
         poller_waiting = asyncio.Event()
         fill = poller.fill_archive_text
@@ -562,6 +568,86 @@ async def test_locked_cooldown_does_not_spend_read_or_rotate_fifo(
             await asyncio.gather(foreground, cycle_task, return_exceptions=True)
         assert archive.reads == ["1", "2"]
         assert cycle["queued"] == 0
-        assert list(poller.deferred_retries) == (
-            ["ka-1", "ka-2"] if initially_deferred else ["ka-2"])
-        assert poller.deferred_first is not initially_deferred
+        assert poller.read_turn == 1
+        assert poller.candidate_turns == {"ka-1": 0, "ka-2": 1}
+
+
+@pytest.mark.parametrize("unreadable_count", [1, 2, 4])
+async def test_least_recently_tried_bounds_fresh_wait_with_daily_arrivals(
+        tmp_path, monkeypatch, unreadable_count):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1,
+                       poll_interval_minutes=720) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        incoming = [{"article_id": i, "url": f"https://paper.example/fiction-{i}"}
+                    for i in range(1, 70)]
+        archive.items = incoming[:unreadable_count + 1]
+        store.import_articles(archive.items)
+        workflow(store)
+        for number in range(1, unreadable_count + 1):
+            await poller.fill_archive_text(
+                f"ka-{number}", store.article_for_polling(f"ka-{number}"), refresh=True)
+            failed(store, f"ka-{number}", 0, monkeypatch)
+        read = archive.get_article
+        target = str(unreadable_count + 1)
+        target_failed = False
+
+        async def unreadable(article_id):
+            nonlocal target_failed
+            if int(article_id) <= unreadable_count or (article_id == target and not target_failed):
+                archive.reads.append(article_id)
+                target_failed |= article_id == target
+                return None
+            return await read(article_id)
+
+        archive.get_article = unreadable
+        archive.reads.clear()
+        target_reads = []
+        for cycle in range(64):
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + 12 * cycle))
+            app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
+            arrival_offset = unreadable_count if unreadable_count > 1 else 0
+            archive.items = incoming[:unreadable_count + 1
+                                     + max(0, cycle - arrival_offset) // 2]
+            before = len(archive.reads)
+            await poller.run_cycle()
+            if target in archive.reads[before:]:
+                target_reads.append(cycle)
+            assert len(archive.reads) - before <= 1
+            for run in runs(app):
+                if run.status == "queued":
+                    store.cancel_run(run.id)
+        assert len(target_reads) == 2
+        assert target_reads[0] <= unreadable_count
+        assert target_reads[1] - target_reads[0] <= unreadable_count + 1
+        assert any(run.article_ref == f"ka-{target}" and run.status == "cancelled"
+                   for run in runs(app))
+
+
+async def test_returning_due_retry_already_read_has_no_untried_priority(tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        incoming = list(archive.items)
+        archive.items = incoming[:2]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text("ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        await poller.run_cycle()
+        retry = next(run for run in runs(app) if run.status == "queued")
+        store.fail_run(retry.id, "audit_failed")
+        monkeypatch.setattr(db, "now", lambda: at(3))
+        archive.items = incoming[:3]
+        await poller.run_cycle()  # Retry is not due; fresh article 3 arrives behind 2.
+        assert "ka-1" not in poller.candidate_turns
+        for run in runs(app):
+            if run.status == "queued":
+                store.cancel_run(run.id)
+        monkeypatch.setattr(db, "now", lambda: at(25))
+        archive.reads.clear()
+        await poller.run_cycle()
+        assert archive.reads == ["3"]  # Waiting fresh work precedes the returning retry.

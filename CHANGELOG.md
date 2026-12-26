@@ -18,8 +18,10 @@
   the failure breaker counts each article once per streak. Expose durable retry
   state on articles and unaudited decision aggregates. Only succeeded audits can
   become consumer records or lineage, and the record schema enforces alert rules
-  and real verdicts. Deferred retries alternate a separate FIFO with fresh intake
-  so neither starves under continuous arrivals. Rejected verdicts and leftover errors have
+  and real verdicts. Fresh intake and tried retries share one least-recently-tried
+  queue so a temporary text failure cannot strand older work behind continuous arrivals.
+  Agreement reports use persisted flags and one stable database snapshot for
+  succeeded and unaudited counts. Rejected verdicts and leftover errors have
   no record identity or lineage, and polling reads skip historical run payloads.
   A manual run still works at any time and ends the automatic schedule.
 - Preserve queued automatic audits across graceful restarts when their workflow
