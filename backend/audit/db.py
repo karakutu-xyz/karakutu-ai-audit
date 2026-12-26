@@ -534,8 +534,12 @@ class PromptStoreError(ValueError):
 
 
 ERRORS = {
-    "interrupted": "The service stopped before this audit completed. Submit a new run to retry.",
-    "audit_failed": "The audit could not be completed. Submit a new run to retry.",
+    "interrupted": ("The service stopped before this audit completed. "
+                    "Automatic audits are retried on a schedule; "
+                    "a manual run replaces that schedule."),
+    "audit_failed": ("The audit could not be completed. "
+                     "Automatic audits are retried on a schedule; "
+                     "a manual run replaces that schedule."),
     "cancelled": ("A person stopped this audit before it finished. "
                   "Submit a new run to retry."),
 }
@@ -961,6 +965,15 @@ class Store:
             return {"items": items, "total": total, "limit": limit, "offset": offset,
                     "needs_human_check_count": alert_count}
 
+    def article_for_polling(self, ref: str) -> dict | None:
+        """Current article text/identity only, without historical run payloads."""
+        with Session(self.engine) as session:
+            row = session.execute(select(
+                ArticleRow.ref, ArticleRow.url, ArticleRow.category,
+                ArticleRow.archive_id, ArticleRow.content,
+            ).where(ArticleRow.ref == ref)).mappings().one_or_none()
+            return dict(row) if row is not None else None
+
     def article(self, ref: str) -> dict | None:
         from audit.run_summary import summarize_run
         with Session(self.engine) as session:
@@ -1013,7 +1026,9 @@ class Store:
 
     def automatic_attempt_allowed(self, ref: str, at: str | None = None) -> bool:
         with Session(self.engine) as session:
-            article = session.get(ArticleRow, ref)
+            article = session.execute(select(
+                ArticleRow.ref, ArticleRow.category, ArticleRow.archive_id,
+            ).where(ArticleRow.ref == ref)).one_or_none()
             return article is not None and self._automatic_attempt_allowed(session, article, at)
 
     def active_poll_runs(self) -> int:

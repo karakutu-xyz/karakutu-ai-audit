@@ -471,8 +471,7 @@
         "LIKELY_MOVED",
         "FOUND_ONLINE",
         "POSSIBLE_CENSORSHIP",
-        "INCONCLUSIVE",
-        "AUDIT_FAILED"
+        "INCONCLUSIVE"
       ],
       "title": "Verdict",
       "type": "string"
@@ -627,14 +626,7 @@
       "type": "array"
     },
     "verdict": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Verdict"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/Verdict"
     }
   },
   "required": [

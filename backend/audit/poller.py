@@ -106,6 +106,7 @@ class ArchivePoller:
         # unreadable older articles cannot use up every cycle's reads.
         # This position lives in memory and resets on restart.
         self.sweep_after = None
+        self.deferred_retries: set[str] = set()
         self.cycle_lock = asyncio.Lock()
 
     @property
@@ -473,13 +474,18 @@ class ArchivePoller:
         attempts, reads = 0, 0
         read_limit = values.auto_audit_max_per_poll
         due_retries, fresh = await store_in_thread(store.automatic_candidates)
+        self.deferred_retries.intersection_update(due_retries)
+        priority = [ref for ref in due_retries if ref not in self.deferred_retries]
+        rotating = sorted(fresh + [ref for ref in due_retries
+                                   if ref in self.deferred_retries], key=sweep_key)
         if self.sweep_after is not None:
             # Same order as the store query: archive id in numeric order, then ref.
             after = sweep_key(self.sweep_after)
-            fresh = ([ref for ref in fresh if sweep_key(ref) > after]
-                     + [ref for ref in fresh if sweep_key(ref) <= after])
-        candidates = due_retries + fresh
-        fresh_refs = set(fresh)
+            rotating = ([ref for ref in rotating if sweep_key(ref) > after]
+                        + [ref for ref in rotating if sweep_key(ref) <= after])
+        candidates = priority + rotating
+        rotating_refs = set(rotating)
+        due_refs = set(due_retries)
         last_tried = self.sweep_after
         self.sweep_after = None
         # Each cycle bounds reads by the batch size. Unreadable texts can leave
@@ -501,10 +507,10 @@ class ArchivePoller:
                 if self.state.queue_paused:
                     self.sweep_after = last_tried
                     return "queue_paused"
-                article = store.article(ref)
+                article = store.article_for_polling(ref)
                 if article is None:
                     attempts += 1
-                    last_tried = ref if ref in fresh_refs else last_tried
+                    last_tried = ref if ref in rotating_refs else last_tried
                     continue
                 retry_at = self.state.article_fill_attempts.get(
                     (ref, article["url"]))
@@ -516,19 +522,21 @@ class ArchivePoller:
                     continue
                 attempts += 1
                 reads += 1
-                last_tried = ref if ref in fresh_refs else last_tried
+                last_tried = ref if ref in rotating_refs else last_tried
                 identity = (ref, article["url"])
                 failures = self.state.article_fill_failures.get(identity, 0)
                 refreshed, state = await self.own_read(
                     self.fill_archive_text, ref, article, refresh=True)
                 if refreshed is None or not refreshed["content"].strip():
                     cycle["unreadable"] += 1
+                    if ref in due_refs:
+                        self.deferred_retries.add(ref)
                     if state in ARCHIVE_FAILURES:
-                        # Stop on archive refusal. Rotate fresh work only; due
-                        # retries retain their deadline order on the next cycle.
+                        # Stop on archive refusal; defer this retry next cycle.
                         self.sweep_after = last_tried
                         return state
                     continue
+                self.deferred_retries.discard(ref)
                 async with self.state.article_lock:
                     if (self.model_signature is not None
                             and self.model_signature() != self.checked_models):
@@ -552,7 +560,7 @@ class ArchivePoller:
                         self.sweep_after = last_tried
                         self.queue_stop = "batch_running"
                         break
-                    article = store.article(ref)
+                    article = store.article_for_polling(ref)
                     if (article is None or article["category"] != "live"
                             or not article["content"].strip()
                             or not store.automatic_attempt_allowed(ref)):
@@ -569,6 +577,8 @@ class ArchivePoller:
                         # a run. Count it, apply the read-failure cooldown and
                         # continue so it cannot block later candidates.
                         cycle["unreadable"] += 1
+                        if ref in due_refs:
+                            self.deferred_retries.add(ref)
                         # The refresh cleared the failure counter; retain
                         # earlier failures when saved data cannot be submitted.
                         archive_text_failed(
@@ -576,6 +586,7 @@ class ArchivePoller:
                             previous_failures=(
                                 failures if article["url"] == identity[1] else 0))
                         continue
+                    self.deferred_retries.discard(ref)
                     cycle["queued"] += 1
         except (Exception, asyncio.CancelledError):
             self.sweep_after = last_tried

@@ -250,14 +250,20 @@ older work finishes during it. Each cycle also allows at most N archive text rea
 and 2×N candidate attempts outside cooldown, including failed or empty reads.
 Candidates in cooldown consume neither a read nor an attempt, allowing later
 candidates to progress. When a sweep stops on the read or attempt limit or fills
-the queue budget (`batch_queued`), the next cycle rotates only the fresh candidates
-after the last fresh candidate it tried and wraps around, so unreadable
-older articles cannot use up every cycle's reads. A run of N unreadable texts can
-therefore leave one cycle with nothing queued; the next cycle continues after them.
+the queue budget (`batch_queued`), the next cycle rotates fresh candidates together
+with due retries whose text read or submission failed in an earlier cycle, after
+the last candidate tried in that rotation, in the same numeric archive-id order.
+Untried due retries retain priority, so unreadable older retries cannot block other
+retries or fresh articles. A deferred retry leaves that set after a successful
+read (and re-enters on submission failure), queueing, or when it is no longer due.
+The deferred set lives in memory and resets on restart. A run of N unreadable
+texts can therefore leave one cycle with nothing queued; later cycles continue
+through the rotating candidates.
 Running out of candidates (`no_more_candidates`) resets that sweep position.
 Early exits, including store/read exceptions and cancellation, retain the last
-candidate tried, or the previous position if none was tried. The sweep position
-lives in memory and resets on restart.
+candidate tried, or the previous position if none was tried. Polling and refresh
+checks read only current article identity and text; historical run payloads remain
+on the API detail path. The sweep position lives in memory and resets on restart.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
 `reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
 `decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing

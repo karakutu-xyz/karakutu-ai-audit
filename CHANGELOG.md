@@ -17,7 +17,10 @@
   `retries_exhausted` locally. Due retries take priority within existing limits;
   the failure breaker counts each article once per streak. Expose durable retry
   state on articles and unaudited decision aggregates. Only succeeded audits can
-  become consumer records or lineage, and the record schema enforces alert rules.
+  become consumer records or lineage, and the record schema enforces alert rules
+  and real verdicts. Unreadable due retries rotate with fresh intake so they cannot
+  starve other work, and polling reads skip historical run payloads. A manual run
+  still works at any time and ends the automatic schedule.
 - Preserve queued automatic audits across graceful restarts when their workflow
   is still current; withdraw stale work for fresh intake. Wait through model
   outages with bounded re-queues, and persistently pause auto-audit after three

@@ -946,7 +946,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                         stored = app.state.store.fill_article(
                             ref, record, expected_url=result["url"],
                             expected_archive_id=result["archive_id"], refresh=refresh)
-                        readable = stored and bool(article_or_404(ref)["content"].strip())
+                        current = app.state.store.article_for_polling(ref) if stored else None
+                        readable = current is not None and bool(current["content"].strip())
                 except Exception:
                     # Keep saved metadata without exposing upstream content/errors.
                     pass
@@ -959,7 +960,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                         archive_text_failed(app.state, identity)
                 if refresh and not stored:
                     return None
-            result = article_or_404(ref)
+            result = (app.state.store.article_for_polling(ref) if refresh
+                      else article_or_404(ref))
         elif refresh:
             return None
         return result

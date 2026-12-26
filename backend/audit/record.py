@@ -486,6 +486,9 @@ def build_record(run, workflow, *, article_ref=None, archive_id=None, revision=0
         raise RecordError("not_finished")
     if not _has_result(run):
         raise RecordError("no_output")
+    if run["output"].get("verdict") not in {
+            verdict.value for verdict in Verdict if verdict != Verdict.AUDIT_FAILED}:
+        raise RecordError("invalid_verdict")
     if workflow is None or workflow.get("id") != run["workflow_id"]:
         raise RecordError("workflow_mismatch")
     for key in ("created_at", "finished_at"):
@@ -513,6 +516,9 @@ def record_json_schema() -> dict:
     run["origin"] = {"type": "string", "enum": ["api", "webhook", "article", "poll"]}
     run["finished_at"] = TypeAdapter(DateTime).json_schema()
     schema["properties"]["error"] = {"type": "null"}
+    schema["$defs"]["Verdict"]["enum"] = [
+        verdict.value for verdict in Verdict if verdict != Verdict.AUDIT_FAILED]
+    schema["properties"]["verdict"] = {"$ref": "#/$defs/Verdict"}
     schema["allOf"] = [{
         "if": {"anyOf": [
             {"properties": {"verdict": {"enum": sorted(ALERT_VERDICTS)}}},

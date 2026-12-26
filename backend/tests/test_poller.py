@@ -2569,7 +2569,7 @@ async def test_sweep_keeps_position_on_exception(
         poller, store = app.state.poller, app.state.store
         poller.sweep_after = "ka-3"
         archive.empty = True
-        article = store.article
+        article = store.article_for_polling
 
         def fail_candidate(ref):
             if ref == ("ka-5" if after_read else "ka-4"):
@@ -2578,7 +2578,7 @@ async def test_sweep_keeps_position_on_exception(
                 raise RuntimeError("PRIVATE store failure")
             return article(ref)
 
-        monkeypatch.setattr(store, "article", fail_candidate)
+        monkeypatch.setattr(store, "article_for_polling", fail_candidate)
         if cancelled:
             with pytest.raises(asyncio.CancelledError):
                 await poller.run_cycle()

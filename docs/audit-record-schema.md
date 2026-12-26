@@ -128,10 +128,12 @@ checks record eligibility, workflow identity, timestamps and lineage, then deleg
 to that builder with the supplied secrets.
 
 The refusal codes are `not_live`, `not_finished`, `no_output`, `workflow_mismatch`,
-`invalid_timestamp`, `invalid_lineage`, `credential_detected`, `secret_detected`,
-`too_large`, and `invalid_result` (the projection cannot satisfy the shared model).
+`invalid_timestamp`, `invalid_verdict`, `invalid_lineage`, `credential_detected`,
+`secret_detected`, `too_large`, and `invalid_result` (the projection cannot satisfy
+the shared model).
 Failed, interrupted and other non-succeeded runs return `not_finished`. A succeeded
-run without output returns `no_output`. API result refusals return HTTP 409
+run without output returns `no_output`; a missing or `AUDIT_FAILED` output verdict
+returns `invalid_verdict`. API result refusals return HTTP 409
 `result_withheld` with the fixed reason and run ID; details remain available.
 
 Credential-like keys (`authorization`, `cookie`, `api_key`, `token`, `wallet`, `jwk`,
@@ -195,8 +197,9 @@ bytes already held in permanent storage.
 Version 2 is a new major contract. Version 2.1 adds the required `experimental` and
 `needs_human_check` fields; no 2.0 record was ever posted, so the v2 schema file describes
 2.1 only. Before any 2.1 record was posted, records were narrowed to succeeded runs:
-`run.status` is always `succeeded` and `error` always null, and the schema encodes the
-`needs_human_check` rule. Version 1 was never posted and is removed outright;
+`run.status` is always `succeeded`, `error` always null, and `verdict` a real
+verdict (neither null nor `AUDIT_FAILED`). The API result remains nullable.
+The schema also encodes the `needs_human_check` rule. Version 1 was never posted and is removed outright;
 there is no compatibility serializer or parallel old schema. A future major change that
 removes or changes fields needs a new schema file and `$id`. A minor change can add
 optional fields within the major version; consumers validating closed objects must

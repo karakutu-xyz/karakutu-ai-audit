@@ -274,3 +274,77 @@ async def test_executed_retries_share_one_breaker_article(tmp_path, monkeypatch)
             assert poller.consecutive_run_failures == 1
             assert poller.failure_article_refs == {"ka-1"}
         assert store.article("ka-1")["retry"]["state"] == "exhausted"
+
+
+@pytest.mark.parametrize("failure_mode", ["read", "submit"])
+async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
+        tmp_path, monkeypatch, failure_mode):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1,
+                       poll_interval_minutes=1440) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        archive.items = archive.items[:3]
+        store.import_articles(archive.items)
+        workflow(store)
+        for number in (1, 2):
+            await poller.fill_archive_text(
+                f"ka-{number}", store.article_for_polling(f"ka-{number}"), refresh=True)
+            failed(store, f"ka-{number}", number - 1, monkeypatch)
+        read, submit = archive.get_article, poller.submit
+
+        async def unreadable(article_id):
+            if article_id == "1" and failure_mode == "read":
+                archive.reads.append(article_id)
+                return None
+            return await read(article_id)
+
+        def submit_or_fail(*args, **kwargs):
+            if kwargs["article_ref"] == "ka-1" and failure_mode == "submit":
+                raise ValueError("fabricated unusable metadata")
+            return submit(*args, **kwargs)
+
+        archive.get_article = unreadable
+        poller.submit = submit_or_fail
+        archive.reads.clear()
+        queued = []
+        # No polling/refresh check may load API detail or historical run JSON.
+        monkeypatch.setattr(store, "article", lambda ref: pytest.fail("loaded detail"))
+        for cycle in range(4):
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(24 * (cycle + 1)))
+            app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
+            await poller.run_cycle()
+            for run in runs(app):
+                if run.status == "queued":
+                    queued.append(run.article_ref)
+                    store.cancel_run(run.id)  # Free the next cycle's budget.
+        assert set(archive.reads) == {"1", "2", "3"}
+        assert archive.reads[:2] == ["1", "2"]
+        assert queued == ["ka-2", "ka-3"]
+        assert poller.deferred_retries == {"ka-1"}
+        failed(store, "ka-1", 100, monkeypatch, origin="article")
+        monkeypatch.setattr(db, "now", lambda: at(101))
+        await poller.run_cycle()
+        assert not poller.deferred_retries
+
+
+async def test_readable_retry_leaves_deferred_sweep(tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        archive.items = archive.items[:1]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text(
+            "ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        archive.read_failure = True
+        await poller.run_cycle()
+        assert poller.deferred_retries == {"ka-1"}
+        archive.read_failure = False
+        app.state.article_fill_clock = lambda: float("inf")
+        cycle = await poller.run_cycle()
+        assert cycle["queued"] == 1
+        assert not poller.deferred_retries

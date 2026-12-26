@@ -624,3 +624,17 @@ async def test_schema_enforces_alert_rule(finished_run, validator, verdict, flag
     assert not validator.is_valid({**record, "needs_human_check": not expected})
     assert not validator.is_valid({**record, "error": {
         "code": "audit_failed", "message": "Fixed failure."}})
+
+
+@pytest.mark.parametrize("verdict", ["AUDIT_FAILED", None])
+async def test_consumer_record_rejects_failed_or_missing_verdict(
+        finished_run, validator, verdict):
+    run, workflow = finished_run
+    record = build_record(run, workflow)
+    changed = {**record, "verdict": verdict, "needs_human_check": False}
+    assert not validator.is_valid(changed)
+    # The API result contract remains nullable and supports failed verdicts.
+    AuditResult.model_validate(changed)
+    run["output"]["verdict"] = verdict
+    with pytest.raises(RecordError, match="^invalid_verdict$"):
+        build_record(run, workflow)
