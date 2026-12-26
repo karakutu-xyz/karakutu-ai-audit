@@ -406,6 +406,11 @@ def test_record_lineage_selects_only_latest_eligible_id(database_url):
         saved(4, state="failed", error={"code": "interrupted", "message": "Fixed interruption."})
         saved(5, state="cancelled")
         saved(6)  # No stored result.
+        rejected = [saved(6, output=output, error=error) for output, error in [
+            ({}, None), ({"verdict": "AUDIT_FAILED"}, None),
+            ({"verdict": []}, None), ({"verdict": {}}, None),
+            ({"verdict": "INCONCLUSIVE"}, {"code": "interrupted"}),
+        ]]
         current = saved(7, output={"verdict": "INCONCLUSIVE"})
         saved(8, output={"verdict": "INCONCLUSIVE"})  # A later run is never an ancestor.
         saved(7, output={"verdict": "INCONCLUSIVE"})  # Equal creation times are not earlier.
@@ -418,8 +423,12 @@ def test_record_lineage_selects_only_latest_eligible_id(database_url):
         assert store.previous_record_run_id(current) == first["id"]
         assert len(statements) == 1
         projection = statements[0].split("FROM", 1)[0].strip()
-        assert projection == "SELECT runs.id"
+        assert projection.startswith("SELECT runs.id, runs.status,")
+        assert "runs.input" not in projection and "runs.steps" not in projection
+        assert ", runs.output," not in projection and ", runs.error," not in projection
         event.remove(store.engine, "before_cursor_execute", capture)
+        for row in rejected:
+            assert store.previous_record_run_id(row) is None
         assert store.previous_record_run_id(first) is None
         assert store.previous_record_run_id(previous) is None
         assert store.previous_record_run_id({**current, "article_ref": None}) is None

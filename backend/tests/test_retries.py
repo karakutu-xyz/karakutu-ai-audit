@@ -321,7 +321,7 @@ async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
         assert set(archive.reads) == {"1", "2", "3"}
         assert archive.reads[:2] == ["1", "2"]
         assert queued == ["ka-2", "ka-3"]
-        assert poller.deferred_retries == {"ka-1"}
+        assert list(poller.deferred_retries) == ["ka-1"]
         failed(store, "ka-1", 100, monkeypatch, origin="article")
         monkeypatch.setattr(db, "now", lambda: at(101))
         await poller.run_cycle()
@@ -342,9 +342,129 @@ async def test_readable_retry_leaves_deferred_sweep(tmp_path, monkeypatch):
         monkeypatch.setattr(db, "now", lambda: at(2))
         archive.read_failure = True
         await poller.run_cycle()
-        assert poller.deferred_retries == {"ka-1"}
+        assert list(poller.deferred_retries) == ["ka-1"]
         archive.read_failure = False
         app.state.article_fill_clock = lambda: float("inf")
         cycle = await poller.run_cycle()
         assert cycle["queued"] == 1
         assert not poller.deferred_retries
+
+
+@pytest.mark.parametrize("failure_mode", ["read", "submit"])
+async def test_deferred_retry_progresses_under_continuous_intake(
+        tmp_path, monkeypatch, failure_mode):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        incoming = list(archive.items)
+        archive.items = incoming[:1]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text(
+            "ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        read, submit = archive.get_article, poller.submit
+        readable = False
+
+        async def read_or_fail(article_id):
+            if article_id == "1" and not readable and failure_mode == "read":
+                archive.reads.append(article_id)
+                return None
+            return await read(article_id)
+
+        def submit_or_fail(*args, **kwargs):
+            if kwargs["article_ref"] == "ka-1" and not readable and failure_mode == "submit":
+                raise ValueError("Fabricated metadata failure")
+            return submit(*args, **kwargs)
+
+        archive.get_article, poller.submit = read_or_fail, submit_or_fail
+        archive.reads.clear()
+        queued = []
+        for cycle in range(6):
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + cycle))
+            app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
+            archive.items = incoming[:cycle + 2]  # One newer article every cycle.
+            if cycle == 3:
+                readable = True
+            await poller.run_cycle()
+            for run in runs(app):
+                if run.status == "queued":
+                    queued.append((cycle, run.article_ref))
+                    store.cancel_run(run.id)
+        assert archive.reads[:4] == ["1", "1", "2", "1"]
+        assert (3, "ka-1") in queued
+        assert any(ref != "ka-1" for _, ref in queued)
+        assert not poller.deferred_retries
+
+
+@pytest.mark.parametrize("output,error,code", [
+    ({}, None, "invalid_verdict"),
+    ({"verdict": "MOVED"}, {"code": "interrupted", "message": "Fixed error."}, "run_error"),
+])
+def test_api_record_identity_and_predecessor_skip_rejected_success(
+        tmp_path, monkeypatch, output, error, code):
+    from audit.record import RecordError, build_record
+
+    with TestClient(create_app(settings(tmp_path), FakeEngine())) as client:
+        store = client.app.state.store
+        workflow(store)
+        article(store, 1)
+
+        def complete(hour, response):
+            monkeypatch.setattr(db, "now", lambda: at(hour))
+            run = store.create_run(workflow_id="wf_test", category="live", origin="article",
+                                   input={}, article_ref="ka-1")
+            store.complete_run(run["id"], {"response": response})
+            return run["id"]
+
+        first = complete(0, {"verdict": "MOVED"})
+        rejected = complete(1, output)
+        if error is not None:
+            store._update(rejected, statuses=("succeeded",), error=error)
+        response = client.get(f"/api/runs/{rejected}")
+        assert response.status_code == 200
+        result = response.json()
+        assert result["verdict"] == output.get("verdict")
+        assert result["record_id"] is result["lineage"] is None
+        with pytest.raises(RecordError, match=f"^{code}$"):
+            build_record(store.run(rejected), store.workflow("wf_test"))
+        following = complete(2, {"verdict": "MOVED"})
+        result = client.get(f"/api/runs/{following}").json()
+        assert result["lineage"] == {"kind": "re_audit", "previous_record_id": first + ".r0"}
+
+
+async def test_deferred_fifo_bounds_wait_for_multiple_unreadable_retries(
+        tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        incoming = list(archive.items)
+        archive.items = incoming[:2]
+        store.import_articles(archive.items)
+        workflow(store)
+        for number in (1, 2):
+            await poller.fill_archive_text(
+                f"ka-{number}", store.article_for_polling(f"ka-{number}"), refresh=True)
+            failed(store, f"ka-{number}", 0, monkeypatch)
+        read = archive.get_article
+
+        async def unreadable(article_id):
+            if article_id in {"1", "2"}:
+                archive.reads.append(article_id)
+                return None
+            return await read(article_id)
+
+        archive.get_article = unreadable
+        archive.reads.clear()
+        for cycle in range(8):
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + cycle))
+            app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
+            archive.items = incoming[:cycle + 3]
+            await poller.run_cycle()
+            for run in runs(app):
+                if run.status == "queued":
+                    store.cancel_run(run.id)
+        assert archive.reads == ["1", "2", "3", "1", "4", "2", "5", "1"]
+        assert list(poller.deferred_retries) == ["ka-2", "ka-1"]

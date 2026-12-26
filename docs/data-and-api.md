@@ -250,19 +250,22 @@ older work finishes during it. Each cycle also allows at most N archive text rea
 and 2×N candidate attempts outside cooldown, including failed or empty reads.
 Candidates in cooldown consume neither a read nor an attempt, allowing later
 candidates to progress. When a sweep stops on the read or attempt limit or fills
-the queue budget (`batch_queued`), the next cycle rotates fresh candidates together
-with due retries whose text read or submission failed in an earlier cycle, after
-the last candidate tried in that rotation, in the same numeric archive-id order.
-Untried due retries retain priority, so unreadable older retries cannot block other
-retries or fresh articles. A deferred retry leaves that set after a successful
-read (and re-enters on submission failure), queueing, or when it is no longer due.
-The deferred set lives in memory and resets on restart. A run of N unreadable
-texts can therefore leave one cycle with nothing queued; later cycles continue
-through the rotating candidates.
+the queue budget (`batch_queued`), the next cycle rotates only fresh candidates
+from the last fresh candidate tried, in the same numeric archive-id order.
+Untried due retries always come first. Due retries whose read or submission failed
+enter a separate in-memory FIFO. Retrying one moves it to the back; it leaves on
+successful read and queueing, or when no longer due. Each cycle with deferred
+retries flips their placement: before fresh candidates on one cycle, after fresh
+candidates on the next. With batch size one, deferred retries get a read within
+about twice the FIFO length even under continuous fresh intake, and fresh intake
+gets at least every other cycle once untried due retries have been tried.
+Cooldown skips consume neither reads nor attempts and do not move the FIFO.
+The FIFO and placement toggle reset on restart. A run of N unreadable texts can
+leave a cycle with nothing queued; later cycles continue through the candidates.
 Running out of candidates (`no_more_candidates`) resets that sweep position.
 Early exits, including store/read exceptions and cancellation, retain the last
-candidate tried, or the previous position if none was tried. Polling and refresh
-checks read only current article identity and text; historical run payloads remain
+fresh candidate tried, or the previous position if no fresh candidate was tried.
+Polling and refresh checks read only current article identity and text; historical run payloads remain
 on the API detail path. The sweep position lives in memory and resets on restart.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
 `reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
@@ -914,7 +917,12 @@ lean `AuditResult` defined in [the v2 result contract](audit-record-schema.md).
 metadata with a workflow pointer, nullable verdict, bounded findings, classification,
 stage summaries and typed evidence. It has no article text, input, steps, prompts or
 model calls. Submission returns 202 with queued metadata under `run`, `record_id: null`,
-`verdict: null` and `stages: []`. Clients navigate using `run.id`.
+`verdict: null` and `stages: []`. Clients navigate using `run.id`. Record identity
+and lineage require a succeeded run with no error, output present and a real
+verdict (excluding `AUDIT_FAILED`).
+Exports refuse missing, failed or malformed verdicts with `invalid_verdict`, and
+succeeded runs carrying a non-null error with `run_error`. Predecessor selection
+skips these runs; the API result verdict remains nullable.
 
 Every result route can instead return **409** with
 `{"error": {"code": "result_withheld", "reason": "<fixed refusal code>", "run_id": "<id>"}}`.

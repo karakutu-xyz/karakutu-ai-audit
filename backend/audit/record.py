@@ -155,7 +155,8 @@ class AuditResult(FixedObject):
 
 RecordErrorCode = Literal[
     "not_live", "not_finished", "no_output", "workflow_mismatch", "invalid_timestamp",
-    "invalid_lineage", "credential_detected", "secret_detected", "too_large", "invalid_result",
+    "invalid_verdict", "run_error", "invalid_lineage", "credential_detected",
+    "secret_detected", "too_large", "invalid_result",
 ]
 
 
@@ -366,9 +367,25 @@ def _has_result(run):
     return run.get("output") is not None
 
 
+def record_refusal(run) -> RecordErrorCode | None:
+    """Shared eligibility for record identity, export and predecessor selection."""
+    if run["status"] != "succeeded":
+        return "not_finished"
+    if run.get("error") is not None:
+        return "run_error"
+    if not _has_result(run):
+        return "no_output"
+    output = run["output"]
+    verdict = output.get("verdict") if isinstance(output, dict) else None
+    if not isinstance(verdict, str) or verdict not in {
+            item.value for item in Verdict if item != Verdict.AUDIT_FAILED}:
+        return "invalid_verdict"
+    return None
+
+
 def _recordable(run):
     return (run["category"] == "live" and run["status"] == "succeeded"
-            and bool(run.get("finished_at")) and _has_result(run)
+            and bool(run.get("finished_at")) and record_refusal(run) is None
             # Seed fixtures have descriptive IDs and cannot be portable records.
             and re.fullmatch(r"run_[0-9a-f]{32}", run["id"]) is not None)
 
@@ -484,11 +501,8 @@ def build_record(run, workflow, *, article_ref=None, archive_id=None, revision=0
         raise RecordError("not_live")
     if run["status"] != "succeeded" or not run.get("finished_at"):
         raise RecordError("not_finished")
-    if not _has_result(run):
-        raise RecordError("no_output")
-    if run["output"].get("verdict") not in {
-            verdict.value for verdict in Verdict if verdict != Verdict.AUDIT_FAILED}:
-        raise RecordError("invalid_verdict")
+    if refusal := record_refusal(run):
+        raise RecordError(refusal)
     if workflow is None or workflow.get("id") != run["workflow_id"]:
         raise RecordError("workflow_mismatch")
     for key in ("created_at", "finished_at"):

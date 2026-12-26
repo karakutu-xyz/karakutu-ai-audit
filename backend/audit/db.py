@@ -30,6 +30,7 @@ from sqlalchemy.sql.expression import ColumnElement
 from audit.config import database_backend
 from audit.domain import ALERT_VERDICTS, needs_human_check
 from audit.retries import retry_due, retry_state
+from audit.record import record_refusal
 
 
 def now() -> str:
@@ -870,14 +871,29 @@ class Store:
         if (run["category"] != "live" or not run.get("article_ref")
                 or run["status"] != "succeeded" or not run.get("finished_at")):
             return None
+        if record_refusal(run) is not None:
+            return None
         with Session(self.engine) as session:
-            return session.scalar(select(Run.id).where(
+            # Project eligibility metadata, never historical input/steps or full
+            # output/error JSON. Scalar extraction works on both storage dialects.
+            rows = session.execute(select(
+                Run.id, Run.status,
+                (Run.error.is_not(None) & (cast(Run.error, Text) != "null")),
+                (Run.output.is_not(None) & (cast(Run.output, Text) != "null")),
+                Run.output["verdict"].as_string(),
+            ).where(
                 Run.article_ref == run["article_ref"], Run.category == "live",
                 Run.status == "succeeded", Run.finished_at.is_not(None),
                 Run.created_at < run["created_at"],
-                Run.id.not_like("run_demo_%"),
-                Run.output.is_not(None), cast(Run.output, Text) != "null",
-            ).order_by(Run.created_at.desc(), Run.id.desc()).limit(1))
+            ).order_by(Run.created_at.desc(), Run.id.desc()).execution_options(yield_per=1))
+            for run_id, status, has_error, has_output, verdict in rows:
+                if (re.fullmatch(r"run_[0-9a-f]{32}", run_id) is not None
+                        and record_refusal({"status": status,
+                                            "error": True if has_error else None,
+                                            "output": {"verdict": verdict}
+                                            if has_output else None}) is None):
+                    return run_id
+        return None
 
     def runs(self, *, category: str | None = None, limit: int = 50, offset: int = 0,
              verdict: str | None = None, workflow_id: str | None = None,

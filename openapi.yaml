@@ -2283,6 +2283,8 @@ components:
             - no_output
             - workflow_mismatch
             - invalid_timestamp
+            - invalid_verdict
+            - run_error
             - invalid_lineage
             - credential_detected
             - secret_detected

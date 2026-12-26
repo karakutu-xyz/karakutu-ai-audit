@@ -638,3 +638,45 @@ async def test_consumer_record_rejects_failed_or_missing_verdict(
     run["output"]["verdict"] = verdict
     with pytest.raises(RecordError, match="^invalid_verdict$"):
         build_record(run, workflow)
+
+
+@pytest.mark.parametrize("verdict", [[], {}, ["MOVED"], {"value": "MOVED"}])
+async def test_invalid_verdict_types_have_declared_refusal(finished_run, verdict):
+    from typing import get_args
+    from audit.record import RecordErrorCode
+
+    run, workflow = finished_run
+    run["output"]["verdict"] = verdict
+    with pytest.raises(RecordError) as error:
+        build_record(run, workflow)
+    assert error.value.code == "invalid_verdict"
+    assert error.value.code in get_args(RecordErrorCode)
+
+
+async def test_succeeded_run_with_error_has_no_record(finished_run):
+    from typing import get_args
+    from audit.record import RecordErrorCode
+
+    run, workflow = finished_run
+    validator = Draft202012Validator(record_json_schema())
+    record = build_record(run, workflow)
+    assert validator.is_valid(record)
+    run["error"] = {"code": "interrupted", "message": "Fixed interruption."}
+    assert not validator.is_valid({**record, "error": run["error"]})
+    result = build_result(run)
+    assert result["record_id"] is result["lineage"] is None
+    assert not validator.is_valid(result)
+    with pytest.raises(RecordError) as error:
+        build_record(run, workflow)
+    assert error.value.code == "run_error"
+    assert error.value.code in get_args(RecordErrorCode)
+
+
+async def test_empty_succeeded_response_has_no_record(finished_run):
+    run, workflow = finished_run
+    run["output"] = {}
+    result = build_result(run)
+    assert result["verdict"] is None
+    assert result["record_id"] is result["lineage"] is None
+    with pytest.raises(RecordError, match="^invalid_verdict$"):
+        build_record(run, workflow)

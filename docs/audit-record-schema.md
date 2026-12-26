@@ -128,12 +128,16 @@ checks record eligibility, workflow identity, timestamps and lineage, then deleg
 to that builder with the supplied secrets.
 
 The refusal codes are `not_live`, `not_finished`, `no_output`, `workflow_mismatch`,
-`invalid_timestamp`, `invalid_verdict`, `invalid_lineage`, `credential_detected`,
+`invalid_timestamp`, `invalid_verdict`, `run_error`, `invalid_lineage`, `credential_detected`,
 `secret_detected`, `too_large`, and `invalid_result` (the projection cannot satisfy
 the shared model).
 Failed, interrupted and other non-succeeded runs return `not_finished`. A succeeded
-run without output returns `no_output`; a missing or `AUDIT_FAILED` output verdict
-returns `invalid_verdict`. API result refusals return HTTP 409
+run carrying a non-null error returns `run_error`; one without output returns
+`no_output`. Missing, `AUDIT_FAILED`, unknown or non-string output verdicts return
+`invalid_verdict`. These same eligibility rules govern API record identity and
+predecessor selection: rejected runs have no record ID or lineage and are skipped
+when selecting the next record's predecessor. API result verdicts remain nullable.
+API result refusals return HTTP 409
 `result_withheld` with the fixed reason and run ID; details remain available.
 
 Credential-like keys (`authorization`, `cookie`, `api_key`, `token`, `wallet`, `jwk`,
