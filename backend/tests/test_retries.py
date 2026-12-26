@@ -73,6 +73,20 @@ def failed(store, ref, hour, monkeypatch, *, origin="poll", code="audit_failed")
     return run["id"]
 
 
+def test_failure_messages_state_only_the_fact(tmp_path, monkeypatch):
+    # The saved text outlives the schedule (exhausted, manual runs), so it carries no advice.
+    assert db.ERRORS["interrupted"] == "The service stopped before this audit completed."
+    assert db.ERRORS["audit_failed"] == "The audit could not be completed."
+    store = Store(f"sqlite:///{tmp_path / 'messages.sqlite3'}")
+    workflow(store)
+    article(store, 1)
+    article(store, 2)
+    for ref, code in (("ka-1", "audit_failed"), ("ka-2", "interrupted")):
+        run = store.run(failed(store, ref, 0, monkeypatch, code=code))
+        assert run["error"] == {"code": code, "message": db.ERRORS[code]}
+        assert "retr" not in run["error"]["message"].lower()
+
+
 def test_store_due_order_guard_metadata_and_restart(tmp_path, monkeypatch):
     url = f"sqlite:///{tmp_path / 'retry.sqlite3'}"
     store = Store(url)

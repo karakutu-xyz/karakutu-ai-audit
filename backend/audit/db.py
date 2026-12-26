@@ -568,12 +568,10 @@ class PromptStoreError(ValueError):
 
 
 ERRORS = {
-    "interrupted": ("The service stopped before this audit completed. "
-                    "Automatic audits are retried on a schedule; "
-                    "a manual run replaces that schedule."),
-    "audit_failed": ("The audit could not be completed. "
-                     "Automatic audits are retried on a schedule; "
-                     "a manual run replaces that schedule."),
+    # Saved with each run and shown as is: state only the fact. Retry state lives
+    # in the article's `retry` field, which stays current; a saved hint would not.
+    "interrupted": "The service stopped before this audit completed.",
+    "audit_failed": "The audit could not be completed.",
     "cancelled": ("A person stopped this audit before it finished. "
                   "Submit a new run to retry."),
 }

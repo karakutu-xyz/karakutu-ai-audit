@@ -241,7 +241,7 @@ results are demo output, not audits. How to start each mode is in
 | `POSSIBLE_CENSORSHIP` | Copies of the story existed and are now gone with nothing live left, or a same-publisher copy drops key facts. A flag for human review, never a finding of censorship. |
 | `INCONCLUSIVE` | The evidence does not support any other verdict. |
 | `LIKELY_LOW_PUBLIC_INTEREST` | The model judged the article of low public interest, no related-removal pattern kept it in scope, and neither a live measured same-publisher partial copy holding at least 50% of the removed text nor a qualifying rewrite was found. A partial copy below that floor is reported in a relocation note for human comparison. |
-| `AUDIT_FAILED` | The audit could not be completed (model disabled or failing, invalid model output). The article was not audited and must be run again. Not a finding. |
+| `AUDIT_FAILED` | The audit could not be completed (model disabled or failing, invalid model output). The article was not audited: an automatic audit is retried on its schedule, and a person can run it again. Not a finding. |
 
 **Flags:** `SOURCE_DEAD` (a cited source is gone with 404 or 410) and `RELATED_REMOVALS`
 (at least three confirmed related removals across at least two publishers, or one a human
