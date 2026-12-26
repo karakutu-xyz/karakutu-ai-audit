@@ -206,7 +206,8 @@ if name == "docker":
             sys.exit(1)
         print("invented-container-id")
 else:
-    assert args[:3] == ["run", "pytest", "-q"]
+    # Every marked test in the whole folder: never a list of files that can go stale.
+    assert args == ["run", "pytest", "-q", "-m", "postgres", "backend/tests"]
     from urllib.parse import urlsplit
     url = urlsplit(os.environ["TEST_POSTGRES_URL"])
     assert re.fullmatch("[a-f0-9]{32}", url.password)
