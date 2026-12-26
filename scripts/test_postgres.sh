@@ -42,7 +42,7 @@ if [ "$ready" != true ]; then
   echo "PostgreSQL did not become ready" >&2
   exit 1
 fi
+# conftest.py marks every test that uses the database_url fixture, so select by marker:
+# a list of files would silently miss new ones. SQLite-only tests run in the ordinary suite.
 TEST_POSTGRES_URL="postgresql+psycopg://audit:$password@127.0.0.1:$port/audit" \
-  uv run pytest -q -m "postgres or not postgres" \
-  backend/tests/test_db.py backend/tests/test_api.py backend/tests/test_articles.py \
-  backend/tests/test_postgres_storage.py backend/tests/test_migrate_sqlite_to_postgres.py
+  uv run pytest -q -m postgres backend/tests

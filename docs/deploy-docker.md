@@ -313,5 +313,6 @@ configure TLS; the remote SSL requirement still applies to managed servers.
    Restoring the original configuration/file is a rollback only before accepting new writes;
    after that, reconcile new records before switching back.
 
-Run `make test-postgres` to exercise store, API, article and copy tests against the throwaway
-server. Default `uv run pytest -q` remains offline on SQLite.
+Run `make test-postgres` to run every test that uses the `database_url` fixture against the
+throwaway server; a new test that uses the fixture is included automatically. Default
+`uv run pytest -q` remains offline on SQLite.

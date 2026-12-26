@@ -73,11 +73,11 @@ def failed(store, ref, hour, monkeypatch, *, origin="poll", code="audit_failed")
     return run["id"]
 
 
-def test_failure_messages_state_only_the_fact(tmp_path, monkeypatch):
+def test_failure_messages_state_only_the_fact(database_url, monkeypatch):
     # The saved text outlives the schedule (exhausted, manual runs), so it carries no advice.
     assert db.ERRORS["interrupted"] == "The service stopped before this audit completed."
     assert db.ERRORS["audit_failed"] == "The audit could not be completed."
-    store = Store(f"sqlite:///{tmp_path / 'messages.sqlite3'}")
+    store = Store(database_url)
     workflow(store)
     article(store, 1)
     article(store, 2)
@@ -87,9 +87,8 @@ def test_failure_messages_state_only_the_fact(tmp_path, monkeypatch):
         assert "retr" not in run["error"]["message"].lower()
 
 
-def test_store_due_order_guard_metadata_and_restart(tmp_path, monkeypatch):
-    url = f"sqlite:///{tmp_path / 'retry.sqlite3'}"
-    store = Store(url)
+def test_store_due_order_guard_metadata_and_restart(database_url, monkeypatch):
+    store = Store(database_url)
     workflow(store)
     for number in range(1, 8):
         article(store, number)
@@ -129,7 +128,7 @@ def test_store_due_order_guard_metadata_and_restart(tmp_path, monkeypatch):
     assert store.article("ka-4")["retry"]["reason"] == "retries_exhausted"
     assert store.article("ka-5")["retry"] is None
     store.close()
-    store = Store(url)
+    store = Store(database_url)
     try:
         assert store.article("ka-1")["retry"] == before
         assert store.automatic_candidates() == (["ka-1", "ka-2"], ["ka-6"])
@@ -143,8 +142,9 @@ def test_store_due_order_guard_metadata_and_restart(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("enabled,due,expected", [(True, True, 1), (False, True, 0),
                                                 (True, False, 0)])
-async def test_poller_retries_normal_path_and_budget(tmp_path, monkeypatch, enabled, due, expected):
-    async with service(tmp_path, auto_audit_enabled=enabled,
+async def test_poller_retries_normal_path_and_budget(
+        tmp_path, database_url, monkeypatch, enabled, due, expected):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=enabled,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller
@@ -177,8 +177,8 @@ async def test_poller_retries_normal_path_and_budget(tmp_path, monkeypatch, enab
                 "Invented prose version 1.")
 
 
-async def test_breaker_counts_distinct_articles_and_resets(tmp_path):
-    async with service(tmp_path, auto_audit_enabled=True) as (app, _, _):
+async def test_breaker_counts_distinct_articles_and_resets(tmp_path, database_url):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True) as (app, _, _):
         poller = app.state.poller
         for _ in range(4):
             await poller.record_run_outcome(failed=True, article_ref="ka-1")
@@ -194,8 +194,8 @@ async def test_breaker_counts_distinct_articles_and_resets(tmp_path):
         assert poller.consecutive_run_failures == 0 and not poller.failure_article_refs
 
 
-def test_agreement_unaudited_and_decision_refresh(tmp_path, monkeypatch):
-    store = Store(f"sqlite:///{tmp_path / 'agreement.sqlite3'}")
+def test_agreement_unaudited_and_decision_refresh(database_url, monkeypatch):
+    store = Store(database_url)
     workflow(store)
     try:
         for number, decision in enumerate(["censored", "relocated", None, "preservation"], 1):
@@ -235,8 +235,9 @@ def test_agreement_unaudited_and_decision_refresh(tmp_path, monkeypatch):
         store.close()
 
 
-def test_article_api_retry_and_lineage_skips_failures(tmp_path, monkeypatch):
-    with TestClient(create_app(settings(tmp_path), FakeEngine())) as client:
+def test_article_api_retry_and_lineage_skips_failures(tmp_path, database_url, monkeypatch):
+    config = settings(tmp_path, database_url=database_url)
+    with TestClient(create_app(config, FakeEngine())) as client:
         store = client.app.state.store
         workflow(store)
         article(store, 1)
@@ -275,8 +276,9 @@ def test_article_api_retry_and_lineage_skips_failures(tmp_path, monkeypatch):
         assert store.previous_record_run_id(store.run(second["id"])) == success["id"]
 
 
-async def test_executed_retries_share_one_breaker_article(tmp_path, monkeypatch):
-    app = create_app(settings(tmp_path, auto_audit_enabled=True), FakeEngine(fail=True))
+async def test_executed_retries_share_one_breaker_article(tmp_path, database_url, monkeypatch):
+    config = settings(tmp_path, database_url=database_url, auto_audit_enabled=True)
+    app = create_app(config, FakeEngine(fail=True))
     async with app.router.lifespan_context(app):
         store, poller = app.state.store, app.state.poller
         article(store, 1)
@@ -293,8 +295,8 @@ async def test_executed_retries_share_one_breaker_article(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("failure_mode", ["read", "submit"])
 async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
-        tmp_path, monkeypatch, failure_mode):
-    async with service(tmp_path, auto_audit_enabled=True,
+        tmp_path, database_url, monkeypatch, failure_mode):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1,
                        poll_interval_minutes=1440) as (app, archive, _):
         app.state.queue_open.clear()
@@ -343,8 +345,8 @@ async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
         assert "ka-1" not in poller.candidate_turns
 
 
-async def test_readable_retry_leaves_candidates(tmp_path, monkeypatch):
-    async with service(tmp_path, auto_audit_enabled=True,
+async def test_readable_retry_leaves_candidates(tmp_path, database_url, monkeypatch):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller
@@ -370,8 +372,8 @@ async def test_readable_retry_leaves_candidates(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("failure_mode", ["read", "submit"])
 async def test_deferred_retry_progresses_under_continuous_intake(
-        tmp_path, monkeypatch, failure_mode):
-    async with service(tmp_path, auto_audit_enabled=True,
+        tmp_path, database_url, monkeypatch, failure_mode):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller
@@ -422,10 +424,11 @@ async def test_deferred_retry_progresses_under_continuous_intake(
     ({"verdict": "MOVED"}, {"code": "interrupted", "message": "Fixed error."}, "run_error"),
 ])
 def test_api_record_identity_and_predecessor_skip_rejected_success(
-        tmp_path, monkeypatch, output, error, code):
+        tmp_path, database_url, monkeypatch, output, error, code):
     from audit.record import RecordError, build_record
 
-    with TestClient(create_app(settings(tmp_path), FakeEngine())) as client:
+    config = settings(tmp_path, database_url=database_url)
+    with TestClient(create_app(config, FakeEngine())) as client:
         store = client.app.state.store
         workflow(store)
         article(store, 1)
@@ -454,8 +457,8 @@ def test_api_record_identity_and_predecessor_skip_rejected_success(
 
 
 async def test_read_order_bounds_wait_for_multiple_unreadable_retries(
-        tmp_path, monkeypatch):
-    async with service(tmp_path, auto_audit_enabled=True,
+        tmp_path, database_url, monkeypatch):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller
@@ -490,8 +493,8 @@ async def test_read_order_bounds_wait_for_multiple_unreadable_retries(
 
 
 async def test_untried_due_retries_take_priority_over_tried_work(
-        tmp_path, monkeypatch):
-    async with service(tmp_path, auto_audit_enabled=True,
+        tmp_path, database_url, monkeypatch):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller
@@ -532,10 +535,10 @@ async def test_untried_due_retries_take_priority_over_tried_work(
 
 @pytest.mark.parametrize("previously_tried", [True, False])
 async def test_locked_cooldown_does_not_spend_read_or_change_key(
-        tmp_path, monkeypatch, previously_tried):
+        tmp_path, database_url, monkeypatch, previously_tried):
     import asyncio
 
-    async with service(tmp_path, auto_audit_enabled=True,
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller
@@ -588,8 +591,8 @@ async def test_locked_cooldown_does_not_spend_read_or_change_key(
 
 @pytest.mark.parametrize("unreadable_count", [1, 2, 4])
 async def test_least_recently_tried_bounds_fresh_wait_with_daily_arrivals(
-        tmp_path, monkeypatch, unreadable_count):
-    async with service(tmp_path, auto_audit_enabled=True,
+        tmp_path, database_url, monkeypatch, unreadable_count):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1,
                        poll_interval_minutes=720) as (app, archive, _):
         app.state.queue_open.clear()
@@ -639,8 +642,9 @@ async def test_least_recently_tried_bounds_fresh_wait_with_daily_arrivals(
                    for run in runs(app))
 
 
-async def test_returning_due_retry_already_read_has_no_untried_priority(tmp_path, monkeypatch):
-    async with service(tmp_path, auto_audit_enabled=True,
+async def test_returning_due_retry_already_read_has_no_untried_priority(
+        tmp_path, database_url, monkeypatch):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True,
                        auto_audit_max_per_poll=1) as (app, archive, _):
         app.state.queue_open.clear()
         store, poller = app.state.store, app.state.poller

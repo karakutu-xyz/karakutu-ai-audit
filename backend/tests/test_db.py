@@ -518,7 +518,8 @@ def test_poll_gaps_bound_insertion_order_and_atomic_position(database_url):
         assert len(saved["gaps"]) == 20
         assert [row["from"][8:10] for row in saved["gaps"]] == [
             f"{day:02}" for day in range(22, 2, -1)]
-        with pytest.raises(StatementError):
+        # SQLAlchemy wraps the SQLite serialisation error; psycopg raises its own TypeError.
+        with pytest.raises((StatementError, TypeError)):
             store.save_poll_position("2026-11-21T00:00:00+00:00", {**gap, "causes": {"bad"}})
         assert store.poll_status() == saved
     finally:
