@@ -459,7 +459,7 @@ async def test_waiting_poll_is_withdrawn_after_model_assignment(
         await asyncio.wait_for(task, timeout=5)
         assert task.exception() is None
         assert store.run(run_id) is None
-        assert ref in store.unaudited_archive_refs()
+        assert ref in store.automatic_candidates()[1]
         assert engine.received_models == []
         start.assert_not_called()
         outcome.assert_not_awaited()
@@ -514,7 +514,7 @@ async def test_poll_outage_is_judged_by_the_captured_models(tmp_path, monkeypatc
         await asyncio.wait_for(task, timeout=5)
         # Re-queued as an outage, then withdrawn because its workflow is stale.
         assert store.run(run_id) is None
-        assert ref in store.unaudited_archive_refs()
+        assert ref in store.automatic_candidates()[1]
         outcome.assert_not_awaited()
 
 

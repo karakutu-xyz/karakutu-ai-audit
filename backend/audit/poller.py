@@ -20,7 +20,7 @@ def enable_cycle_log():
         logger.addHandler(handler)
     logger.setLevel(logging.INFO)
 
-# Consecutive terminal automatic failures before persisting a pause.
+# Distinct articles in a terminal automatic failure streak before persisting a pause.
 POLL_FAILURE_PAUSE = 3
 # Initial retry delay for failed text reads or articles that cannot be submitted.
 ARCHIVE_TEXT_RETRY_SECONDS = 10 * 60
@@ -85,6 +85,7 @@ class ArchivePoller:
         self.controls_lock = asyncio.Lock()
         self.run_outcome_lock = asyncio.Lock()
         self.consecutive_run_failures = 0
+        self.failure_article_refs: set[str] = set()
         self.auto_audit_pause_reason = None
         self.wake = asyncio.Event()
         self.next_poll_at = None
@@ -101,10 +102,11 @@ class ArchivePoller:
         self.window_days = 0
         self.decisions_checked = self.decisions_changed = 0
         self.queue_stop = None
-        # Where the last bounded sweep stopped; the next sweep resumes after it so
-        # unreadable older articles cannot use up every cycle's reads.
-        # This position lives in memory and resets on restart.
-        self.sweep_after = None
+        # Arrival and actual archive reads share one monotonic ordering.
+        self.read_turn = 0
+        self.candidate_turns: dict[str, int] = {}
+        # Process-wide membership preserves priority semantics across retry gaps.
+        self.tried_refs: set[str] = set()
         self.cycle_lock = asyncio.Lock()
 
     @property
@@ -140,6 +142,7 @@ class ArchivePoller:
                     and (not reset or "auto_audit_enabled" in reset))):
             self.auto_audit_pause_reason = None
             self.consecutive_run_failures = 0
+            self.failure_article_refs.clear()
         if (previous.polling_enabled != current.polling_enabled
                 or previous.interval_minutes != current.interval_minutes):
             self.schedule_revision += 1
@@ -148,14 +151,18 @@ class ArchivePoller:
             self.wake.set()
         return self.controls.describe()
 
-    async def record_run_outcome(self, *, failed: bool):
-        """Count only terminal automatic results, in this process."""
+    async def record_run_outcome(self, *, failed: bool, article_ref: str | None = None):
+        """Count each failed article once per streak, in this process."""
         try:
             async with self.run_outcome_lock:
                 if not failed:
                     self.consecutive_run_failures = 0
+                    self.failure_article_refs.clear()
                     return
-                self.consecutive_run_failures += 1
+                if article_ref is None or article_ref not in self.failure_article_refs:
+                    if article_ref is not None:
+                        self.failure_article_refs.add(article_ref)
+                    self.consecutive_run_failures += 1
                 async with self.controls_lock:
                     # Enabling may have reset the count while this task waited.
                     if (self.consecutive_run_failures >= POLL_FAILURE_PAUSE
@@ -466,117 +473,114 @@ class ArchivePoller:
             return None
         attempts, reads = 0, 0
         read_limit = values.auto_audit_max_per_poll
-        candidates = await store_in_thread(store.unaudited_archive_refs)
-        if self.sweep_after is not None:
-            # Same order as the store query: archive id in numeric order, then ref.
-            after = sweep_key(self.sweep_after)
-            candidates = ([ref for ref in candidates if sweep_key(ref) > after]
-                          + [ref for ref in candidates if sweep_key(ref) <= after])
-        last_tried = self.sweep_after
-        self.sweep_after = None
-        # Each cycle bounds reads by the batch size. Unreadable texts can leave
-        # nothing queued; the next cycle resumes after them.
-        try:
-            for ref in candidates:
-                if cycle["queued"] >= budget:
-                    self.sweep_after = last_tried
-                    self.queue_stop = "batch_queued"
-                    break
-                if reads >= read_limit or attempts >= 2 * read_limit:
-                    self.sweep_after = last_tried
-                    self.queue_stop = "read_limit"
-                    break
+        due_retries, fresh = await store_in_thread(store.automatic_candidates)
+        current = set(due_retries) | set(fresh)
+        self.candidate_turns = {ref: key for ref, key in self.candidate_turns.items()
+                                if ref in current}
+        for ref in sorted(current, key=sweep_key):
+            self.candidate_turns.setdefault(ref, self.read_turn)
+        priority = [ref for ref in due_retries if ref not in self.tried_refs]
+        candidates = priority + sorted(current - set(priority), key=lambda ref: (
+            self.candidate_turns[ref], sweep_key(ref)))
+        # Skips keep their place. Only reaching the archive spends a read turn,
+        # including reads interrupted by exceptions or cancellation.
+        for ref in candidates:
+            if cycle["queued"] >= budget:
+                self.queue_stop = "batch_queued"
+                break
+            if reads >= read_limit or attempts >= 2 * read_limit:
+                self.queue_stop = "read_limit"
+                break
+            if not self.auto_queue_enabled:
+                self.queue_stop = "auto_audit_off"
+                return None
+            if self.state.queue_paused:
+                return "queue_paused"
+            article = store.article_for_polling(ref)
+            if article is None:
+                attempts += 1
+                continue
+            retry_at = self.state.article_fill_attempts.get(
+                (ref, article["url"]))
+            if (retry_at is not None
+                    and self.state.article_fill_clock() < retry_at):
+                cycle["unreadable"] += 1
+                continue
+            if not store.automatic_attempt_allowed(ref):
+                continue
+            attempts += 1
+            identity = (ref, article["url"])
+            failures = self.state.article_fill_failures.get(identity, 0)
+            read_attempt = {}
+            try:
+                refreshed, state = await self.own_read(
+                    self.fill_archive_text, ref, article, refresh=True,
+                    read_attempt=read_attempt)
+            finally:
+                if read_attempt.get("attempted"):
+                    reads += 1
+                    self.read_turn += 1
+                    self.candidate_turns[ref] = self.read_turn
+                    self.tried_refs.add(ref)
+            if not read_attempt.get("attempted"):
+                # A foreground fill can establish cooldown while we wait
+                # for its lock. This skip spends neither budget nor turn.
+                attempts -= 1
+                cycle["unreadable"] += 1
+                continue
+            if refreshed is None or not refreshed["content"].strip():
+                cycle["unreadable"] += 1
+                if state in ARCHIVE_FAILURES:
+                    # Stop on archive refusal; retain this completed read turn.
+                    return state
+                continue
+            async with self.state.article_lock:
+                if (self.model_signature is not None
+                        and self.model_signature() != self.checked_models):
+                    # Recheck assignments changed during the reads. This is
+                    # the last await before submission; later checks hold.
+                    reason = await self.model_reason()
+                    if reason is not None:
+                        self.queue_stop = reason
+                        return reason
+                # A manual audit or stop during the archive read ends the
+                # retry schedule; active work also blocks another attempt.
                 if not self.auto_queue_enabled:
-                    self.sweep_after = last_tried
                     self.queue_stop = "auto_audit_off"
                     return None
                 if self.state.queue_paused:
-                    self.sweep_after = last_tried
                     return "queue_paused"
-                article = store.article(ref)
-                if article is None:
-                    attempts += 1
-                    last_tried = ref
+                if store.active_poll_runs() >= values.auto_audit_max_per_poll:
+                    self.queue_stop = "batch_running"
+                    break
+                article = store.article_for_polling(ref)
+                if (article is None or article["category"] != "live"
+                        or not article["content"].strip()
+                        or not store.automatic_attempt_allowed(ref)):
                     continue
-                retry_at = self.state.article_fill_attempts.get(
-                    (ref, article["url"]))
-                if (retry_at is not None
-                        and self.state.article_fill_clock() < retry_at):
-                    cycle["unreadable"] += 1
-                    continue
-                if store.has_article_run(ref):
-                    continue
-                attempts += 1
-                reads += 1
-                last_tried = ref
-                identity = (ref, article["url"])
-                failures = self.state.article_fill_failures.get(identity, 0)
-                refreshed, state = await self.own_read(
-                    self.fill_archive_text, ref, article, refresh=True)
-                if refreshed is None or not refreshed["content"].strip():
-                    cycle["unreadable"] += 1
-                    if state in ARCHIVE_FAILURES:
-                        # Stop now and resume after this candidate next time,
-                        # so one archive refusal cannot block later articles.
-                        self.sweep_after = ref
-                        return state
-                    continue
-                async with self.state.article_lock:
-                    if (self.model_signature is not None
-                            and self.model_signature() != self.checked_models):
-                        # Recheck assignments changed during the reads. This is
-                        # the last await before submission; later checks hold.
-                        reason = await self.model_reason()
-                        if reason is not None:
-                            self.sweep_after = last_tried
-                            self.queue_stop = reason
-                            return reason
-                    # A manual audit can win during the archive read. Any saved
-                    # run, including failed/stopped work, prevents auto-retry.
-                    if not self.auto_queue_enabled:
-                        self.sweep_after = last_tried
-                        self.queue_stop = "auto_audit_off"
-                        return None
-                    if self.state.queue_paused:
-                        self.sweep_after = last_tried
-                        return "queue_paused"
-                    if store.active_poll_runs() >= values.auto_audit_max_per_poll:
-                        self.sweep_after = last_tried
-                        self.queue_stop = "batch_running"
-                        break
-                    article = store.article(ref)
-                    if (article is None or article["category"] != "live"
-                            or not article["content"].strip()
-                            or store.has_article_run(ref)):
-                        continue
+                try:
                     try:
-                        try:
-                            self.submit(None, "live", "poll", article_ref=ref)
-                        except ArticleStoreError as error:
-                            if error.code == "article_has_run":
-                                continue
-                            raise
-                    except Exception:
-                        # Saved data (for example an unusable date) may prevent
-                        # a run. Count it, apply the read-failure cooldown and
-                        # continue so it cannot block later candidates.
-                        cycle["unreadable"] += 1
-                        # The refresh cleared the failure counter; retain
-                        # earlier failures when saved data cannot be submitted.
-                        archive_text_failed(
-                            self.state, (ref, article["url"]),
-                            previous_failures=(
-                                failures if article["url"] == identity[1] else 0))
-                        continue
-                    cycle["queued"] += 1
-        except (Exception, asyncio.CancelledError):
-            self.sweep_after = last_tried
-            raise
+                        self.submit(None, "live", "poll", article_ref=ref)
+                    except ArticleStoreError as error:
+                        if error.code == "article_has_run":
+                            continue
+                        raise
+                except Exception:
+                    # Saved data (for example an unusable date) may prevent
+                    # a run. Count it, apply the read-failure cooldown and
+                    # continue so it cannot block later candidates.
+                    cycle["unreadable"] += 1
+                    # The refresh cleared the failure counter; retain
+                    # earlier failures when saved data cannot be submitted.
+                    archive_text_failed(
+                        self.state, (ref, article["url"]),
+                        previous_failures=(
+                            failures if article["url"] == identity[1] else 0))
+                    continue
+                cycle["queued"] += 1
         if self.queue_stop is None:
             # The loop ran out: either the last candidate filled the budget or
             # none remain.
             self.queue_stop = ("batch_queued" if cycle["queued"] >= budget
                                else "no_more_candidates")
-            if self.queue_stop == "batch_queued":
-                self.sweep_after = last_tried
         return None

@@ -340,6 +340,14 @@ class RunStory(BaseModel):
 ArticleStatus = Literal["not_audited", "in_progress", "audited", "failed", "cancelled"]
 
 
+class ArticleRetry(BaseModel):
+    state: Literal["scheduled", "exhausted"]
+    attempts: int
+    max_attempts: int
+    next_retry_at: str | None
+    reason: Literal["retries_exhausted"] | None
+
+
 class ArticleSummary(BaseModel):
     needs_human_check: bool
     needs_human_check_reasons: list[str]
@@ -359,6 +367,7 @@ class ArticleSummary(BaseModel):
     latest_verdict: Verdict | None
     latest_run_at: str | None
     run_count: int
+    retry: ArticleRetry | None
 
 
 class ArticleList(BaseModel):

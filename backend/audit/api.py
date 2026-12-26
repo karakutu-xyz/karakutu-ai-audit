@@ -666,7 +666,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return error is None and bool(available) and needed <= set(available)
 
     async def execute_run(run_id: str, request: AuditRequest, definition: dict,
-                          origin: str, workflow_id: str):
+                          origin: str, workflow_id: str, article_ref: str | None):
         store = app.state.store
         poll = origin == "poll"
         retries = 0
@@ -725,7 +725,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                             store.complete_run(run_id, result)
                         if poll:
                             await app.state.poller.record_run_outcome(
-                                failed=failed)
+                                failed=failed, article_ref=article_ref)
                         return
                 # Re-queued after an outage: wait outside the slot, then check the
                 # current models and workflow again before restarting.
@@ -745,11 +745,13 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             if run and run["status"] in {"queued", "running"}:
                 store.fail_run(run_id)
                 if poll:
-                    await app.state.poller.record_run_outcome(failed=True)
+                    await app.state.poller.record_run_outcome(
+                        failed=True, article_ref=article_ref)
 
     def schedule_run(run: dict, request: AuditRequest, definition: dict):
         task = asyncio.create_task(execute_run(
-            run["id"], request, definition, run["origin"], run["workflow_id"]))
+            run["id"], request, definition, run["origin"], run["workflow_id"],
+            run["article_ref"]))
         app.state.tasks.add(task)
         app.state.run_tasks[run["id"]] = task
 
@@ -918,11 +920,13 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 await app.state.poller.refresh_gaps()
             return result
 
-    async def fill_archive_text(ref: str, result: dict, *, refresh=False) -> dict | None:
+    async def fill_archive_text(ref: str, result: dict, *, refresh=False,
+                                read_attempt: dict[str, bool] | None = None) -> dict | None:
         """Load missing text once; automatic audits explicitly refresh cached text.
 
         Failed reads share a bounded cooldown per ref/URL. Normal readers keep the saved
         article on failure; refresh callers receive None so stale text cannot be submitted.
+        read_attempt reports reaching the archive client after the locked cooldown check.
         """
         client = archive_client()
         if (ref.startswith("ka-") and (refresh or not result["content"])
@@ -939,12 +943,15 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 stored = False
                 readable = False
                 try:
+                    if read_attempt is not None:
+                        read_attempt["attempted"] = True
                     record = await client.get_article(result["archive_id"] or ref[3:])
                     if record is not None:
                         stored = app.state.store.fill_article(
                             ref, record, expected_url=result["url"],
                             expected_archive_id=result["archive_id"], refresh=refresh)
-                        readable = stored and bool(article_or_404(ref)["content"].strip())
+                        current = app.state.store.article_for_polling(ref) if stored else None
+                        readable = current is not None and bool(current["content"].strip())
                 except Exception:
                     # Keep saved metadata without exposing upstream content/errors.
                     pass
@@ -957,7 +964,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                         archive_text_failed(app.state, identity)
                 if refresh and not stored:
                     return None
-            result = article_or_404(ref)
+            result = (app.state.store.article_for_polling(ref) if refresh
+                      else article_or_404(ref))
         elif refresh:
             return None
         return result

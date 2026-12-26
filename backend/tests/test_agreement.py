@@ -28,6 +28,7 @@ def saved(store, article_id, day, verdict="MOVED", *, category="live", status="s
               "category": category, "status": status}
     if flags is not None:
         values["output"] = {"verdict": verdict, "flags": flags}
+        values["flags"] = flags
     if run_id:
         values["id"] = run_id
     store._update(run["id"], **values)
@@ -183,3 +184,68 @@ def test_script_read_only_counts_only(tmp_path, monkeypatch, capsys, json_output
     assert "restart the service on this version first" in output.err.lower()
     assert not output.out
     assert path.read_bytes() == before
+
+
+def test_success_query_uses_persisted_flags_without_json_operators(store, monkeypatch):
+    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.engine import Connection
+
+    saved(store, 4, 2, "MOVED", flags=["SOURCE_DEAD"])
+    # PostgreSQL plain JSON accepts this escape, but extracting any JSON field
+    # would decode it and fail. Persisted flags are independent of this payload.
+    from audit.db import Run
+    with store.engine.begin() as connection:
+        connection.execute(Run.__table__.update().values(
+            output={"flags": ["SOURCE_DEAD"], "evidence": "Fictional\x00evidence"}))
+    execute = Connection.execute
+    statements = []
+
+    def capture(connection, statement, *args, **kwargs):
+        statements.append(str(statement.compile(dialect=postgresql.dialect())))
+        return execute(connection, statement, *args, **kwargs)
+
+    monkeypatch.setattr(Connection, "execute", capture)
+    result = agreement_summary(store.engine, since=stamp("2026-12-01"),
+                               until=stamp("2026-12-08"))
+    assert result["by_check"]["alert"] == {"relocated": 1}
+    assert "runs.flags" in statements[0]
+    assert all("->" not in sql and "runs.output" not in sql for sql in statements)
+
+
+@pytest.mark.parametrize("existing_connection", [False, True])
+def test_success_and_unaudited_share_sqlite_snapshot(tmp_path, monkeypatch, existing_connection):
+    import audit.agreement as agreement
+    import audit.db as db
+    from test_retries import FIRST, article, at, failed
+    from contextlib import nullcontext
+
+    store = Store(f"sqlite:///{tmp_path / 'snapshot.sqlite3'}")
+    workflow(store)
+    try:
+        article(store, 1, archive_decision="censored")
+        failed(store, "ka-1", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        retry = store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                                 input={}, article_ref="ka-1")
+        unaudited = agreement._unaudited
+
+        def complete_between_queries(connection, **kwargs):
+            # This commits on a different connection after the success SELECT.
+            store.complete_run(retry["id"], {"response": {"verdict": "MOVED"}})
+            return unaudited(connection, **kwargs)
+
+        monkeypatch.setattr(agreement, "_unaudited", complete_between_queries)
+        context = store.engine.connect() if existing_connection else nullcontext(store.engine)
+        with context as source:
+            if existing_connection:
+                # SQLAlchemy autobegin alone does not start SQLite's snapshot.
+                source.exec_driver_sql("SELECT 1")
+            result = agreement_summary(source, since=FIRST, until=stamp("2026-12-08"))
+        assert result["articles"] == 0
+        assert result["unaudited"]["articles"] == 1
+        monkeypatch.setattr(agreement, "_unaudited", unaudited)
+        after = agreement_summary(store.engine, since=FIRST, until=stamp("2026-12-08"))
+        assert after["articles"] == 1
+        assert after["unaudited"]["articles"] == 0
+    finally:
+        store.close()

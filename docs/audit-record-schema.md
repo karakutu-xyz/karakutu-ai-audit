@@ -1,6 +1,6 @@
 # Audit result and record v2
 
-Callers receive a lean **audit result**. A finished live run with a stored result can
+Callers receive a lean **audit result**. Only a succeeded live run with output can
 also become an **audit record** for karakutu: the same shape, with a non-null record ID
 and lineage. No route posts records yet; posting identity, endpoint and retries remain
 open. Nothing edits archive articles, tags, audit status or decisions.
@@ -37,7 +37,7 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | `classification` | Stored `subject_tags` (notation and label), `genre`, `geographic_scope`, and `gist` capped at 300 UTF-8 bytes; null when absent. |
 | `stages` | Six summaries in pipeline order: `stage`, `outcome`, `summary`. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
 | `evidence` | Typed facts from stored output stage `details`, described below; null without output. |
-| `error` | Stored fixed `audit_failed` message, or null. Cancellation and interruption are lifecycle states, not audit errors in this contract. |
+| `error` | Always null in records. API results retain the stored fixed `audit_failed`, `interrupted` or `cancelled` code and message. |
 | `notice` | The fixed machine-triage notice, unchanged. No verdict, including `POSSIBLE_CENSORSHIP`, is a finding of censorship; a person decides on independent evidence. |
 
 ### Experimental results and alerts
@@ -54,20 +54,23 @@ every result with `experimental: true` as an experimental machine result and kee
 | `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` | `true` | `true` |
 | `LIKELY_LOW_PUBLIC_INTEREST`, `NOT_REMOVED`, `MOVED` | `false` | `true` |
 | `LIKELY_MOVED`, `FOUND_ONLINE` | `false` | `true` |
-| `AUDIT_FAILED`, or null (no stored output) | `false` | `true` |
+| API results only: `AUDIT_FAILED`, or null (no stored output) | `false` | `true` |
 
 `INCONCLUSIVE` is an alert just like `POSSIBLE_CENSORSHIP`: both mean a person must check
 the article. Every flag is a pointer for a person, so a flag raises the alert on any
 verdict. `false` is not a clearance and never a finding: `AUDIT_FAILED` and a null verdict
 carry no audit result at all. Read `run.status` and `error` for why: the run is queued or
 running, was cancelled or interrupted, or failed and must be re-run. No verdict
-logic changed to add these fields.
+logic changed to add these fields. The record JSON schema encodes this rule with
+`if`/`then`/`else`: alert verdicts or non-empty flags require `true`; a close verdict
+without flags requires `false`.
 
-Benchmark, queued, running, cancelled and interrupted runs produce **no record**.
+Benchmark, queued, running, failed (including interrupted) and cancelled runs
+produce **no record**. Failed and retrying audits are never sent to karakutu through
+record export or any future write-back.
 Their API result has `record_id: null` and `lineage: null`. A completed benchmark can
 still have a verdict and summaries in its API result. Seeded demo rows use
-descriptive fixture IDs rather than portable run IDs and also have null record identity. An execution failure with a stored
-`audit_failed` error can be a record even without an output; its verdict remains null.
+descriptive fixture IDs rather than portable run IDs and also have null record identity.
 
 ### Evidence and limits
 
@@ -125,10 +128,16 @@ checks record eligibility, workflow identity, timestamps and lineage, then deleg
 to that builder with the supplied secrets.
 
 The refusal codes are `not_live`, `not_finished`, `no_output`, `workflow_mismatch`,
-`invalid_timestamp`, `invalid_lineage`, `credential_detected`, `secret_detected`,
-`too_large`, and `invalid_result` (the projection cannot satisfy the shared model).
-Interrupted records return `not_finished`. A terminal record without output or a stored
-audit-failure error returns `no_output`. API result refusals return HTTP 409
+`invalid_timestamp`, `invalid_verdict`, `run_error`, `invalid_lineage`, `credential_detected`,
+`secret_detected`, `too_large`, and `invalid_result` (the projection cannot satisfy
+the shared model).
+Failed, interrupted and other non-succeeded runs return `not_finished`. A succeeded
+run carrying a non-null error returns `run_error`; one without output returns
+`no_output`. Missing, `AUDIT_FAILED`, unknown or non-string output verdicts return
+`invalid_verdict`. These same eligibility rules govern API record identity and
+predecessor selection: rejected runs have no record ID or lineage and are skipped
+when selecting the next record's predecessor. API result verdicts remain nullable.
+API result refusals return HTTP 409
 `result_withheld` with the fixed reason and run ID; details remain available.
 
 Credential-like keys (`authorization`, `cookie`, `api_key`, `token`, `wallet`, `jwk`,
@@ -179,7 +188,7 @@ new record. Serialization does not change historical run input or workflow snaps
 | Kind | Revision | Relationship |
 | --- | --- | --- |
 | `initial` | 0 | No earlier eligible live record for this article. |
-| `re_audit` | 0 | `previous_record_id` points to a different run's record. API reads select the latest finished live run with a stored result created strictly before this run, for the same `article_ref`, and point to its `.r0`. |
+| `re_audit` | 0 | `previous_record_id` points to a different run's record. API reads select the latest succeeded live run with output created strictly before this run, for the same `article_ref`, and point to its `.r0`. |
 | `correction` | 1 or greater | Same run; points to its immediately preceding revision, with reason `record_error` or `redaction`. |
 
 Runs without an article reference have initial lineage. The API always uses revision 0;
@@ -191,7 +200,10 @@ bytes already held in permanent storage.
 
 Version 2 is a new major contract. Version 2.1 adds the required `experimental` and
 `needs_human_check` fields; no 2.0 record was ever posted, so the v2 schema file describes
-2.1 only. Version 1 was never posted and is removed outright;
+2.1 only. Before any 2.1 record was posted, records were narrowed to succeeded runs:
+`run.status` is always `succeeded`, `error` always null, and `verdict` a real
+verdict (neither null nor `AUDIT_FAILED`). The API result remains nullable.
+The schema also encodes the `needs_human_check` rule. Version 1 was never posted and is removed outright;
 there is no compatibility serializer or parallel old schema. A future major change that
 removes or changes fields needs a new schema file and `$id`. A minor change can add
 optional fields within the major version; consumers validating closed objects must

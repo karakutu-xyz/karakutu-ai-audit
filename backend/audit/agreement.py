@@ -4,10 +4,12 @@ from datetime import datetime, timedelta, timezone
 import math
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 from sqlalchemy.engine import Connection
 
-from audit.db import ARCHIVE_DECISIONS, ArchiveDecisionChange, ArticleRow, Run
+from audit.db import ARCHIVE_DECISIONS, ArchiveDecisionChange, ArticleRow, Run, read_snapshot
 from audit.domain import needs_human_check
+from audit.retries import retry_state
 
 
 # The archive's known human decisions. Anything else is reported as "unknown", never
@@ -67,10 +69,10 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
 
     Compare against current archive decisions. Late censorship uses the latest
     local observation of a change to censored.
-    No article identity or content is returned or loaded.
+    No article identity or content is returned; run content is never loaded.
     """
     latest = select(
-        Run.article_ref, Run.verdict, Run.finished_at, Run.output["flags"].label("flags"),
+        Run.article_ref, Run.verdict, Run.finished_at, Run.flags,
         func.row_number().over(partition_by=Run.article_ref, order_by=(
             Run.finished_at.desc(), Run.id.desc())).label("position"),
     ).where(Run.status == "succeeded", Run.category == "live",
@@ -91,7 +93,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     matrix, by_check = {}, {"alert": {}, "close": {}}
     articles = late = 0
     context = nullcontext(engine) if isinstance(engine, Connection) else engine.connect()
-    with context as connection:
+    with context as connection, read_snapshot(connection) as connection:
         for verdict, flags, finished, decision, censored_at in connection.execute(query):
             articles += 1
             label = _decision_label(decision)
@@ -103,6 +105,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
             if (group == "close" and decision == "censored" and censored_at
                     and datetime.fromisoformat(censored_at) > datetime.fromisoformat(finished)):
                 late += 1
+        unaudited = _unaudited(connection, since=since, until=until)
     closes, alerts = by_check["close"], by_check["alert"]
 
     def rates(counts, target):
@@ -114,6 +117,7 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
     decided_alerts, discarded, discard_rate, discard_upper = rates(alerts, "not_preserved")
     return {
         "articles": articles, "matrix": matrix, "by_check": by_check,
+        "unaudited": unaudited,
         "missed": {"closes": sum(closes.values()), "decided_closes": decided_closes,
                    "censored": censored, "rate": missed_rate, "upper_95": missed_upper,
                    "censored_after_run": late},
@@ -121,6 +125,48 @@ def agreement_summary(engine, *, since: datetime, until: datetime) -> dict:
                              "discarded": discarded, "rate": discard_rate,
                              "upper_95": discard_upper},
     }
+
+
+def _unaudited(connection, *, since, until):
+    """Aggregate failed automatic histories without loading run content."""
+    succeeded = aliased(Run)
+    latest_failure = select(
+        Run.article_ref, func.max(func.coalesce(Run.finished_at, Run.created_at)).label("finished")
+    ).where(Run.origin == "poll", Run.status == "failed", Run.category == "live").group_by(
+        Run.article_ref).subquery()
+    query = select(ArticleRow.ref, ArticleRow.archive_id, ArticleRow.archive_decision,
+                   Run.origin, Run.status, Run.finished_at, Run.created_at).join(
+        latest_failure, latest_failure.c.article_ref == ArticleRow.ref).join(
+        Run, Run.article_ref == ArticleRow.ref).where(
+            ArticleRow.category == "live", ArticleRow.archive_id.is_not(None),
+            ArticleRow.ref.startswith("ka-"),
+            latest_failure.c.finished >= _utc(since).isoformat(),
+            latest_failure.c.finished < _utc(until).isoformat(),
+            ~select(succeeded.id).where(succeeded.article_ref == ArticleRow.ref,
+                succeeded.status == "succeeded", succeeded.category == "live").exists())
+    grouped, articles = {}, {}
+    for ref, archive_id, decision, *metadata in connection.execute(query):
+        articles[ref] = (archive_id, decision)
+        grouped.setdefault(ref, []).append(metadata)
+    result = {"articles": len(grouped), "by_state": {
+        "retrying": {}, "retries_exhausted": {}, "stopped": {}}, "censored": 0}
+    for ref, runs in grouped.items():
+        archive_id, decision = articles[ref]
+        # A queued or running automatic retry has no schedule of its own yet: the
+        # history is still retrying unless a person's run or a success ended it.
+        active = [run for run in runs if run[1] in {"queued", "running"}]
+        settled = [run for run in runs if run[1] not in {"queued", "running"}]
+        retry = retry_state(settled, ref=ref, archive_id=archive_id)
+        if active and retry is not None and all(run[0] == "poll" for run in active):
+            state = "retrying"
+        else:
+            state = ("stopped" if retry is None or active else
+                     "retrying" if retry["state"] == "scheduled" else "retries_exhausted")
+        counts = result["by_state"][state]
+        label = _decision_label(decision)
+        counts[label] = counts.get(label, 0) + 1
+        result["censored"] += decision == "censored"
+    return result
 
 
 def weekly(engine, *, weeks: int, now: datetime) -> dict:

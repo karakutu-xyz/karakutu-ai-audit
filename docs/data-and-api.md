@@ -42,7 +42,8 @@ first null do not. Rows include UUID `id`, portable append `seq`, indexed
 
 After a successful listing, paced GET-only refreshes cover undecided and decided
 non-censored archive-linked articles (any article with an archive id, including
-run-owned ones linked by URL) with a succeeded live run, including articles outside the listing
+run-owned ones linked by URL) with a succeeded live run or a failed live poll run,
+including articles outside the listing
 window; a stored value outside the four known decisions also stays eligible. An
 observation whose archive `updated_at` is older than the newest revision already
 seen, or that has no usable `updated_at` once one is known, is ignored; an undated
@@ -60,8 +61,18 @@ live run within each UTC Monday-to-Monday week, newest first, plus an all-time
 total. Add `--json` for machine-readable aggregates. It uses `Settings` and
 `DATABASE_URL`, refuses a schema version mismatch (restart the service first),
 and never migrates or writes the database. It exposes no UI or API. Output holds
-counts and rates only, with one-sided 95% exact binomial upper bounds. A stored
-decision outside the four known values is counted as `unknown`, never printed;
+counts and rates only, with one-sided 95% exact binomial upper bounds. Each
+summary reads succeeded and unaudited counts from one stable snapshot (an
+explicit SQLite read transaction or PostgreSQL REPEATABLE READ). Alert flags
+come from the persisted flags column without extracting saved output JSON. The
+`unaudited` block covers live archive articles with a failed poll run and no
+succeeded live run, whose latest failed poll run finished in the reporting window.
+It contains `articles`, `by_state` (`retrying`, `retries_exhausted`, `stopped`, each
+split by current decision label), and `censored` (the current censored count).
+`stopped` means the automatic schedule ended without a successful live audit,
+including a manual audit or a person's stop. A queued or running automatic retry
+counts as `retrying`; a queued or running manual audit counts as `stopped`.
+A stored decision outside the four known values is counted as `unknown`, never printed;
 undecided and unknown articles are excluded from rate denominators. Alerts follow the result's
 `needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other
 succeeded results count as closes. A censorship
@@ -87,8 +98,8 @@ archive read. Withdrawal deletes only queued poll rows without reactions; if a
 reaction prevents deletion, a still-queued run fails with `interrupted` instead.
 Running or terminal rows are preserved.
 A poll run still `running` after a process crash becomes failed with `interrupted`
-and counts as its one automatic attempt, preventing crash loops. Other incomplete
-runs become failed with `interrupted`, preserving completed step evidence;
+and counts as a failed automatic attempt in the durable retry schedule below.
+Other incomplete runs become failed with `interrupted`, preserving completed step evidence;
 re-submit explicitly to retry. Operator stops
 instead become terminal `cancelled` runs, keeping recorded steps with no verdict
 or output. Queue pause is in memory, leaves running work alone, and resets to open
@@ -231,24 +242,35 @@ A cycle cancelled at shutdown saves a skipped history row with reason `shutdown`
 and a finish time before cancellation exits; a failed save sets `history_error`
 and retains the row only in memory.
 
-With `AUTO_AUDIT_ENABLED=true`, the store selects live archive refs with no run of
-any status or origin, ordered by numeric archive id (length, then id, then ref).
+With `AUTO_AUDIT_ENABLED=true`, the store selects due automatic retries first,
+ordered by retry time then article ref. Fresh live archive refs with no run follow,
+ordered by numeric archive id (length, then id, then ref).
 Archive ids increase as articles are detected, so this queues oldest detections first
 even when a newest-first listing gives newer articles earlier local registration times.
 The budget is `AUTO_AUDIT_MAX_PER_POLL` minus queued/running `poll` runs, keeping
 that backlog at most N. At most N new runs are submitted in one cycle even if
 older work finishes during it. Each cycle also allows at most N archive text reads
 and 2×N candidate attempts outside cooldown, including failed or empty reads.
-Candidates in cooldown consume neither a read nor an attempt, allowing later
-candidates to progress. When a sweep stops on the read or attempt limit or fills
-the queue budget (`batch_queued`), the next cycle resumes after the last candidate
-it tried and wraps around, so unreadable
-older articles cannot use up every cycle's reads. A run of N unreadable texts can
-therefore leave one cycle with nothing queued; the next cycle continues after them.
-Running out of candidates (`no_more_candidates`) resets that sweep position.
-Early exits, including store/read exceptions and cancellation, retain the last
-candidate tried, or the previous position if none was tried. The sweep position
-lives in memory and resets on restart.
+Candidates in cooldown consume neither a read nor an attempt. One in-memory
+least-recently-tried queue orders all candidates. Due retries not yet read by this
+poller take priority, in due order. Every other candidate (fresh articles and due
+retries already tried) follows by its turn key, then numeric archive id and ref.
+A newly seen candidate receives the current read counter as its arrival key;
+each actual archive read increments the counter and assigns that higher key to
+the candidate. Cooldown skips and reads skipped after waiting for a foreground
+text-fill lock keep their keys and spend no read budget. Each cycle prunes turn
+keys to current candidates; read membership lasts for this process.
+With batch size one, a candidate waiting behind K unreadable candidates gets a
+read within K+1 eligible cycles: later fresh arrivals cannot pass it. Other work
+already ahead and newly due, untried retries can add to that wait; those retries
+retain their explicit priority. A temporary
+first-read failure therefore keeps its place ahead of later arrivals. Exceptions,
+cancellation, archive refusal, pauses and budget exits retain completed read
+turns. Restart loses this ordering and starts arrivals in numeric archive-id order.
+A run of N unreadable texts can leave a cycle with nothing queued; later cycles
+continue with the least recently tried candidates. Polling and refresh checks
+read only current article identity and text; historical run payloads remain on
+the API detail path.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
 `reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
 `decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
@@ -256,8 +278,9 @@ ended: `batch_queued` (the budget was
 filled), `batch_running` (earlier poll runs are still queued or running),
 `read_limit` (the read or attempt bound was reached), `no_more_candidates`,
 `auto_audit_off`, or the cycle's skip reason. The first failed read leaving the archive client unavailable
-or rejected stops the sweep with its fixed failure reason (the next sweep resumes
-after that article). An article read (exactly `/articles/{id}`) returning 404 or 410 means the archive
+or rejected stops the sweep with its fixed failure reason; the completed read
+moves that article behind older waiting work. An article read (exactly
+`/articles/{id}`) returning 404 or 410 means the archive
 answered (a 404 from the listing, a nested route such as `/articles/{id}/similar`
 or another endpoint stays a failure): its client state remains `ok`, the article counts as unreadable, and
 the sweep continues without archive backoff. Metadata import counts
@@ -276,13 +299,14 @@ An empty or whitespace-only newest version falls back to the record's body,
 then (on refresh) to saved non-empty text. Metadata and version references may
 still update. The last readable body stays the audit input: an empty newest
 snapshot usually marks the removal itself, which is what an audit checks. The poller then re-checks the article
-and absence of any run under the shared article lock
-before submission with origin `poll`; the store checks for any earlier run again
-inside the run's own write, so an Import that merges a run-owned article into the
-candidate meanwhile still prevents the automatic run (the candidate is skipped,
-not counted as unreadable). A candidate that gained a run after the cycle listed
-its candidates is skipped before its archive read, and a refresh never changes an
-article that already has a run: its page keeps the text and title the run audited.
+and automatic attempt eligibility under the shared article lock before submission
+with origin `poll`; the store checks eligibility again inside the run's own write.
+An Import merging disqualifying history into a candidate prevents its automatic
+run (the candidate is skipped, not counted as unreadable). Candidates that no
+longer qualify are skipped before the archive read. Refresh saves new text and
+titles for due retries as well as fresh articles. If a successful, manual,
+cancelled or active run wins during the read, the refresh preserves the saved article. Historical
+run inputs always retain the exact text and title each attempt audited.
 The listing owns an article's title only until its first text read saves a
 snapshot; from then on refreshes set it from the newest version, and Import keeps
 it unless the article's URL changes.
@@ -296,9 +320,25 @@ each failure to a maximum of 24 hours. A readable result clears the failure coun
 Deadlines and counts live only in memory and reset on service restart. An
 article whose saved data cannot start a run (for example an unusable date) is
 counted as `unreadable` and cooled down the same way, including growing waits for
-repeated submit failures despite readable refreshes; the sweep moves on. Failed,
-stopped and crash-interrupted runs are never retried automatically. Manual audits
-may still re-run articles. Automatic submissions capture the current workflow and
+repeated submit failures despite readable refreshes; the sweep moves on.
+
+A live archive article (`ka-` ref and non-null archive id) receives one automatic
+attempt plus up to three retries at +1 h, +24 h and +48 h from its first failure.
+Only articles whose entire run history consists of failed `poll` runs qualify,
+including `audit_failed` and crash `interrupted` failures. The next deadline is the
+later of that fixed offset and one hour after the latest failure. This one-hour
+floor prevents catch-up bursts after downtime, auto-audit being off, or old saved
+failures. Four failed attempts leave the article finally failed locally with
+`reason: retries_exhausted` and no next retry. A success of any origin, a manual
+audit (including a manual failure), or a person's stop ends the schedule. Queued
+and running work also has no retry state and cannot queue another attempt.
+Retry state is derived from saved runs and survives restarts without a new table.
+Article list and detail expose nullable `retry`: `state` (`scheduled` or
+`exhausted`), `attempts`, `max_attempts` (4), nullable `next_retry_at`, and nullable
+`reason` (`retries_exhausted` only on exhaustion). Retries obey the same readiness,
+batch/read budgets, archive binding, text refresh and cooldown rules as fresh work.
+Failed and retrying audits never go to karakutu. Manual audits may still re-run
+articles. Automatic submissions capture the current workflow and
 use the normal engine, including real model/search calls when configured; they
 never write to the archive.
 
@@ -317,17 +357,18 @@ for this failure at most three times within a process; the next failure is
 recorded normally. These continuations resume the same run, so they do not create
 another automatic attempt.
 
-At three or more consecutive recorded failed poll runs, the poller attempts to
-turn auto-audit off through a saved settings override. Only a successful write
-sets `auto_audit_pause_reason` to `repeated_run_failures`; a failed write stays
+At three or more distinct articles failing in the current poll failure streak,
+the poller attempts to turn auto-audit off through a saved settings override.
+Only a successful write sets `auto_audit_pause_reason` to `repeated_run_failures`; a failed write stays
 silent and the next failed run retries. If auto-audit is already off, no write or
 new pause reason is made. The threshold check and disable write share the controls
 lock with enable requests, so an enable reset supersedes a pending failure pause.
-A successful poll run resets the count; waiting/re-queued runs, operator stops and
-manual/benchmark runs do not affect it. Turning auto-audit on again clears the
-reason and resets the count. Each terminal outcome is counted once even if the
-disable write fails. The consecutive count and pause reason live in memory
-and reset on restart; the saved off override survives. The sweep position also
+Retries count toward that streak, but each article counts at most once per streak.
+A successful poll run resets the count and article set; waiting/re-queued runs,
+operator stops and manual/benchmark runs do not affect it. Turning auto-audit on
+again clears the reason and resets the count and article set. Each article is counted once even if
+the disable write fails. The count, article set and pause reason live in memory
+and reset on restart; the saved off override survives. The candidate read order also
 lives in memory and resets on restart.
 
 Registration adds no text storage. Opening or auditing loads only the latest
@@ -341,7 +382,7 @@ summaries and hashes, with full bodies only for `RECORD_FULL_EVIDENCE=true`.
 `last` (null until a cycle finishes). `last` holds RFC 3339 `started_at` and
 `finished_at`, `outcome` (`ok` or `skipped`), `reason` (a fixed label or null),
 `found`, `new`, `queued` and `unreadable`. Counts remain visible on a partial failed cycle.
-`last`, the failure counter, pause reason and sweep position reset on restart;
+`last`, the failure counter, pause reason and candidate read order reset on restart;
 the sync position, saved controls and 20-cycle history persist.
 Status also includes `polling_enabled` (the requested schedule state), `paused`,
 `running` (a cycle currently holds the lock), `next_poll_at` (ISO timestamp or null),
@@ -444,7 +485,8 @@ mode, reactions added to demo runs) are never touched.
 
 **Startup order:** the API lifespan calls `store.interrupt_incomplete()`, retaining
 queued poll runs and marking all other queued/running records failed with
-`interrupted`. Poll runs still running after a crash count as the automatic attempt.
+`interrupted`. Poll runs still running after a crash count as failed automatic
+attempts in the retry schedule.
 Test mode seeds **after** that line, so every start restores the demo queued and
 running rows. Once the workflow, submission path and poller exist, startup resumes
 only the queued poll IDs returned before seeding, using each run's captured input
@@ -611,7 +653,8 @@ Both `GET /api/runs` and `GET /api/articles` accept the optional boolean
 `needs_human_check` filter. Their rows include `needs_human_check` and
 `needs_human_check_reasons`: the `POSSIBLE_CENSORSHIP` or `INCONCLUSIVE` verdict
 code first, then flag codes. Only succeeded runs with a result can raise this
-alert; article rows use their latest run. Each list response includes
+alert; article rows use their latest run. A failed or retrying automatic audit
+never raises it: its article row shows the state through `retry` instead. Each list response includes
 `needs_human_check_count`, counting alerts matching all other active filters
 before pagination and ignoring the needs filter itself. False is not a clearance.
 
@@ -889,7 +932,8 @@ local import/enrichment never mutates the archive.
 Audit runs are asynchronous and persisted. Start live runs from saved articles or
 submit fabricated cases through the benchmark route. Push intake and article publishing
 jobs are removed; no route writes back to Karakutu. Background polling registers
-metadata and optionally queues first audits (see [Archive polling](#archive-polling)).
+metadata and optionally queues first audits and due retries
+(see [Archive polling](#archive-polling)).
 
 All audit-submission POSTs, benchmark submission and individual cancellation return the
 lean `AuditResult` defined in [the v2 result contract](audit-record-schema.md).
@@ -897,7 +941,16 @@ lean `AuditResult` defined in [the v2 result contract](audit-record-schema.md).
 metadata with a workflow pointer, nullable verdict, bounded findings, classification,
 stage summaries and typed evidence. It has no article text, input, steps, prompts or
 model calls. Submission returns 202 with queued metadata under `run`, `record_id: null`,
-`verdict: null` and `stages: []`. Clients navigate using `run.id`.
+`verdict: null` and `stages: []`. Clients navigate using `run.id`. Record identity
+and lineage require a succeeded run with no error, output present and a real
+verdict (excluding `AUDIT_FAILED`).
+Exports refuse missing, failed or malformed verdicts with `invalid_verdict`, and
+succeeded runs carrying a non-null error with `run_error`. Predecessor selection
+skips these runs; the API result verdict remains nullable. It streams candidate
+IDs, status, error presence and decoded output newest first, stopping at the first
+eligible predecessor. It uses no SQL JSON operators, so saved output containing
+escaped NUL characters remains eligible on PostgreSQL. Historical inputs and
+steps are not loaded for this lookup.
 
 Every result route can instead return **409** with
 `{"error": {"code": "result_withheld", "reason": "<fixed refusal code>", "run_id": "<id>"}}`.
@@ -912,10 +965,14 @@ cancels it, so a caller must not resubmit: follow `run_id` instead (the review U
 run or refreshes and shows no error). Full data remains at `/api/runs/{id}/details`. Submitted article URLs over
 8,192 UTF-8 bytes fail validation with the existing 422 error shape before creating a run.
 
-A finished live run with a stored result can serialize to the v2 record for karakutu.
-Benchmark, queued, running, cancelled and interrupted runs produce no record; their API
-result has `record_id: null`. Finished API records use initial lineage or point to the
-latest earlier finished live result for the same article. No route posts records yet.
+Only a succeeded live run with output can serialize to the v2 record for karakutu.
+Benchmark, queued, running, failed (including interrupted) and cancelled runs
+produce no record; their API result has `record_id: null` and `lineage: null`.
+API errors retain the stored fixed `audit_failed`, `interrupted` or `cancelled`
+code and message. Failed and retrying audits are excluded from record export and
+any future consumer write-back. Records use initial lineage or point to the latest
+earlier succeeded live run with output for the same article, skipping failures.
+No route posts records yet.
 Full `RunDetail` review data is available only through `GET /api/runs/{id}/details` and
 the explicit `GET /api/runs/{id}/export` download. The review UI polls `/details`.
 Authentication, rate limits and unknown-ID 404 behavior are unchanged.

@@ -195,7 +195,7 @@ def test_demo_list_filters_detail_and_sql_projection(tmp_path):
         event.listen(client.app.state.store.engine, "before_cursor_execute", capture)
         client.get("/api/articles")
         event.remove(client.app.state.store.engine, "before_cursor_execute", capture)
-        assert len(statements) == 3
+        assert len(statements) == 4  # Alert count, total, rows, retry metadata.
         assert not any("runs.input" in s or "runs.output" in s or "runs.steps" in s for s in statements)
         assert any("row_number() OVER" in s for s in statements)
 
@@ -1232,3 +1232,33 @@ def test_model_failures_keep_their_wording():
     step = summarize_run({"status": "failed", "verdict": None, "steps": [failed]})["steps"][2]
     assert step["line"] == "Stage did not complete: the analysis model failed."
     assert step["outcome"] == "inconclusive"
+
+
+def test_polling_projection_never_loads_run_payloads(tmp_path):
+    store = Store(f"sqlite:///{tmp_path}/projection.sqlite3")
+    try:
+        workflow(store)
+        add_article(store, ref="ka-1", archive_id="1", category="live")
+        run = store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                               input={}, article_ref="ka-1")
+        store.fail_run(run["id"], "audit_failed")
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            statements.append(statement)
+
+        event.listen(store.engine, "before_cursor_execute", capture)
+        article = store.article_for_polling("ka-1")
+        assert len(statements) == 1 and "runs" not in statements[0]
+        assert set(article) == {"ref", "url", "category", "archive_id", "content"}
+        statements.clear()
+        store.automatic_attempt_allowed("ka-1")
+        assert statements
+        assert all(f"runs.{column}" not in sql for sql in statements
+                   for column in ("input", "output", "steps", "error"))
+        assert all(f"articles.{column}" not in sql for sql in statements
+                   for column in ("content", "snapshot"))
+        event.remove(store.engine, "before_cursor_execute", capture)
+        assert store.article_for_polling("ka-missing") is None
+    finally:
+        store.close()

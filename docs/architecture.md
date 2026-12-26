@@ -72,11 +72,18 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    After current models become ready, stale queued runs are withdrawn for fresh
    intake (reviewed rows instead fail with `interrupted` if still queued).
    A poll run still `running` after a crash becomes `failed` / `interrupted` and
-   counts as its automatic attempt.
+   counts as a failed automatic attempt; failed automatic audits retry at +1 h,
+   +24 h and +48 h from the first failure, then end as `retries_exhausted`.
+   Untried due retries take priority; all remaining automatic candidates share
+   one in-memory least-recently-tried queue. Arrival uses the current read counter;
+   actual archive reads alone advance a candidate's key. Cooldown skips retain
+   their place; each cycle prunes departed candidates. Completed read turns
+   survive exceptions and cancellation, and reset on process restart.
    Other incomplete runs also fail with `interrupted`; submit again to retry.
    Poll runs wait queued for current workflow models and can re-queue up to three
-   times per process after a failure during a model outage. Three consecutive
-   failed poll runs attempt to persistently disable auto-audit; failed writes
+   times per process after a failure during a model outage. Three distinct articles
+   failing in a row (each counted once per streak) attempt to persistently disable
+   auto-audit; failed writes
    retry on later failures. Enable requests reset the count under the same lock.
    See [Archive polling](data-and-api.md#archive-polling).
 
@@ -234,7 +241,7 @@ results are demo output, not audits. How to start each mode is in
 | `POSSIBLE_CENSORSHIP` | Copies of the story existed and are now gone with nothing live left, or a same-publisher copy drops key facts. A flag for human review, never a finding of censorship. |
 | `INCONCLUSIVE` | The evidence does not support any other verdict. |
 | `LIKELY_LOW_PUBLIC_INTEREST` | The model judged the article of low public interest, no related-removal pattern kept it in scope, and neither a live measured same-publisher partial copy holding at least 50% of the removed text nor a qualifying rewrite was found. A partial copy below that floor is reported in a relocation note for human comparison. |
-| `AUDIT_FAILED` | The audit could not be completed (model disabled or failing, invalid model output). The article was not audited and must be run again. Not a finding. |
+| `AUDIT_FAILED` | The audit could not be completed (model disabled or failing, invalid model output). The article was not audited: an automatic audit is retried on its schedule, and a person can run it again. Not a finding. |
 
 **Flags:** `SOURCE_DEAD` (a cited source is gone with 404 or 410) and `RELATED_REMOVALS`
 (at least three confirmed related removals across at least two publishers, or one a human

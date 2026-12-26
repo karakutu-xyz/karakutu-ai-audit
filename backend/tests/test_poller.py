@@ -303,7 +303,7 @@ async def test_manual_run_before_refresh_keeps_audited_article(tmp_path, monkeyp
                 archive.version = 2
 
             if timing == "query":
-                query = store.unaudited_archive_refs
+                query = store.automatic_candidates
                 loop = asyncio.get_running_loop()
 
                 def query_then_audit():
@@ -311,7 +311,7 @@ async def test_manual_run_before_refresh_keeps_audited_article(tmp_path, monkeyp
                     asyncio.run_coroutine_threadsafe(manual_audit(), loop).result(timeout=5)
                     return candidates
 
-                monkeypatch.setattr(store, "unaudited_archive_refs", query_then_audit)
+                monkeypatch.setattr(store, "automatic_candidates", query_then_audit)
             else:
                 fill = poller.fill_archive_text
 
@@ -348,7 +348,7 @@ async def test_import_merge_before_poll_submit_skips_without_cooldown(tmp_path, 
         submit = poller.submit
 
         def merge_then_submit(*args, **kwargs):
-            assert not store.has_article_run("ka-1")
+            assert store.automatic_attempt_allowed("ka-1")
             assert store.import_articles([{**archive.items[0], "url": url}])["updated"] == 1
             return submit(*args, **kwargs)
 
@@ -496,7 +496,7 @@ async def test_query_excludes_non_archive_and_benchmark_articles(tmp_path):
             session.get(ArticleRow, "ka-1").category = "benchmark"
             # A run-owned ref does not become an archive ref when import attaches an id.
             session.get(ArticleRow, "ka-2").ref = "u-fictional"
-        assert store.unaudited_archive_refs() == ["ka-3"]
+        assert store.automatic_candidates() == ([], ["ka-3"])
 
 
 @pytest.mark.parametrize("failed_page", [1, 2])
@@ -656,7 +656,7 @@ async def test_import_and_candidate_query_run_in_worker_threads(
                          for i in range(1, 2001)]
         main_thread = threading.get_ident()
         store = app.state.store
-        original_import, original_query = store.import_articles, store.unaudited_archive_refs
+        original_import, original_query = store.import_articles, store.automatic_candidates
         called = []
 
         def import_in_worker(items):
@@ -671,7 +671,7 @@ async def test_import_and_candidate_query_run_in_worker_threads(
             return original_query()
 
         monkeypatch.setattr(store, "import_articles", import_in_worker)
-        monkeypatch.setattr(store, "unaudited_archive_refs", query_in_worker)
+        monkeypatch.setattr(store, "automatic_candidates", query_in_worker)
         if entrypoint == "poll":
             assert (await app.state.poller.run_cycle())["new"] == 2000
             assert called == ["import", "query"]
@@ -998,16 +998,16 @@ async def test_budget_filled_sweeps_keep_progress_across_cycles(tmp_path, unread
             expected = 0 if cycle_index < unreadable // 5 else 5
             assert cycle["queued"] == expected
             assert poller.queue_stop == ("read_limit" if expected == 0 else "batch_queued")
-            assert poller.sweep_after == f"ka-{(cycle_index + 1) * 5}"
+            assert poller.read_turn == (cycle_index + 1) * 5
             for run in runs(app):
                 app.state.store.cancel_run(run.id)
             clock += ARCHIVE_TEXT_RETRY_SECONDS
         assert sorted((int(run.article_ref[3:]) for run in runs(app))) == list(
             range(unreadable + 1, total + 1))
-        # A completed sweep with no more candidates drops the position.
+        # A completed sweep prunes candidates that already have a run.
         await poller.run_cycle()
         if unreadable == 0:
-            assert poller.queue_stop == "no_more_candidates" and poller.sweep_after is None
+            assert poller.queue_stop == "no_more_candidates" and not poller.candidate_turns
 
 
 @pytest.mark.parametrize("failure", ["read", "empty", "submit"])
@@ -2478,14 +2478,16 @@ async def test_sweep_keeps_position_on_queue_pause(tmp_path, monkeypatch, exit_a
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=5) as (app, archive, _):
         poller = app.state.poller
-        poller.sweep_after = "ka-3"
-        original = app.state.store.unaudited_archive_refs
+        poller.candidate_turns = {f"ka-{i}": 0 for i in range(1, 9)}
+        poller.candidate_turns.update({f"ka-{i}": i for i in range(1, 4)})
+        poller.read_turn = 3
+        original = app.state.store.automatic_candidates
         if exit_at == "before_read":
             def candidates():
                 refs = original()
                 app.state.queue_paused = True
                 return refs
-            monkeypatch.setattr(app.state.store, "unaudited_archive_refs", candidates)
+            monkeypatch.setattr(app.state.store, "automatic_candidates", candidates)
         else:
             read = archive.get_article
 
@@ -2495,7 +2497,8 @@ async def test_sweep_keeps_position_on_queue_pause(tmp_path, monkeypatch, exit_a
             archive.get_article = pause_during_read
         cycle = await poller.run_cycle()
         assert cycle["reason"] == "queue_paused"
-        assert poller.sweep_after == ("ka-3" if exit_at == "before_read" else "ka-4")
+        assert poller.read_turn == (3 if exit_at == "before_read" else 4)
+        assert poller.candidate_turns["ka-1"] == 1
         assert cycle["queued"] == 0
         assert archive.reads == ([] if exit_at == "before_read" else ["4"])
 
@@ -2567,9 +2570,11 @@ async def test_sweep_keeps_position_on_exception(
     async with service(tmp_path, auto_audit_enabled=True,
                        auto_audit_max_per_poll=5) as (app, archive, _):
         poller, store = app.state.poller, app.state.store
-        poller.sweep_after = "ka-3"
+        poller.candidate_turns = {f"ka-{i}": 0 for i in range(1, 9)}
+        poller.candidate_turns.update({f"ka-{i}": i for i in range(1, 4)})
+        poller.read_turn = 3
         archive.empty = True
-        article = store.article
+        article = store.article_for_polling
 
         def fail_candidate(ref):
             if ref == ("ka-5" if after_read else "ka-4"):
@@ -2578,15 +2583,22 @@ async def test_sweep_keeps_position_on_exception(
                 raise RuntimeError("PRIVATE store failure")
             return article(ref)
 
-        monkeypatch.setattr(store, "article", fail_candidate)
+        monkeypatch.setattr(store, "article_for_polling", fail_candidate)
         if cancelled:
             with pytest.raises(asyncio.CancelledError):
                 await poller.run_cycle()
         else:
             cycle = await poller.run_cycle()
             assert cycle["reason"] == "poll_error"
-        assert poller.sweep_after == ("ka-4" if after_read else "ka-3")
+        assert poller.read_turn == (4 if after_read else 3)
+        assert poller.candidate_turns["ka-4"] == (4 if after_read else 0)
         assert archive.reads == (["4"] if after_read else [])
+        monkeypatch.setattr(store, "article_for_polling", article)
+        archive.empty = False
+        app.state.queue_open.clear()
+        await poller.run_cycle()
+        # Interrupted-before-read work keeps its key; completed reads go back.
+        assert archive.reads[1 if after_read else 0] == ("5" if after_read else "4")
 
 
 async def test_changed_archive_stops_poll_and_import_before_reads(tmp_path, monkeypatch):
@@ -2610,13 +2622,13 @@ async def test_changed_archive_stops_poll_and_import_before_reads(tmp_path, monk
             raise AssertionError('Changed archive must not reach refresh or sweep')
 
         monkeypatch.setattr(poller, '_refresh_decisions', unexpected)
-        monkeypatch.setattr(store, 'unaudited_archive_refs', unexpected)
-        poller.sweep_after = 'ka-1'
+        monkeypatch.setattr(store, 'automatic_candidates', unexpected)
+        poller.candidate_turns = {'ka-1': 1}
         cycle = await poller.run_cycle()
         assert cycle['reason'] == 'archive_changed'
         assert cycle['found'] == cycle['new'] == cycle['queued'] == 0
         assert store.poll_status()['last_success_at'] == stamp
-        assert poller.sweep_after == 'ka-1'
+        assert poller.candidate_turns == {'ka-1': 1}
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
                                      base_url='http://testserver') as client:
             response = await client.post('/api/articles/import')
