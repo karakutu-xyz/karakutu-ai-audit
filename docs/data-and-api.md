@@ -252,14 +252,20 @@ Candidates in cooldown consume neither a read nor an attempt, allowing later
 candidates to progress. When a sweep stops on the read or attempt limit or fills
 the queue budget (`batch_queued`), the next cycle rotates only fresh candidates
 from the last fresh candidate tried, in the same numeric archive-id order.
-Untried due retries always come first. Due retries whose read or submission failed
-enter a separate in-memory FIFO. Retrying one moves it to the back; it leaves on
-successful read and queueing, or when no longer due. Each cycle with deferred
-retries flips their placement: before fresh candidates on one cycle, after fresh
-candidates on the next. With batch size one, deferred retries get a read within
-about twice the FIFO length even under continuous fresh intake, and fresh intake
-gets at least every other cycle once untried due retries have been tried.
-Cooldown skips consume neither reads nor attempts and do not move the FIFO.
+Due retries whose read or submission failed enter a separate in-memory FIFO.
+An actual archive read moves a deferred retry to the back; it leaves on successful
+read and queueing, or when no longer due. Deferred and fresh turns alternate:
+on a deferred turn, candidates are deferred FIFO, untried due retries, then fresh
+intake; on a fresh turn, they are untried due retries, fresh intake, then deferred
+FIFO. The turn changes only after its side gets an archive read (deferred FIFO on
+its turn, untried retries or fresh intake on the other), or has no candidate outside
+cooldown. With batch size one, deferred retries get a read within about twice the
+FIFO length even under continuous new failures and intake. Untried retries can be
+delayed by one deferred read; fresh intake gets turns once those retries are tried.
+Cooldown skips consume neither reads nor attempts and do not move the FIFO,
+including cooldowns established by foreground readers while polling waits for the
+text-fill lock. The read budget and FIFO rotation advance only when the refresh
+reaches the archive client.
 The FIFO and placement toggle reset on restart. A run of N unreadable texts can
 leave a cycle with nothing queued; later cycles continue through the candidates.
 Running out of candidates (`no_more_candidates`) resets that sweep position.
@@ -922,7 +928,11 @@ and lineage require a succeeded run with no error, output present and a real
 verdict (excluding `AUDIT_FAILED`).
 Exports refuse missing, failed or malformed verdicts with `invalid_verdict`, and
 succeeded runs carrying a non-null error with `run_error`. Predecessor selection
-skips these runs; the API result verdict remains nullable.
+skips these runs; the API result verdict remains nullable. It streams candidate
+IDs, status, error presence and decoded output newest first, stopping at the first
+eligible predecessor. It uses no SQL JSON operators, so saved output containing
+escaped NUL characters remains eligible on PostgreSQL. Historical inputs and
+steps are not loaded for this lookup.
 
 Every result route can instead return **409** with
 `{"error": {"code": "result_withheld", "reason": "<fixed refusal code>", "run_id": "<id>"}}`.

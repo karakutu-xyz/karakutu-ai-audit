@@ -920,11 +920,13 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 await app.state.poller.refresh_gaps()
             return result
 
-    async def fill_archive_text(ref: str, result: dict, *, refresh=False) -> dict | None:
+    async def fill_archive_text(ref: str, result: dict, *, refresh=False,
+                                read_attempt: dict[str, bool] | None = None) -> dict | None:
         """Load missing text once; automatic audits explicitly refresh cached text.
 
         Failed reads share a bounded cooldown per ref/URL. Normal readers keep the saved
         article on failure; refresh callers receive None so stale text cannot be submitted.
+        read_attempt reports reaching the archive client after the locked cooldown check.
         """
         client = archive_client()
         if (ref.startswith("ka-") and (refresh or not result["content"])
@@ -941,6 +943,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 stored = False
                 readable = False
                 try:
+                    if read_attempt is not None:
+                        read_attempt["attempted"] = True
                     record = await client.get_article(result["archive_id"] or ref[3:])
                     if record is not None:
                         stored = app.state.store.fill_article(

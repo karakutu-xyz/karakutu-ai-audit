@@ -256,6 +256,52 @@ def test_workflow_evidence_with_nul_round_trips_exactly_on_any_backend(database_
         store.close()
 
 
+def test_lineage_with_nul_output_on_any_backend(database_url):
+    from test_db import INPUT, workflow
+
+    store = Store(database_url)
+    try:
+        workflow(store)
+        predecessors = []
+        for day in (1, 2):
+            run = store.create_run(workflow_id="wf_test", category="live",
+                                   origin="article", input=INPUT)
+            store.complete_run(run["id"], {"response": {
+                "verdict": "INCONCLUSIVE", "findings": "Invented\x00 evidence",
+                "nested\x00key": ["Invented\x00 value"],
+            }})
+            store._update(run["id"], created_at=f"2026-12-{day:02}T00:00:00+00:00")
+            predecessors.append(store.run(run["id"]))
+        assert store.previous_record_run_id(predecessors[1]) == predecessors[0]["id"]
+    finally:
+        store.close()
+
+
+def test_lineage_query_has_no_postgres_json_operators(tmp_path):
+    from sqlalchemy import event
+    from test_db import INPUT, workflow
+
+    store = Store(f"sqlite:///{tmp_path / 'lineage.sqlite3'}")
+    statements = []
+
+    def capture(_conn, statement, _multiparams, _params, _options):
+        statements.append(str(statement.compile(dialect=postgresql.dialect())))
+
+    try:
+        workflow(store)
+        run = store.create_run(workflow_id="wf_test", category="live",
+                               origin="article", input=INPUT)
+        store.complete_run(run["id"], {"response": {"verdict": "MOVED"}})
+        current = store.run(run["id"])
+        event.listen(store.engine, "before_execute", capture)
+        store.previous_record_run_id(current)
+    finally:
+        store.close()
+    assert len(statements) == 1
+    assert "->" not in statements[0]
+    assert "runs.output" in statements[0]
+
+
 def test_archive_removal_date_drops_nul_on_any_backend(database_url):
     from audit.clients.models import ArticleRecord
     from audit.db import Store

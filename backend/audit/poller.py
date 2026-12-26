@@ -486,10 +486,12 @@ class ArchivePoller:
             rotating = ([ref for ref in rotating if sweep_key(ref) > after]
                         + [ref for ref in rotating if sweep_key(ref) <= after])
         deferred = list(self.deferred_retries)
-        candidates = priority + (deferred + rotating if self.deferred_first
-                                 else rotating + deferred)
-        if deferred:
-            self.deferred_first = not self.deferred_first
+        candidates = (deferred + priority + rotating if self.deferred_first
+                      else priority + rotating + deferred)
+        # Keep the turn until its side reads, or all its candidates are skipped.
+        turn_refs = set(deferred if self.deferred_first else priority + rotating)
+        turn_read = False
+        turn_pending = set(turn_refs)
         rotating_refs = set(rotating)
         last_tried = self.sweep_after
         self.sweep_after = None
@@ -514,6 +516,7 @@ class ArchivePoller:
                     return "queue_paused"
                 article = store.article_for_polling(ref)
                 if article is None:
+                    turn_pending.discard(ref)
                     attempts += 1
                     last_tried = ref if ref in rotating_refs else last_tried
                     continue
@@ -522,20 +525,35 @@ class ArchivePoller:
                 if (retry_at is not None
                         and self.state.article_fill_clock() < retry_at):
                     cycle["unreadable"] += 1
+                    turn_pending.discard(ref)
                     continue
                 if not store.automatic_attempt_allowed(ref):
+                    turn_pending.discard(ref)
                     continue
                 attempts += 1
-                reads += 1
-                last_tried = ref if ref in rotating_refs else last_tried
-                if ref in self.deferred_retries:
-                    # Only actual reads rotate the FIFO; cooldown skips cost nothing.
-                    self.deferred_retries.pop(ref)
-                    self.deferred_retries[ref] = None
                 identity = (ref, article["url"])
                 failures = self.state.article_fill_failures.get(identity, 0)
-                refreshed, state = await self.own_read(
-                    self.fill_archive_text, ref, article, refresh=True)
+                read_attempt = {}
+                try:
+                    refreshed, state = await self.own_read(
+                        self.fill_archive_text, ref, article, refresh=True,
+                        read_attempt=read_attempt)
+                finally:
+                    if read_attempt.get("attempted"):
+                        reads += 1
+                        last_tried = ref if ref in rotating_refs else last_tried
+                        if ref in turn_refs:
+                            turn_read = True
+                        if ref in self.deferred_retries:
+                            self.deferred_retries.pop(ref)
+                            self.deferred_retries[ref] = None
+                if not read_attempt.get("attempted"):
+                    # A foreground fill can establish cooldown while we wait
+                    # for its lock. This skip spends neither budget nor turn.
+                    attempts -= 1
+                    turn_pending.discard(ref)
+                    cycle["unreadable"] += 1
+                    continue
                 if refreshed is None or not refreshed["content"].strip():
                     cycle["unreadable"] += 1
                     if ref in due_refs:
@@ -599,6 +617,9 @@ class ArchivePoller:
         except (Exception, asyncio.CancelledError):
             self.sweep_after = last_tried
             raise
+        finally:
+            if deferred and (turn_read or not turn_pending):
+                self.deferred_first = not self.deferred_first
         if self.queue_stop is None:
             # The loop ran out: either the last candidate filled the budget or
             # none remain.

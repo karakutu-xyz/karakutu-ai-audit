@@ -867,31 +867,29 @@ class Store:
             return result
 
     def previous_record_run_id(self, run: dict) -> str | None:
-        """Lineage needs only one ID; never load historical payloads or review data."""
+        """Stream predecessor outputs without loading historical inputs or steps."""
         if (run["category"] != "live" or not run.get("article_ref")
                 or run["status"] != "succeeded" or not run.get("finished_at")):
             return None
         if record_refusal(run) is not None:
             return None
         with Session(self.engine) as session:
-            # Project eligibility metadata, never historical input/steps or full
-            # output/error JSON. Scalar extraction works on both storage dialects.
+            # PostgreSQL JSON operators reject valid saved JSON containing NUL.
+            # Decode outputs in Python; stream newest first and stop at one match.
             rows = session.execute(select(
                 Run.id, Run.status,
                 (Run.error.is_not(None) & (cast(Run.error, Text) != "null")),
-                (Run.output.is_not(None) & (cast(Run.output, Text) != "null")),
-                Run.output["verdict"].as_string(),
+                Run.output,
             ).where(
                 Run.article_ref == run["article_ref"], Run.category == "live",
                 Run.status == "succeeded", Run.finished_at.is_not(None),
                 Run.created_at < run["created_at"],
             ).order_by(Run.created_at.desc(), Run.id.desc()).execution_options(yield_per=1))
-            for run_id, status, has_error, has_output, verdict in rows:
+            for run_id, status, has_error, output in rows:
                 if (re.fullmatch(r"run_[0-9a-f]{32}", run_id) is not None
                         and record_refusal({"status": status,
                                             "error": True if has_error else None,
-                                            "output": {"verdict": verdict}
-                                            if has_output else None}) is None):
+                                            "output": output}) is None):
                     return run_id
         return None
 

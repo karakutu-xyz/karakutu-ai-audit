@@ -310,7 +310,7 @@ async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
         queued = []
         # No polling/refresh check may load API detail or historical run JSON.
         monkeypatch.setattr(store, "article", lambda ref: pytest.fail("loaded detail"))
-        for cycle in range(4):
+        for cycle in range(5):
             monkeypatch.setattr(db, "now", lambda cycle=cycle: at(24 * (cycle + 1)))
             app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
             await poller.run_cycle()
@@ -319,7 +319,7 @@ async def test_unreadable_due_retry_cannot_starve_retries_or_fresh(
                     queued.append(run.article_ref)
                     store.cancel_run(run.id)  # Free the next cycle's budget.
         assert set(archive.reads) == {"1", "2", "3"}
-        assert archive.reads[:2] == ["1", "2"]
+        assert archive.reads[:3] == ["1", "1", "2"]
         assert queued == ["ka-2", "ka-3"]
         assert list(poller.deferred_retries) == ["ka-1"]
         failed(store, "ka-1", 100, monkeypatch, origin="article")
@@ -466,5 +466,102 @@ async def test_deferred_fifo_bounds_wait_for_multiple_unreadable_retries(
             for run in runs(app):
                 if run.status == "queued":
                     store.cancel_run(run.id)
-        assert archive.reads == ["1", "2", "3", "1", "4", "2", "5", "1"]
+        assert archive.reads == ["1", "1", "2", "1", "3", "2", "4", "1"]
         assert list(poller.deferred_retries) == ["ka-2", "ka-1"]
+
+
+async def test_deferred_turn_survives_continuous_new_priority_retries(
+        tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        incoming = [{"article_id": i, "url": f"https://paper.example/fiction-{i}",
+                     "title": f"Invented report {i}"} for i in range(1, 15)]
+        archive.items = incoming[:1]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text(
+            "ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        archive.read_failure = True
+        await poller.run_cycle()
+        assert list(poller.deferred_retries) == ["ka-1"]
+        archive.read_failure = False
+        archive.reads.clear()
+        poller.deferred_first = False  # Priority consumes this first turn.
+        for cycle in range(12):
+            archive.items = incoming[:cycle + 3]
+            store.import_articles(archive.items)
+            ref = f"ka-{cycle + 2}"
+            await poller.fill_archive_text(
+                ref, store.article_for_polling(ref), refresh=True)
+            archive.reads.pop()  # Fixture setup is outside the polling budget.
+            failed(store, ref, cycle, monkeypatch)
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + cycle))
+            app.state.article_fill_clock = lambda: float("inf")
+            await poller.run_cycle()
+            for run in runs(app):
+                if run.status == "queued":
+                    store.cancel_run(run.id)
+        assert archive.reads[:2] == ["2", "1"]
+        assert not poller.deferred_retries
+
+
+@pytest.mark.parametrize("initially_deferred", [True, False])
+async def test_locked_cooldown_does_not_spend_read_or_rotate_fifo(
+        tmp_path, monkeypatch, initially_deferred):
+    import asyncio
+
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        app.state.queue_open.clear()
+        store, poller = app.state.store, app.state.poller
+        archive.items = archive.items[:2]
+        store.import_articles(archive.items)
+        workflow(store)
+        for number in (1, 2):
+            await poller.fill_archive_text(
+                f"ka-{number}", store.article_for_polling(f"ka-{number}"), refresh=True)
+            failed(store, f"ka-{number}", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        poller.deferred_retries = ({"ka-1": None, "ka-2": None}
+                                   if initially_deferred else {"ka-2": None})
+        poller.deferred_first = initially_deferred
+        foreground_reading, finish_foreground = asyncio.Event(), asyncio.Event()
+        poller_waiting = asyncio.Event()
+        fill = poller.fill_archive_text
+
+        async def unreadable(article_id):
+            archive.reads.append(article_id)
+            if article_id == "1":
+                foreground_reading.set()
+                await finish_foreground.wait()
+            return None
+
+        async def waiting_fill(*args, **kwargs):
+            poller_waiting.set()
+            return await fill(*args, **kwargs)
+
+        archive.reads.clear()
+        archive.get_article = unreadable
+        poller.fill_archive_text = waiting_fill
+        foreground = asyncio.create_task(fill("ka-1", store.article("ka-1"), refresh=True))
+        await asyncio.wait_for(foreground_reading.wait(), 5)
+        cycle_task = asyncio.create_task(poller.run_cycle())
+        try:
+            await asyncio.wait_for(poller_waiting.wait(), 5)
+            finish_foreground.set()
+            await foreground
+            cycle = await asyncio.wait_for(cycle_task, 5)
+        finally:
+            finish_foreground.set()
+            foreground.cancel()
+            cycle_task.cancel()
+            await asyncio.gather(foreground, cycle_task, return_exceptions=True)
+        assert archive.reads == ["1", "2"]
+        assert cycle["queued"] == 0
+        assert list(poller.deferred_retries) == (
+            ["ka-1", "ka-2"] if initially_deferred else ["ka-2"])
+        assert poller.deferred_first is not initially_deferred

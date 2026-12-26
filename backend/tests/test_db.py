@@ -425,7 +425,8 @@ def test_record_lineage_selects_only_latest_eligible_id(database_url):
         projection = statements[0].split("FROM", 1)[0].strip()
         assert projection.startswith("SELECT runs.id, runs.status,")
         assert "runs.input" not in projection and "runs.steps" not in projection
-        assert ", runs.output," not in projection and ", runs.error," not in projection
+        assert projection.endswith("runs.output")
+        assert ", runs.error," not in projection
         event.remove(store.engine, "before_cursor_execute", capture)
         for row in rejected:
             assert store.previous_record_run_id(row) is None
