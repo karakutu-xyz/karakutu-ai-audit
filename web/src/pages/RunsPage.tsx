@@ -68,7 +68,8 @@ function RunRow({ run, back, onStopped }: {
       </td>
       <td>{originLabel(run)}</td>
       <td>
-        {run.status === "cancelled" ? "—" : <VerdictChip verdict={run.verdict} />}
+        {run.status === "cancelled" ? "—"
+          : <VerdictChip verdict={run.verdict} status={run.status} />}
         <NeedsPerson item={run} />
       </td>
       <td>

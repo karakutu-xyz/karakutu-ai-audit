@@ -324,6 +324,25 @@ tbody tr:last-child > * {
   width: auto;
 }
 
+.retry-state {
+  color: var(--secondary);
+  font-size: 12.5px;
+}
+
+.retry-attempt {
+  white-space: nowrap;
+}
+
+.retry-banner {
+  border: var(--rule-width) solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  color: var(--secondary);
+  background: var(--surface);
+  padding: var(--space-2);
+  margin: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
 .needs-person {
   display: flex;
   align-items: baseline;

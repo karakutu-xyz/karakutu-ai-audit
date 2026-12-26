@@ -6,6 +6,9 @@
   non-empty answers without usable URLs as malformed. Bound each API request by
   a 20-second overall deadline and a 2 MiB response cap (gzip-decoded bodies too). Explain disabled web
   search explicitly and include cited-outlet lookups in query and failure totals.
+- Show automatic retry times and attempt counts for failed audits, including
+  overdue retries and exhausted attempts. Explain paused retries and manual
+  re-runs, and label failed audits without a result as “No verdict”.
 
 - Surface succeeded audit results that need a person in article and run ledgers,
   with reasons, filters and counts. Mark results as experimental, show sync
