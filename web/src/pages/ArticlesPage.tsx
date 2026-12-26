@@ -4,6 +4,7 @@ import { useApi, useArticles, useArticleInventory } from "../api/hooks";
 import { Link, navigate, useRoute, useScrollRestoration } from "../router";
 import { VERDICTS, type ArticleStatus, type ArticleSummary } from "../types";
 import { articleDate, date } from "../format";
+import { RetryState } from "../components/RetryState";
 import { VerdictChip, verdictLabel } from "../components/VerdictChip";
 import {
   ArticleStatusChip, articleStatuses,
@@ -34,9 +35,13 @@ function ArticleRow({ article, back }: { article: ArticleSummary; back: string }
       <td>{article.removed_at === null && !article.removal_checked
         ? <span className="help">Not checked yet</span>
         : articleDate(article.removed_at)}</td>
-      <td><ArticleStatusChip status={article.status} /></td>
+      <td><ArticleStatusChip status={article.status}
+        retrying={article.retry?.state === "scheduled"} /></td>
       <td>
-        {article.latest_verdict && <VerdictChip verdict={article.latest_verdict} />}
+        {article.retry ? <RetryState retry={article.retry} />
+          : article.latest_verdict || article.status === "failed"
+            ? <VerdictChip verdict={article.latest_verdict} status={article.status} />
+            : null}
         <NeedsPerson item={article} />
       </td>
       <td>{article.run_count}</td>

@@ -1,3 +1,5 @@
+import { pending } from "../format";
+
 // The single mapping for verdict language and presentation throughout the UI.
 export const verdicts: Record<string, { label: string; tone: string }> = {
   POSSIBLE_CENSORSHIP: { label: "Flagged for human review", tone: "review" },
@@ -15,8 +17,12 @@ export const verdicts: Record<string, { label: string; tone: string }> = {
 
 export const verdictLabel = (value: string) => verdicts[value]?.label ?? value;
 
-export function VerdictChip({ verdict }: { verdict: string | null }) {
-  if (!verdict) return <span className="help">Pending verdict</span>;
+export function VerdictChip({ verdict, status }: {
+  verdict: string | null; status?: string;
+}) {
+  if (!verdict) return <span className="help">
+    {pending(status ?? "") ? "Pending verdict" : "No verdict"}
+  </span>;
   const item = verdicts[verdict];
   return (
     <span className={`chip verdict-${item?.tone ?? "inconclusive"}`}>

@@ -37,6 +37,8 @@ function useResource<T>(
     loading: boolean;
     refreshing: boolean;
     error: string;
+    /** The last finished read failed. Unlike `error`, it stays set during the next read. */
+    failed: boolean;
     responseRevision: number | null;
   }>({
     path,
@@ -46,6 +48,7 @@ function useResource<T>(
     loading: !!path && cached === null,
     refreshing: cached !== null,
     error: "",
+    failed: false,
     responseRevision: null,
   });
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
@@ -69,6 +72,7 @@ function useResource<T>(
         loading: false,
         refreshing: false,
         error: "",
+        failed: false,
         responseRevision: null,
       });
       return;
@@ -112,6 +116,7 @@ function useResource<T>(
           loading: data === null,
           refreshing: data !== null,
           error: "",
+          failed: sameResource && previous.failed,
           responseRevision: null,
         };
       });
@@ -135,6 +140,7 @@ function useResource<T>(
           loading: false,
           refreshing: false,
           error: "",
+          failed: false,
           responseRevision: revision,
         });
         schedule(data);
@@ -149,6 +155,7 @@ function useResource<T>(
             loading: false,
             refreshing: false,
             error: errorMessage(error),
+            failed: true,
           }));
         }
       } finally {
@@ -175,6 +182,7 @@ function useResource<T>(
           loading: !!path && cached === null,
           refreshing: cached !== null,
           error: "",
+          failed: false,
           responseRevision: null,
         };
   return {
@@ -220,12 +228,19 @@ export function useArticles(query: string) {
   );
 }
 
+// A retry state ends with a run started elsewhere (by the poller or on another
+// page), so an open page that shows one keeps watching, slowly.
 const pollArticle = (article: ArticleDetail) =>
-  pending(article.latest_run_status ?? "");
+  pending(article.latest_run_status ?? "") || !!article.retry;
 
-export function useArticle(ref: string) {
+// Only an active run is polled fast; a failed first read is retried slowly too.
+const articleInterval = (article: ArticleDetail | null) =>
+  pending(article?.latest_run_status ?? "") ? 1500 : 30000;
+
+export function useArticle(ref: string | null) {
   return useResource<ArticleDetail>(
-    `/api/articles/${encodeURIComponent(ref)}`, 1500, pollArticle,
+    ref ? `/api/articles/${encodeURIComponent(ref)}` : null,
+    articleInterval, pollArticle,
   );
 }
 
