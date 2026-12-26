@@ -252,8 +252,10 @@ async def test_remaining_graph_paths(monkeypatch, mode, verdict, statuses):
     async def src(*a, **kw):
         if mode == 'live_original':
             return source.SourceEvidence(live_at_original_url=True, self_containment=.8, reasoning='live')
-        return source.SourceEvidence(reasoning='unavailable')
+        return source.SourceEvidence(reasoning='unavailable', search_queries=1,
+                                     search_queries_failed=1)
     async def web(*a, **kw):
+        assert kw['prior_queries'] == (1, 1)
         evidence = (web_search.WebSearchEvidence(search_queries=3, search_queries_failed=3)
                     if mode == 'web_failure_search_down' else None)
         if mode == 'relevance_failure':

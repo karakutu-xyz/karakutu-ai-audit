@@ -149,6 +149,7 @@ class WebSearchEvidence(BaseModel):
     hits_searched: int = 0
     search_queries: int = 0
     search_queries_failed: int = 0
+    search_disabled: bool = False
     web_hits: int = 0
     archive_candidates: int = 0
     cited_source_leads: int = 0
@@ -182,6 +183,12 @@ def candidate_counts(web: WebSearchEvidence) -> str:
 
 def search_failure_note(web: WebSearchEvidence) -> str:
     """Shared prefix for the step explanation and every evidence verdict."""
+    if web.search_disabled:
+        return (
+            "Web search is disabled, so the web was not searched. "
+            f"Only archive candidates ({web.archive_candidates}) and cited-source "
+            f"leads ({web.cited_source_leads}) were available. "
+        )
     if not web.search_queries_failed:
         return ""
     if web.search_queries_failed == web.search_queries:
@@ -208,6 +215,7 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
               agent: Agent[None, WebSearchResult], *,
               prefetched: Optional[FetchOutcome] = None,
               extra_hits: Optional[List[SearchResult]] = None,
+              prior_queries: tuple[int, int] = (0, 0),
               rewrites: Optional[dict[str, SimilarCandidate]] = None) -> WebSearchEvidence:
     """Search, fetch, and judge — returning grounded evidence about the removed story.
 
@@ -217,12 +225,14 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
     archive-sourced dead candidates are upgraded to `source="web"` when a web pass here
     independently returns the same URL (their 404 then keeps full evidentiary standing).
     `rewrites` contains only similarity's best rewrite, keyed by normalized URL.
+    `prior_queries` adds the source step's attempted and failed cited-outlet lookups.
     """
-    hits, queries, failed = await _gather_hits(
+    hits, queries, failed, disabled = await _gather_hits(
         removed, search_provider, leads=list(extra_hits or []),
     )
     counts = dict(
-        search_queries=queries, search_queries_failed=failed,
+        search_queries=queries + prior_queries[0],
+        search_queries_failed=failed + prior_queries[1], search_disabled=disabled,
         web_hits=sum(h.source not in {"archive", "cited"} for h in hits),
         archive_candidates=sum(h.source == "archive" for h in hits),
         cited_source_leads=sum(h.source == "cited" for h in hits),
@@ -255,7 +265,9 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
             f"Nothing could be established: {len(hits)} candidate link(s), of which "
             f"{len(fetched.unreadable)} were non-article files, blocked, or unreachable — "
             "so no readable news page was returned, and nothing was demonstrably removed. "
-            "This is a search-quality problem, not evidence about the removed article."
+            + ("Web search is disabled, so only earlier leads were tried; this is not evidence "
+               "about the removed article." if disabled else
+               "This is a search-quality problem, not evidence about the removed article.")
         )
         archive_dead = len(fetched.dead) - len(web_dead)
         if archive_dead:
@@ -301,7 +313,7 @@ _MAX_HITS = 10
 
 
 async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
-                       leads: List[SearchResult]) -> tuple[List[SearchResult], int, int]:
+                       leads: List[SearchResult]) -> tuple[List[SearchResult], int, int, bool]:
     """Up to three exact-phrase passes: removed-address, headline, key sentence.
 
     Earlier archive/cited leads stay first, then publisher-scoped slug words
@@ -309,7 +321,7 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
     Empty/duplicate strings are skipped before dropping front passes to fit the
     audit's remaining query budget. Publication date minus two days is a
     provider hint; candidate merging and evidence selection are unchanged.
-    Return merged candidates, queries attempted, and queries failed.
+    Return merged candidates, queries attempted, queries failed, and whether search is disabled.
     """
     passes: List[List[SearchResult]] = []
 
@@ -386,7 +398,7 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
         merged.append(hit)
         if len(merged) >= _MAX_HITS:
             break
-    return merged, queries, failed
+    return merged, queries, failed, not search_provider.enabled
 
 
 async def _fetch_new(hits: List[SearchResult], prefetched: FetchOutcome, exclude_url: str) -> FetchOutcome:

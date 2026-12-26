@@ -131,9 +131,10 @@ change between test/live, reads reload and review/benchmark drafts reset.
 The page stays mounted; its reads discard all data from the previous epoch.
 The mode pill stays in the sticky top bar. Service capabilities and
 the in-memory API token control live in Settings; 401 errors link there.
-Settings shows fixed search health labels (disabled, not checked, reachable,
-unreachable at SEARXNG_URL, or refused with a JSON-output hint) alongside archive
-state. Its status rows add Polling (interval or off), Auto-audit (on with the
+Settings shows fixed search health labels (disabled, not checked yet, reachable,
+down (not reachable), refused the request, monthly cap reached, or reachable but
+its search engines are not answering) alongside archive state. Its status rows
+add Polling (interval or off), Auto-audit (on with the
 per-poll limit, or off), Sync lookback, Last poll (outcome, counts and a note when
 its history could not be saved) and, while one is open, Sync gap; recent cycles
 follow in a sync history table. Its Polling block loads effective settings through `api/hooks.ts` and

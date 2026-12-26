@@ -5,7 +5,9 @@ validate it against the trial's documentation before relying on live Staan searc
 """
 import asyncio
 from datetime import date, datetime, timezone
+import json
 import time
+import zlib
 
 import httpx
 
@@ -27,6 +29,8 @@ class ProviderError(Exception):
 
 class APISearchProvider(BaseSearchProvider):
     retains_results = False
+    overall_timeout = 20.0
+    max_body_bytes = 2 * 1024 * 1024
     provider: str
     endpoint: str
 
@@ -34,11 +38,15 @@ class APISearchProvider(BaseSearchProvider):
                  store: SearchUsageStore | None = None,
                  min_interval=1.1, breaker_threshold=3, breaker_cooldown=900,
                  monthly_cap=1000, clock=time.monotonic, sleep=asyncio.sleep,
-                 utcnow=None):
+                 utcnow=None, overall_timeout=None, max_body_bytes=None):
         self._key = key
         if endpoint is not None:
             self.endpoint = endpoint
         self._transport = transport
+        if overall_timeout is not None:
+            self.overall_timeout = overall_timeout
+        if max_body_bytes is not None:
+            self.max_body_bytes = max_body_bytes
         self._store = store if store is not None else MemorySearchUsageStore()
         self._cap = monthly_cap
         self._utcnow = utcnow or (lambda: datetime.now(timezone.utc))
@@ -57,6 +65,29 @@ class APISearchProvider(BaseSearchProvider):
     def _request(self, query, max_results, language, since):
         raise NotImplementedError
 
+    async def _read_body(self, response) -> bytes:
+        """Wire bytes, gunzipped by hand so neither size passes `max_body_bytes`."""
+        encoding = response.headers.get('Content-Encoding', '').strip().lower()
+        if encoding not in {'', 'identity', 'gzip'}:
+            raise ValueError('Unsupported search response encoding')
+        inflater = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == 'gzip' else None
+        body = bytearray()
+        wire = 0
+        async for chunk in response.aiter_raw():
+            wire += len(chunk)
+            if wire > self.max_body_bytes:
+                raise ValueError('Search response too large')
+            if inflater is not None:
+                chunk = inflater.decompress(chunk, self.max_body_bytes + 1 - len(body))
+                if inflater.unconsumed_tail:
+                    raise ValueError('Search response too large')
+            if len(body) + len(chunk) > self.max_body_bytes:
+                raise ValueError('Search response too large')
+            body.extend(chunk)
+        if inflater is not None and (not inflater.eof or inflater.unused_data):
+            raise ValueError('Truncated or trailing search response data')
+        return bytes(body)
+
     def _hits(self, payload):
         raise NotImplementedError
 
@@ -68,8 +99,7 @@ class APISearchProvider(BaseSearchProvider):
 
         def fail(reason, state, *, remember=False):
             event['error_type'] = reason
-            # A replayed run memory (state None) or a query-specific rejection must not
-            # overwrite newer provider health set by another audit's request.
+            # Replayed run memory must not overwrite newer provider health.
             if state is not None:
                 self.state = state
             if remember and memory is not None:
@@ -93,24 +123,37 @@ class APISearchProvider(BaseSearchProvider):
                     if not self._store.reserve_search(self.provider, month, self._cap):
                         return fail('MonthlyCapReached', 'capped', remember=True)
                     self._pacing.last_start = self._pacing.clock()
-                    response = await client.get(self.endpoint, params=params, headers=headers)
-                if response.status_code in {401, 403, 429}:
-                    self._pacing.refused(response.headers.get('Retry-After')
-                                         if response.status_code == 429 else None)
-                    return fail('HTTPStatusError', 'rejected', remember=True)
-                response.raise_for_status()
-                hits = self._hits(response.json())
+                    async with asyncio.timeout(self.overall_timeout):
+                        # Only gzip is accepted, so the body cap bounds the decoded size too.
+                        async with client.stream('GET', self.endpoint, params=params,
+                                                 headers={**headers, 'Accept-Encoding': 'gzip'}
+                                                 ) as response:
+                            if response.status_code in {401, 403, 429}:
+                                self._pacing.refused(response.headers.get('Retry-After')
+                                                     if response.status_code == 429 else None)
+                                return fail('HTTPStatusError', 'rejected', remember=True)
+                            response.raise_for_status()
+                            body = await self._read_body(response)
+                            hits = self._hits(json.loads(body))
                 if not isinstance(hits, list):
                     raise ValueError('Invalid search response')
                 results = results_from_hits(
                     hits, self._extract, query=query, provider=self.provider,
                     max_results=max_results,
                 )
+                if hits and not results:
+                    raise ValueError('Invalid search response')
                 self._pacing.reset()
                 self.state = 'ok'
                 record_results(event, results, retains_results=False)
                 return results, False
         except Exception as exc:
+            # Query-specific 4xx responses still mark health refused and count toward
+            # the breaker, but later queries in this audit may try again.
+            if (isinstance(exc, httpx.HTTPStatusError)
+                    and 400 <= exc.response.status_code < 500):
+                self._pacing.refused(None)
+                return fail(type(exc).__name__, 'rejected')
             if isinstance(exc, ProviderError):
                 self._pacing.refused(None)
             else:
@@ -118,13 +161,9 @@ class APISearchProvider(BaseSearchProvider):
                 # only successful answers clear all breaker state.
                 self._pacing.refusals = 0
             # Exception messages/HTTP request URLs can contain Mojeek's API key.
-            if (isinstance(exc, httpx.HTTPStatusError)
-                    and 400 <= exc.response.status_code < 500):
-                # The provider rejected this query (too long, invalid syntax), not the
-                # service: later queries in the audit still run and health is unchanged.
-                return fail(type(exc).__name__, None)
             return fail(type(exc).__name__,
-                        'unreachable' if isinstance(exc, httpx.TransportError) else 'rejected',
+                        'unreachable' if isinstance(exc, (httpx.TransportError, TimeoutError))
+                        else 'rejected',
                         remember=True)
 
 

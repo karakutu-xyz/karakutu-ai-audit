@@ -149,19 +149,33 @@ response shape are **UNCONFIRMED** until the trial validates its accessible docs
 `STAAN_API_URL` has no default. SearXNG accepts and ignores `since`.
 
 All API queries, including the source step's cited-outlet `site:` lookup,
-share serial pacing (default 1.1 seconds between starts). Three consecutive
-401/403/429 or Mojeek application-status refusals open a 900-second breaker;
-numeric 429 `Retry-After` can extend it up to 24 hours. A Mojeek status other than
+share serial pacing (default 1.1 seconds between starts). Each request has a
+20-second overall deadline (excluding the pacing wait) and a 2 MiB body cap. Only
+gzip or unencoded answers are accepted and gzip is inflated in bounded steps, so the
+cap holds for the decoded body too. A non-empty hit list without any usable HTTP(S)
+URL (with a host, a valid port and no whitespace or control characters) is malformed;
+SearXNG treats it the same way unless it reports unresponsive engines (then `degraded`).
+Three consecutive 4xx or Mojeek application-status refusals open a 900-second
+breaker; numeric 429 `Retry-After` can extend it up to 24 hours. A Mojeek status other than
 `OK` (ignoring surrounding whitespace and case) is a refusal; a missing status
-with a valid results list is accepted. There are no retries. Any API query failure,
-including transport, server, malformed-response or quota-store errors, prevents
-every later outbound query in that audit, without affecting concurrent runs'
-failure memory. A 4xx other than 401/403/429 rejects that one query only: it is
-not remembered and leaves the provider state unchanged. Transport failures remain
-`unreachable`; other failures are `rejected`, or `capped` at the monthly limit.
+with a valid results list is accepted. There are no retries. Transport, server,
+malformed-response, quota-store and 401/403/429 failures, as well as application
+refusals, prevent every later outbound query in that audit, without affecting
+concurrent runs' failure memory. A 4xx other than 401/403/429 rejects that one query
+only: it is not remembered, but marks the provider `rejected` and counts toward
+the breaker.
+Transport failures and overall timeouts are `unreachable`; other failures are
+`rejected`, or `capped` at the monthly limit.
 Replaying an audit's remembered failure never overwrites newer provider state. Only refusals count toward the
 breaker; a successful answer resets it. Status reads only
 remembered API state and never spends a paid query. SearXNG retains its health probe.
+
+Web-search query and failure totals include the earlier cited-outlet lookup.
+Disabled search explicitly says the web was not searched and only archive
+candidates and cited-source leads were available; an inconclusive result then
+describes the inability to check the web, not absence of the story. See
+[Search status and evidence](data-and-api.md#search-status-and-evidence) for the
+fixed notes.
 
 Each request actually sent reserves quota per provider per UTC month in the
 database before sending, including unsuccessful requests. The default monthly

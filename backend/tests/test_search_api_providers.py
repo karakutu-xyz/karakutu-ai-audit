@@ -40,6 +40,15 @@ def payload(adapter, hits):
     return {'results': hits}
 
 
+def unread(response):
+    """A network-like copy: `httpx.Response(content=...)` is pre-read, so its raw bytes
+    cannot be streamed again. The adapters read wire bytes, as from a real connection."""
+    if isinstance(response, httpx.Response) and response.is_stream_consumed:
+        return httpx.Response(response.status_code, headers=response.headers,
+                              stream=httpx.ByteStream(response.content))
+    return response
+
+
 def provider(adapter, route=None, **options):
     if adapter is StaanSearchProvider:
         options.setdefault('endpoint', 'https://search.example/unconfirmed')
@@ -47,7 +56,14 @@ def provider(adapter, route=None, **options):
     options.setdefault('utcnow', lambda: TODAY)
     if route is None:
         route = lambda request: httpx.Response(200, json=payload(adapter, []))
-    return adapter(KEY, transport=httpx.MockTransport(route), **options)
+
+    if asyncio.iscoroutinefunction(route):
+        async def handler(request):
+            return unread(await route(request))
+    else:
+        def handler(request):
+            return unread(route(request))
+    return adapter(KEY, transport=httpx.MockTransport(handler), **options)
 
 
 @pytest.mark.parametrize('adapter', ADAPTERS)
@@ -642,12 +658,171 @@ async def test_query_specific_rejection_is_not_remembered_for_the_run():
     token = run_failures.set({})
     try:
         assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected' and run_failures.get() == {}
         results, failed = await search.search_checked(QUERY)
         assert not failed and [r.url for r in results] == [HIT['url']]
         assert len(calls) == 2 and run_failures.get() == {}
         assert search.state == 'ok'
     finally:
         run_failures.reset(token)
+
+
+async def test_three_query_specific_refusals_open_breaker():
+    calls = []
+
+    def route(request):
+        calls.append(request)
+        return httpx.Response(400, json={})
+
+    search = provider(BraveSearchProvider, route)
+    events = []
+    token = trace.set(events)
+    memory_token = run_failures.set({})
+    try:
+        for _ in range(3):
+            assert await search.search_checked(QUERY) == ([], True)
+            assert search.state == 'rejected' and run_failures.get() == {}
+        assert await search.search_checked(QUERY) == ([], True)
+        assert len(calls) == 3
+        assert events[-1]['error_type'] == 'CircuitOpen'
+    finally:
+        run_failures.reset(memory_token)
+        trace.reset(token)
+
+
+async def test_success_between_query_refusals_resets_breaker_streak():
+    statuses = iter([400, 400, 200, 400, 400, 200])
+    calls = []
+
+    def route(request):
+        calls.append(request)
+        return httpx.Response(next(statuses), json=payload(BraveSearchProvider, []))
+
+    search = provider(BraveSearchProvider, route)
+    for failed in [True, True, False, True, True, False]:
+        assert await search.search_checked(QUERY) == ([], failed)
+        assert search.state == ('rejected' if failed else 'ok')
+    assert len(calls) == 6 and search._pacing.refusals == 0
+
+
+@pytest.mark.parametrize('adapter', ADAPTERS)
+async def test_hits_without_usable_urls_are_remembered_as_malformed(adapter):
+    search = provider(adapter, lambda req: httpx.Response(200, json=payload(adapter, [
+        {'title': 'Invented missing address'}, {'url': 'ftp://paper.example/copy'},
+        {'url': 'https://'}, {'url': 'http://[broken/copy'},
+        {'url': 'https://paper.example:bad/copy'}, {'url': 'https://paper.example:70000/copy'},
+        {'url': 'https:// /copy'}, {'url': 'https://paper.example/two words'},
+        {'url': 'https://paper.example/\x00copy'}, {'url': 'https://paper.example/\x7fcopy'},
+    ])))
+    token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected'
+        assert run_failures.get() == {search.provider: ('ValueError', 'rejected')}
+    finally:
+        run_failures.reset(token)
+
+
+async def test_gzip_body_is_decoded_within_the_cap():
+    import gzip
+    sent = []
+
+    def route(request):
+        sent.append(request.headers.get('Accept-Encoding'))
+        body = gzip.compress(json.dumps(payload(StaanSearchProvider, [HIT])).encode())
+        return httpx.Response(200, headers={'Content-Encoding': 'gzip'},
+                              stream=httpx.ByteStream(body))
+
+    search = provider(StaanSearchProvider, route)
+    results, failed = await search.search_checked(QUERY)
+    assert not failed and [r.url for r in results] == [HIT['url']]
+    assert sent == ['gzip'] and search.state == 'ok'
+
+
+@pytest.mark.parametrize('encoding, body', [
+    ('gzip', 'bomb'),        # small on the wire, far over the cap once decoded
+    ('gzip', b'not gzip'),
+    ('gzip', 'truncated'),
+    ('gzip', 'trailing'),    # a valid stream followed by data past the wire cap
+    ('gzip', 'junk'),        # a valid stream followed by a little junk
+    ('', 'oversized'),
+    ('br', b'{}'),
+])
+async def test_unsafe_or_broken_encodings_are_rejected(encoding, body):
+    import gzip
+    if body == 'bomb':
+        body = gzip.compress(b' ' * 100_000)
+    elif body == 'truncated':
+        body = gzip.compress(b'{"results": []}')[:-8]
+    elif body == 'trailing':
+        body = gzip.compress(b'{"results": []}') + b'x' * 5000
+    elif body == 'junk':
+        body = gzip.compress(b'{"results": []}') + b'xx'
+    elif body == 'oversized':
+        body = b'{"results": []}' + b' ' * 5000
+    search = provider(StaanSearchProvider, lambda req: httpx.Response(
+        200, headers={'Content-Encoding': encoding}, stream=httpx.ByteStream(body)),
+        max_body_bytes=1000)
+    token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected'
+        assert run_failures.get()['staan'][1] == 'rejected'
+    finally:
+        run_failures.reset(token)
+
+
+async def test_oversized_body_is_rejected_and_remembered():
+    chunks_read = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in [b' ' * 20, b' ' * 20, b' ' * 20]:
+                chunks_read.append(chunk)
+                yield chunk
+
+    search = provider(StaanSearchProvider, lambda req: httpx.Response(
+        200, stream=Body()), max_body_bytes=32)
+    token = run_failures.set({})
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'rejected'
+        assert run_failures.get() == {'staan': ('ValueError', 'rejected')}
+        assert len(chunks_read) == 2  # stop as soon as the cap is exceeded
+    finally:
+        run_failures.reset(token)
+
+
+@pytest.mark.parametrize('slow_body', [False, True])
+async def test_overall_timeout_is_remembered_and_releases_lock(slow_body):
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{'
+            await asyncio.sleep(1)
+            yield b'}'
+
+    async def slow(request):
+        if slow_body:
+            return httpx.Response(200, stream=Body())
+        await asyncio.sleep(1)
+        return httpx.Response(200, json=payload(BraveSearchProvider, []))
+
+    search = provider(BraveSearchProvider, slow, overall_timeout=0.05)
+    token = run_failures.set({})
+    events = []
+    trace_token = trace.set(events)
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert search.state == 'unreachable' and not search._pacing.lock.locked()
+        assert events[-1]['error_type'] == 'TimeoutError'
+        assert run_failures.get() == {'brave': ('TimeoutError', 'unreachable')}
+    finally:
+        run_failures.reset(token)
+        trace.reset(trace_token)
+    search._transport = httpx.MockTransport(lambda req: unread(httpx.Response(
+        200, json=payload(BraveSearchProvider, [HIT]))))
+    results, failed = await asyncio.wait_for(search.search_checked(QUERY), timeout=1)
+    assert not failed and len(results) == 1 and search.state == 'ok'
 
 
 def test_phrases_are_cut_at_whole_words_within_provider_limits():
