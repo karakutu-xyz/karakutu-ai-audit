@@ -122,11 +122,13 @@ def offline_recording(monkeypatch):
                               'record_full_evidence': full}, client=client)
         if paid_search:
             engine.search = BraveSearchProvider('fabricated-credential', min_interval=0,
-                transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
-                    'web': {'results': [{'url': ORIGINAL,
-                                         'title': 'Transient paid hit title',
-                                         'description': 'Transient paid hit snippet'}]},
-                })))
+                # A raw stream, as from a connection: the adapter reads wire bytes.
+                transport=httpx.MockTransport(lambda request: httpx.Response(
+                    200, stream=httpx.ByteStream(json.dumps({
+                        'web': {'results': [{'url': ORIGINAL,
+                                             'title': 'Transient paid hit title',
+                                             'description': 'Transient paid hit snippet'}]},
+                    }).encode()))))
         engine.archive.audit_contract = "legacy"
         await engine.archive.http.aclose()
         engine.archive.http = httpx.AsyncClient(transport=httpx.MockTransport(archive))

@@ -696,22 +696,36 @@ record and computed run story continue reading output fields, not step input sta
 
 ### Search status and evidence
 
-Status `search` is one of `disabled`, `unchecked`, `ok`, `degraded`, `unreachable`, or
-`rejected`, with no URL or upstream error text. Test mode always reports
-`disabled` offline. Live status probes `/healthz` with a two-second bound and a
-30-second cache. Any HTTP answer proves reachability but cannot clear degradation
-or rejection learned from a real search query. Settings explains unreachable search in terms
-of the configured SEARXNG_URL and rejected search in terms of JSON output.
+Status `search` is one of `disabled`, `unchecked`, `ok`, `degraded`, `unreachable`,
+`rejected`, or `capped`, with no URL or upstream error text. Test mode always reports
+`disabled` offline. API providers report remembered health without spending a
+query; any 4xx marks them `rejected`, and a later successful query restores `ok`.
+SearXNG status probes `/healthz` with a two-second bound and a 30-second cache.
+Any HTTP answer proves reachability but cannot clear degradation or rejection
+learned from a real search query. Settings labels unreachable search as down,
+rejected search as refused, and capped search as monthly cap reached.
 `degraded` means a query returned no usable hits and reported unresponsive engines; only engine names are retained, never upstream reasons.
 
-New web-search evidence and step `details` include `search_queries` (web queries
-attempted), `search_queries_failed`, `web_hits`, `archive_candidates`, and
-`cited_source_leads`. The three candidate counts partition the merged,
+New web-search evidence and step `details` include `search_queries` (queries
+attempted, including the source step's cited-outlet lookup), `search_queries_failed`,
+`search_disabled`, `web_hits`, `archive_candidates`, and `cited_source_leads`.
+The three candidate counts partition the merged,
 de-duplicated, capped list; an archive candidate independently returned by web
 search retains its existing upgrade to web evidence. `hits_searched` remains
 the merged total for saved-run and audit-record compatibility. Historical records
 stay unchanged; absent new counts are not inferred as web hits in the UI.
 Demo counts describe simulated queries, never real network calls.
+
+When web search is disabled and the web-search step runs (it is skipped when the
+removed URL is live or the article is of low interest), step and verdict explanations start with
+"Web search is disabled, so the web was not searched. Only archive candidates (2)
+and cited-source leads (0) were available." The counts reflect the available leads.
+This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
+"With web search disabled, only archive and cited-source leads could be checked, so
+this inconclusive result does not mean the story is absent." If live pages were
+read, the usual top-results recall caveat is left out. If every lead was unreadable,
+the step and verdict say no readable page came back from the earlier leads, not that
+search quality failed.
 
 Step and verdict explanations prefix total failure with "Web search failed: all
 3 search queries failed, so the web was not searched. Only archive candidates (2)
@@ -723,7 +737,12 @@ is absent." The verdict itself does not change. Page counts distinguish archive 
 and search hits. When the web-search model then fails as well, the step stays failed
 and the audit `AUDIT_FAILED`, but the step keeps these counts and both explanations
 still carry the search note. A search answer without a `results` list counts as a
-failed query. These descriptions do not change verdicts, thresholds or prompts.
+failed query. API answers with non-empty hits but no usable HTTP(S) URLs also
+count as malformed failures. API requests have a 20-second overall deadline and
+a 2 MiB body cap that also bounds gzip-decoded bodies (other encodings are
+refused); deadline failures are `unreachable`, oversized or undecodable bodies
+are `rejected`, and both are remembered for the audit. These descriptions do not
+change verdicts, thresholds or prompts.
 
 ### Read-only archive import and detail enrichment
 
