@@ -146,7 +146,8 @@ the cycle with `import_in_progress`. Polling and Import continue beyond each
 second after the chunk's oldest creation time. The overlap handles uncertain
 archive date edges; audit IDs are deduplicated within each status. Each status has
 a total budget of 300 pages. Related-removal workflow listings retain their
-original 30-page behavior.
+original 30-page behavior; one cut off by that limit counts as incomplete there
+([workflow guide](workflow.md)).
 
 Polling requires every page read to succeed. Each page must be an object with an
 `items` list of objects; a failed page read retries that exact page once. Failed
