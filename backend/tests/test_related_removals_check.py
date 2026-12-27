@@ -168,6 +168,8 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
     (200, {'checks': {'entries': [{'check_date': 100, 'status': None}]}}, True),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': True}]}}, True),
     (200, {'checks': {'entries': [{'check_date': 'soon', 'status': 200}]}}, True),
+    *[(200, {'checks': {'entries': [{'check_date': date, 'status': 404}]}}, True)
+      for date in (True, '100', 'soon', 0, 100.5, None)],
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
 ])
@@ -179,10 +181,14 @@ async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     assert ev['anchor_source'] == 'now'
 
 
-async def test_a_found_dead_check_outweighs_an_unreadable_one(monkeypatch, archive_client):
+@pytest.mark.parametrize('unreadable', [
+    {}, 'invented', None, {'check_date': 'soon', 'status': 404}, {'check_date': True, 'status': 404},
+])
+async def test_a_found_dead_check_outweighs_an_unreadable_one(
+        monkeypatch, archive_client, unreadable):
     detected = int(time.time()) - 3600
     client = await archive_client(archive_handler(record_status=200, checks_body={
-        'checks': {'entries': [{}, {'check_date': detected, 'status': 404}]}}),
+        'checks': {'entries': [unreadable, {'check_date': detected, 'status': 404}]}}),
         contract='current')
     ev = assert_screen(await graph(monkeypatch, client))
     assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)

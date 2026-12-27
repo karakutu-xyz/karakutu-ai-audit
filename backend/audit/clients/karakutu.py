@@ -263,12 +263,12 @@ class KarakutuClient:
         # An article without checks still has an empty list of entries.
         if not isinstance(checks, dict) or not isinstance(checks.get('entries'), list):
             raise ValueError('The archive checks could not be read')
-        first = first_dead_check_date(checks)
-        # An entry without a date or status may be the dead check that was not found.
-        if first is None and not all(
-                entry.get('check_date') and type(entry['check_date']) is int
-                and type(entry.get('status')) is int
-                for entry in checks['entries']):
+        readable = [entry for entry in checks['entries'] if isinstance(entry, dict)
+                    and type(entry.get('status')) is int
+                    and type(entry.get('check_date')) is int and entry['check_date'] > 0]
+        first = first_dead_check_date({'entries': readable})
+        # An unreadable entry may be the dead check that was not found.
+        if first is None and len(readable) < len(checks['entries']):
             raise ValueError('The archive checks could not be read')
         return first
 
