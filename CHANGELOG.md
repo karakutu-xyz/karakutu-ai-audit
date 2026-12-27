@@ -20,6 +20,11 @@
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- The related-removals check counts as run only when it really ran. An incomplete
+  archive list, a failed read of the article's own archive record or its checks, and
+  an empty, unclear or cut-off model reply now keep a low-interest article in the
+  audit. A pattern found in the part that did arrive still raises its flag, and a
+  reply such as "1 (none of the rest)" now counts the number.
 - Retry failed automatic audits at +1 h, +24 h and +48 h from the first failure,
   with at least one hour between failures and the next retry, then mark them
   `retries_exhausted` locally. Due retries take priority within existing limits;
