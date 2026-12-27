@@ -782,7 +782,7 @@ async def test_nested_article_reads_versions_and_checks(archive_client, lookup):
     assert record.versions[0].news_text == ''
     assert record.versions[1].news_text == 'Invented older prose.'
     assert record.checks == body['checks']
-    assert await client.first_dead_check(7) == 102
+    assert await client.first_dead_check(7) == (102, True)
     assert body == original
     if lookup == 'url':
         assert requests[0].url.params['url'] == body['article']['link']

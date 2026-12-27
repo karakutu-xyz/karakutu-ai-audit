@@ -18,12 +18,17 @@
   with reasons, filters and counts. Mark results as experimental, show sync
   attention across pages, and report status timeouts and stale status reads.
 
-- Relevance closes an article only when the whole chain of answers is sure: an
-  unsure "no powerful party" or exposure "none" can no longer force the exposure
-  route to zero. A close also needs the related-removals check to have run; when
+- When relevance decides whether to close an article, an unsure "no powerful
+  party" or an unsure exposure "none" can no longer force the exposure route to
+  zero. A close also needs the related-removals check to have run; when
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- The related-removals check counts as run only when it really ran. An incomplete
+  archive list, a failed read of the article's own archive record or its checks, and
+  an empty, unclear or cut-off model reply now keep a low-interest article in the
+  audit. A pattern found in the part that did arrive still raises its flag, and a
+  reply such as "1 (none of the rest)" now counts the number.
 - Retry failed automatic audits at +1 h, +24 h and +48 h from the first failure,
   with at least one hour between failures and the next retry, then mark them
   `retries_exhausted` locally. Due retries take priority within existing limits;
@@ -202,7 +207,7 @@
 - Add onboarding docs for new contributors: a shorter README with a test-mode quick start and screenshot, `docs/getting-started.md` (test and live mode, Docker, Tilt, settings, common problems), `docs/architecture.md` (component map with code links, steps, decision, data model, provenance, glossary) and `docs/contributing.md` (checks, tests, adding a step or prompt, changelog and data rules). The data-hygiene check allows the public repository URL only as the README's exact `git clone` line.
 
 - Add test and live run modes with one command each (`make test`, `make live`). Test mode runs an offline demo engine with no model, search, archive or karakutu calls, in its own Compose project, volume and `*-test.sqlite3` database seeded with the synthetic demo dataset; live mode uses `.env`. Settings fail closed when a mode would reach the other's database or test mode would enable an integration. `/health` and `/api/status` report `mode`; the UI shows the mode on every page.
-- Add an Articles API (`/api/articles`): list with status, verdict, category and Unicode-insensitive search filters; article detail with run history; `POST /api/articles/{ref}/audit` for a first audit or re-run (never overwrites a run, 409 while one is queued or running); read-only archive import and lazy content fill; and a deterministic plain-language `RunStory` per run built from stored records. Migration 4 adds the `articles` table and `runs.article_ref`, backfilling links in bounded batches without changing saved run inputs; archive identities are unique and archive reader links stay null. The OpenAPI contract is updated (the UI types follow with the UI card). Test mode lists every demo article, including three never-audited fictional ones, and audits them through the offline demo engine with deterministic scenarios; archive import and enrichment stay disabled there.
+- Add an Articles API (`/api/articles`): list with status, verdict, category and Unicode-insensitive search filters; article detail with run history; `POST /api/articles/{ref}/audit` for a first audit or re-run (never overwrites a run, 409 while one is queued or running); read-only archive import and lazy content fill; and a deterministic plain-language `RunStory` per run built from stored records. Migration 4 adds the `articles` table and `runs.article_ref`, backfilling links in bounded batches without changing saved run inputs; archive identities are unique and archive reader links stay null. The OpenAPI contract is updated (the UI types follow later). Test mode lists every demo article, including three never-audited fictional ones, and audits them through the offline demo engine with deterministic scenarios; archive import and enrichment stay disabled there.
 
 - Add non-root backend/web images and a runtime-configured Docker Compose stack with persistent data, health-gated startup and loopback defaults. Share the pinned search definition with Tilt while retaining local hot reload; fingerprint both Compose files. Add validated hosts/origins with mandatory authentication for non-loopback allowed hosts, and a default-deny Docker context that excludes private data, corpus formats and secrets.
 

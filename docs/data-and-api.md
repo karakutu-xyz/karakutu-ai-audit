@@ -18,7 +18,7 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `poll_state`, `poll_cycles` | Successful sync position and the last 20 metadata polling cycles. |
 | `archive_decision_changes` | Append-only archive human decision observations: article reference, audit ID, previous/new decision, archive update and local observation times, and listing/refresh source. |
 | `poll_gaps` | All open sync gaps; status shows the newest 20 by insertion order. |
-| `archive_identity` | Singleton archive address hash and adoption time, set by the first poll or Import. |
+| `archive_identity` | Singleton archive address hash and adoption time, set by the first poll, Import, archive article text read or manual audit. |
 | `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name, with a nullable reason when the service saved it itself. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
 | `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
@@ -146,7 +146,8 @@ the cycle with `import_in_progress`. Polling and Import continue beyond each
 second after the chunk's oldest creation time. The overlap handles uncertain
 archive date edges; audit IDs are deduplicated within each status. Each status has
 a total budget of 300 pages. Related-removal workflow listings retain their
-original 30-page behavior.
+original 30-page behavior; one cut off by that limit counts as incomplete there
+([workflow guide](workflow.md)).
 
 Polling requires every page read to succeed. Each page must be an object with an
 `items` list of objects; a failed page read retries that exact page once. Failed
@@ -865,7 +866,8 @@ imported, but once a dated decision revision is known, an undated listing
 cannot replace it. Later dated revisions come from by-article decision reads:
 undecided and unknown articles are re-read at most daily, decided non-censored
 ones at most weekly, oldest check first, within ten reads per cycle. Both groups
-require a succeeded live run. Keeping legacy support matters: current-only listing
+require a succeeded live run or a failed live poll run. Keeping legacy support
+matters: current-only listing
 requests can select the legacy workflow view or receive HTTP 422 on production,
 breaking polling and Import.
 A reader that only accepted nested current bodies would also reject flat

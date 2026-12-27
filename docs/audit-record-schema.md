@@ -60,8 +60,10 @@ every result with `experimental: true` as an experimental machine result and kee
 the article. Every flag is a pointer for a person, so a flag raises the alert on any
 verdict. `false` is not a clearance and never a finding: `AUDIT_FAILED` and a null verdict
 carry no audit result at all. Read `run.status` and `error` for why: the run is queued or
-running, was cancelled or interrupted, or failed and must be re-run. No verdict
-logic changed to add these fields. The record JSON schema encodes this rule with
+running, was cancelled or interrupted, or failed. After a failure the article still
+needs an audit that completes: failed automatic audits can retry on their own schedule,
+any other failed run needs a new one. No verdict logic changed to add these fields. The
+record JSON schema encodes this rule with
 `if`/`then`/`else`: alert verdicts or non-empty flags require `true`; a close verdict
 without flags requires `false`.
 

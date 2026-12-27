@@ -1,8 +1,8 @@
 """SQLAlchemy persistence for immutable workflows and append-only human reactions.
 
-One local service process owns the worker queue. Interrupted runs fail on restart;
-automatic retry eligibility is derived from saved failures. Workflow and input JSON
-are never updated.
+One local service process owns the worker queue. On restart, queued automatic runs are
+kept to resume and all other incomplete runs fail as interrupted. Automatic retry
+eligibility is derived from saved failures. Workflow and input JSON are never updated.
 """
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext

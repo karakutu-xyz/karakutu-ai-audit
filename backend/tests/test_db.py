@@ -122,7 +122,7 @@ def test_schema_fresh_and_newer_refused(tmp_path):
 
 
 def old_database(path):
-    # The pre-card schema is created through sqlite3, without current metadata.
+    # The original schema is created through sqlite3, without current metadata.
     with sqlite3.connect(path) as connection:
         connection.executescript('''
             CREATE TABLE workflows (id VARCHAR(80) PRIMARY KEY, snapshot JSON NOT NULL);

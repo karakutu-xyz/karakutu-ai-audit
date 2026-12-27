@@ -84,7 +84,10 @@ class Agent:
             # Pydantic accepts NaN/Infinity for floats; these cannot cross the JSON API.
             json.dumps(parsed_output, allow_nan=False)
             call["parsed_output"] = parsed_output
-            return SimpleNamespace(data=parsed, logprobs=getattr(response.choices[0], "logprobs", None))
+            return SimpleNamespace(
+                data=parsed, logprobs=getattr(response.choices[0], "logprobs", None),
+                finish_reason=getattr(response.choices[0], "finish_reason", None),
+            )
         except Exception as exc:
             call["error_type"] = type(exc).__name__
             raise
