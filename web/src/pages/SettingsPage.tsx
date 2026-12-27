@@ -142,7 +142,9 @@ export function SettingsPage() {
               label: "Auto-audit",
               value: status.polling.auto_audit_enabled
                 ? `On (up to ${status.polling.auto_audit_max_per_poll} per poll)`
-                : "Off",
+                : status.polling.auto_audit_pause_reason === "repeated_run_failures"
+                  ? "Off · switched itself off after three failed audits in a row"
+                  : "Off",
             },
             { label: "Sync lookback", value: `${status.polling.lookback_days} days` },
             { label: "Last poll", value: lastPoll(status.polling) },

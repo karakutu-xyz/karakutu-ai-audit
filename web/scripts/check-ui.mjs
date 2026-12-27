@@ -1645,6 +1645,8 @@ test("Settings waits for service and workflow content, or ends on either error",
   for (const [polling, expected] of [
     [pollingFixture, ["Every 5 min", "Off", "Not yet"]],
     [{ ...pollingFixture, enabled: false, interval_minutes: 0 }, ["Off"]],
+    [{ ...pollingFixture, auto_audit_pause_reason: "repeated_run_failures" },
+      ["Off · switched itself off after three failed audits in a row"]],
     [{ ...pollingFixture, auto_audit_enabled: true, last: {
       started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
       outcome: "ok", reason: null, found: 7, new: 4, queued: 2, unreadable: 3,
@@ -1676,6 +1678,8 @@ test("Settings waits for service and workflow content, or ends on either error",
     status = { mode: "live", polling };
     const html = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
     for (const text of expected) assert.ok(html.includes(text), text);
+    assert.equal(html.includes("switched itself off"),
+      !!polling.auto_audit_pause_reason);
   }
   status = { mode: "live", polling: { ...pollingFixture, history: [{
     started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
@@ -3241,6 +3245,32 @@ test("sync notice covers gaps, enabled model outages and skipped cycles", () => 
   assert.ok(html.includes("2 gaps may be missing articles."));
   assert.ok(html.includes('href="/settings#polling"'));
   assert.ok(html.includes("Archive sync needs attention."));
+});
+
+test("sync notice says when automatic audits switched themselves off", () => {
+  const { SyncNotice } = load(path.join(root, "components/SyncNotice.tsx"));
+  const show = (status) => render(SyncNotice, { status });
+  const sentence = "Automatic audits switched themselves off after three failed "
+    + "audits in a row.";
+  // A restarted service has no last cycle yet; the saved reason alone is enough.
+  const paused = { mode: "live", model_enabled: true, model_state: "ready",
+    polling: { ...pollingFixture, last: null,
+      auto_audit_pause_reason: "repeated_run_failures" } };
+  const html = show(paused);
+  for (const text of ["Archive sync needs attention.", sentence,
+    'href="/settings#polling"', "Open sync settings"]) {
+    assert.ok(html.includes(text), text);
+  }
+  const both = show({ ...paused, model_state: "unavailable" });
+  assert.ok(both.includes(`The model is unavailable. ${sentence}`));
+  // Off without a saved reason is a person's choice, or not known.
+  for (const reason of [null, undefined]) {
+    assert.equal(show({ ...paused, polling: { ...paused.polling,
+      auto_audit_pause_reason: reason } }), "");
+  }
+  assert.equal(show({ ...paused, mode: "test" }), "");
+  assert.equal(show({ ...paused, polling: { ...paused.polling,
+    reason: "test_mode" } }), "");
 });
 
 test("status timeout aborts after 15 seconds and differs from caller cancellation", async () => {
