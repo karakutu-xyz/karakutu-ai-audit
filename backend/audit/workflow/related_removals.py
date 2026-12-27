@@ -28,8 +28,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      this list-selection question; the plain answer is exact).
      Only numbers that exist in the list shown are accepted; an exact NONE confirms none.
      Unusable or token-limited answers leave the check incomplete. A token-limited plain
-     list can still raise a flag using complete numbers, dropping a number only when it
-     ends exactly at the end of the reply.
+     list can still raise a flag; its last number is dropped when it may be the start of a
+     longer number in the list.
   5. FLAG when ≥ MIN_MEMBERS confirmed members come from ≥ MIN_PUBLISHERS publishers, or when any
      confirmed member is already human-decided censored.
 
@@ -308,25 +308,27 @@ def build_prompt(removed: Article, members: List[RelatedRemoval], *, gist: str =
 
 
 def parse_selection(answer: str, n: int) -> Optional[Set[int]]:
-    """Accept grounded numbers or an explicit NONE; other answers are unusable."""
+    """Numbers from 1 to n, or the exact word NONE as an empty set; None means unusable."""
     text = (answer or "").strip()
     numbers = {int(x) for x in re.findall(r"\d+", text) if 1 <= int(x) <= n}
     if numbers:
         return numbers
-    if text.strip(" \t\r\n\"'`*.").upper() == "NONE":
-        return set()
-    return None
+    return set() if text == "NONE" else None
 
 
 def parse_cut_off_selection(answer: str, n: int) -> Optional[Set[int]]:
     """The complete numbers of a plain list that hit the token limit; prose gives None.
 
     Fifteen headlines can need more than RELATED_MAX_TOKENS, so the largest pattern is the
-    one most likely to be cut off. A number at the very end may be half of a longer one.
+    one most likely to be cut off. A number at the very end is dropped when a longer number
+    in the list starts with it: "1" may be the start of "12".
     """
     if not re.fullmatch(r"[0-9,\s]+", answer):
         return None
-    return parse_selection(re.sub(r"\d+\Z", "", answer), n)
+    last = re.search(r"\d+\Z", answer)
+    if last and any(str(i).startswith(last[0]) and str(i) != last[0] for i in range(1, n + 1)):
+        answer = answer[:last.start()]
+    return parse_selection(answer, n)
 
 
 def decide_flag(members: List[RelatedRemoval]) -> Tuple[bool, Dict[str, int], List[int]]:
@@ -357,7 +359,8 @@ def describe(ev: RelatedRemovalsEvidence) -> str:
 
 async def run(removed: Article, agent: Optional[Agent], *, client: Optional[KarakutuClient] = None,
               gist: str = "", now: Optional[int] = None) -> RelatedRemovalsEvidence:
-    """Anchor → window → prefilter → model confirmation → flag. Never raises."""
+    """Anchor → window → prefilter → model confirmation → flag. Failed reads and model
+    calls are recorded in the evidence, never raised."""
     ev = RelatedRemovalsEvidence()
     client = client or get_karakutu_client()
     if client is None or not client.enabled:

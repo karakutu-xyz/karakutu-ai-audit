@@ -181,8 +181,7 @@ async def test_incomplete_arrivals_can_flag(monkeypatch, archive_client):
 
 @pytest.mark.parametrize('reply,expected', [
     ('1', {1}), ('1 (none of the rest)', {1}), ('1, 99', {1}),
-    ('NONE', set()), (' none ', set()), ('"NONE".', set()),
-    ("'none'", set()), ('`NONE`', set()), ('**NONE**.', set()),
+    ('NONE', set()), (' NONE\n', set()), ('none', None), ('"NONE"', None), ('NONE.', None),
     ('', None), ('There are no others', None), ('unusable prose', None),
     ('99', None), ('0, 99', None), ('NONE, 99', None), ('NONE others', None),
 ])
@@ -205,7 +204,9 @@ async def test_model_reply(monkeypatch, archive_client, reply, failed, flag):
 
 @pytest.mark.parametrize('reply,flag,ids', [
     ('NONE', False, []), ('1, 2, 3, 1', True, [20, 21, 22]),
-    ('1, 2', False, []), ('1, 2, 3', False, []), ('1, 2, 3, 4', True, [20, 21, 22]),
+    ('1, 2', False, []), ('1, 2, 3', True, [20, 21, 22]),
+    # Twelve headlines: a final 1 may be the start of 10, 11 or 12.
+    ('2, 3, 1', False, []), ('2, 3, 1,', True, [20, 21, 22]),
     ('These are 1, 2, 3, 4', False, []),
     ('1, 2, 3, ', True, [20, 21, 22]),
     ('1, 2, 3\n', True, [20, 21, 22]),
