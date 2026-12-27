@@ -345,3 +345,33 @@ def test_article_alert_filter_count_and_pagination_agree(database_url, needs, st
         assert seen == set(filtered)
     finally:
         store.close()
+
+
+def test_article_detail_reads_latest_run_and_alert_together(database_url):
+    """A run that succeeds while the detail loads must not lend its alert to a queued row."""
+    from sqlalchemy import event
+
+    store = Store(database_url)
+    try:
+        workflow(store)
+        run = add_run(store, status="queued")
+        finished = []
+
+        def finish(_conn, _cursor, statement, _params, _context, _many):
+            if "row_number()" in statement and not finished:
+                finished.append(run["id"])
+                store.complete_run(run["id"], {"response": {
+                    "verdict": "INCONCLUSIVE", "flags": ["SOURCE_DEAD"]}})
+
+        event.listen(store.engine, "after_cursor_execute", finish)
+        detail = store.article(run["article_ref"])
+        assert finished == [run["id"]]
+        assert detail["latest_run_status"] == "queued"
+        assert detail["needs_human_check"] is False
+        assert detail["needs_human_check_reasons"] == []
+        event.remove(store.engine, "after_cursor_execute", finish)
+        detail = store.article(run["article_ref"])
+        assert detail["latest_run_status"] == "succeeded"
+        assert detail["needs_human_check_reasons"] == ["INCONCLUSIVE", "SOURCE_DEAD"]
+    finally:
+        store.close()
