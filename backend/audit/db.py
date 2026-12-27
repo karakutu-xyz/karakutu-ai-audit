@@ -959,7 +959,7 @@ class Store:
                 order_by=(Run.created_at.desc(), Run.id.desc())).label("position")
         ).where(Run.article_ref.is_not(None)).subquery()
         # An alert stays open until a newer run succeeds, so it comes from the latest succeeded
-        # run. One index lookup per article: a second window is far slower on SQLite.
+        # run: the latest run itself, else one index lookup. A second window is far slower on SQLite.
         succeeded, alert = aliased(Run), aliased(Run)
         alert_id = select(succeeded.id).where(
             succeeded.article_ref == ArticleRow.ref, succeeded.status == "succeeded",
@@ -986,7 +986,8 @@ class Store:
                       func.coalesce(latest.c.run_count, 0).label("run_count"),
                       func.coalesce(ArticleRow.detected_at, ArticleRow.created_at).label("activity")
         ).outerjoin(latest, (latest.c.article_ref == ArticleRow.ref) & (latest.c.position == 1)
-        ).outerjoin(alert, alert.id == alert_id)
+        ).outerjoin(alert, alert.id == case(
+            (latest.c.latest_run_status == "succeeded", latest.c.latest_run_id), else_=alert_id))
 
     def articles(self, *, status=None, verdict=None, category=None, q=None, limit=50, offset=0,
                  needs_human_check: bool | None = None):

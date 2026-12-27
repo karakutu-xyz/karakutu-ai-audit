@@ -658,8 +658,10 @@ and its reasons from the article's latest succeeded run, so a flagged article ke
 them while a re-run waits or runs, and after one fails or is stopped; only a newer
 succeeded run replaces or clears them. Its status, verdict and time are still those
 of the latest run, so `INCONCLUSIVE` can be a reason while `latest_verdict` is null.
-`GET /api/articles/{ref}` describes the latest run only, alert included; the earlier
-runs are in `runs`. A failed or retrying automatic audit never raises an alert:
+`GET /api/articles/{ref}` and the article page describe the latest run only, alert
+included. So while the latest run of a flagged article is unfinished, failed or
+stopped, the list shows the alert and the article page does not; the flagged run is
+in `runs` (Run history on the page). A failed or retrying automatic audit never raises an alert:
 its article row shows the state through `retry` instead. Each list response includes
 `needs_human_check_count`, counting alerts matching all other active filters
 before pagination and ignoring the needs filter itself. False is not a clearance.
