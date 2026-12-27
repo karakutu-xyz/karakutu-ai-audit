@@ -393,8 +393,9 @@ upgrade), the model is not called and the article stays in the audit (`kept_prom
 with only the safe `prompt_codes` stored).
 
 A close is also not final until the related-removals check (step 4) has run. When that check
-could not run, the article stays in the audit and goes through the full audit instead of ending as
-low interest; the findings say so, and the related-removals step records `kept_unchecked`.
+could not run and found no pattern, the article stays in the audit and goes through the full audit
+instead of ending as low interest; the findings say so, and the related-removals step records
+`kept_unchecked`.
 The check could not run when:
 
 - there is no archive client, or the archive list could not be read;

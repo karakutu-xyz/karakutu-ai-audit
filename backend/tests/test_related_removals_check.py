@@ -53,7 +53,7 @@ def archive_handler(*, fault=None, rows=None, record_status=404,
             return httpx.Response(record_status, json=body)
         if request.url.path == '/articles/7':
             return httpx.Response(checks_status, json=(
-                {'checks': None} if checks_body is None else checks_body))
+                {'checks': {'entries': []}} if checks_body is None else checks_body))
         if request.url.path == '/articles/7/similar':
             return httpx.Response(200, json={'items': []})
         assert request.url.path == '/audits'
@@ -160,7 +160,11 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
 
 @pytest.mark.parametrize('status,body,stays', [
     (500, None, True), (404, None, True), (410, None, True),
-    (200, [], True), (200, None, False), (200, {}, False),
+    (200, [], True), (200, {}, True), (200, {'checks': None}, True),
+    (200, {'checks': {}}, True), (200, {'checks': {'entries': None}}, True),
+    (200, {'checks': {'entries': ['invented']}}, True),
+    (200, None, False),
+    (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
 ])
 async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     client = await archive_client(archive_handler(
