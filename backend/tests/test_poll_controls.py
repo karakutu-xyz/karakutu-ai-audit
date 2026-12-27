@@ -626,3 +626,45 @@ async def test_failed_pause_write_saves_neither_the_setting_nor_the_reason(datab
         await poller.record_run_outcome(failed=True)
         assert store.poll_overrides() == {"auto_audit_enabled": False}
         assert store.poll_override_reasons() == {"auto_audit_enabled": PAUSED}
+
+
+@pytest.mark.parametrize("change", ["pause", "off", "reset"])
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_cancelled_control_write_leaves_memory_equal_to_storage(
+        tmp_path, monkeypatch, change, write_fails):
+    import threading
+
+    async with service(tmp_path, auto_audit_enabled=True) as (app, _, _):
+        poller, store = app.state.poller, app.state.store
+        if change != "pause":
+            await pause_auto_audit(app)
+        before = (store.poll_overrides(), store.poll_override_reasons())
+        original = store.update_poll_overrides
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(*args):
+            entered.set()
+            assert release.wait(5)
+            if write_fails:
+                raise RuntimeError("fabricated write failure")
+            original(*args)
+
+        monkeypatch.setattr(store, "update_poll_overrides", hold)
+        if change == "pause":
+            poller.consecutive_run_failures = 2
+            action = poller.record_run_outcome(failed=True)
+        else:
+            action = poller.update_controls(
+                *(({"auto_audit_enabled": False},) if change == "off" else ({}, [])))
+        task = asyncio.create_task(action)
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        saved = (store.poll_overrides(), store.poll_override_reasons())
+        assert (saved == before) is write_fails
+        assert (poller.controls.overrides, poller.controls.reasons) == saved
+        assert not poller.controls_lock.locked()

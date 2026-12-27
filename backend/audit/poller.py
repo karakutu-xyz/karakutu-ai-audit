@@ -134,8 +134,23 @@ class ArchivePoller:
 
     async def _write_controls(self, values, reset=None, reason=None):
         """Persist and apply controls while the caller holds controls_lock."""
+        saved = False
+
+        def save():
+            nonlocal saved
+            self.state.store.update_poll_overrides(values, reset, reason)
+            saved = True
+
+        try:
+            await store_in_thread(save)
+        finally:
+            # A cancelled caller still waits for its write: what was saved also applies.
+            if saved:
+                self._apply_controls(values, reset, reason)
+        return self.controls.describe()
+
+    def _apply_controls(self, values, reset, reason):
         previous = self.controls.effective
-        await store_in_thread(self.state.store.update_poll_overrides, values, reset, reason)
         self.controls.apply(values, reset, reason)
         current = self.controls.effective
         if current.auto_audit_enabled and (
@@ -151,7 +166,6 @@ class ArchivePoller:
             self.next_wait = current.interval_minutes * 60
             self.schedule(self.next_wait)
             self.wake.set()
-        return self.controls.describe()
 
     async def record_run_outcome(self, *, failed: bool, article_ref: str | None = None):
         """Count each failed article once per streak, in this process."""
