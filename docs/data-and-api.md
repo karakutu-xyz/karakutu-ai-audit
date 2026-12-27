@@ -661,8 +661,16 @@ Both `GET /api/runs` and `GET /api/articles` accept the optional boolean
 `needs_human_check` filter. Their rows include `needs_human_check` and
 `needs_human_check_reasons`: the `POSSIBLE_CENSORSHIP` or `INCONCLUSIVE` verdict
 code first, then flag codes. Only succeeded runs with a result can raise this
-alert; article rows use their latest run. A failed or retrying automatic audit
-never raises it: its article row shows the state through `retry` instead. Each list response includes
+alert. A run row describes that run. A row in `GET /api/articles` takes the alert
+and its reasons from the article's latest succeeded run, so a flagged article keeps
+them while a re-run waits or runs, and after one fails or is stopped; only a newer
+succeeded run replaces or clears them. Its status, verdict and time are still those
+of the latest run, so `INCONCLUSIVE` can be a reason while `latest_verdict` is null.
+`GET /api/articles/{ref}` and the article page describe the latest run only, alert
+included. So while the latest run of a flagged article is unfinished, failed or
+stopped, the list shows the alert and the article page does not; the flagged run is
+in `runs` (Run history on the page). A failed or retrying automatic audit never raises an alert:
+its article row shows the state through `retry` instead. Each list response includes
 `needs_human_check_count`, counting alerts matching all other active filters
 before pagination and ignoring the needs filter itself. False is not a clearance.
 
@@ -674,7 +682,7 @@ Non-ASCII case variants match consistently; percent, underscore and backslash ar
 escaped as literal characters. Results sort by newest archive detection date
 (the audit listing's `created_at`), falling back to local registration time; refs
 break ties. `total` counts all filtered matches before pagination. A SQL window query selects the latest run
-and counts runs without reading their input/output/step JSON. Run ID breaks ties
+and the latest succeeded run's alert, and counts runs, without reading their input/output/step JSON. Run ID breaks ties
 between equal creation timestamps.
 
 Statuses refer to the latest run: `not_audited` means no runs, `in_progress` means

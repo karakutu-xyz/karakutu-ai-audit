@@ -970,15 +970,22 @@ class Store:
                     "needs_human_check_count": alert_count}
 
     @staticmethod
-    def _article_query():
+    def _article_query(*, keep_alert=True):
+        """List rows keep an open alert; keep_alert=False takes the latest run's own alert."""
         # Select only list metadata, never input/output/steps JSON. Resolve ties by ID.
         latest = select(Run.article_ref, Run.id.label("latest_run_id"),
             Run.status.label("latest_run_status"), Run.verdict.label("latest_verdict"),
-            Run.created_at.label("latest_run_at"), Run.flags, Run.needs_human_check,
+            Run.created_at.label("latest_run_at"),
             func.count().over(partition_by=Run.article_ref).label("run_count"),
             func.row_number().over(partition_by=Run.article_ref,
                 order_by=(Run.created_at.desc(), Run.id.desc())).label("position")
         ).where(Run.article_ref.is_not(None)).subquery()
+        # An alert stays open until a newer run succeeds, so it comes from the latest succeeded
+        # run: the latest run itself, else one index lookup. A second window is far slower on SQLite.
+        succeeded, alert = aliased(Run), aliased(Run)
+        alert_id = select(succeeded.id).where(
+            succeeded.article_ref == ArticleRow.ref, succeeded.status == "succeeded",
+        ).order_by(succeeded.created_at.desc(), succeeded.id.desc()).limit(1).scalar_subquery()
         status = case((latest.c.latest_run_id.is_(None), "not_audited"),
                       (latest.c.latest_run_status.in_(["queued", "running"]), "in_progress"),
                       (latest.c.latest_run_status == "succeeded", "audited"),
@@ -995,11 +1002,15 @@ class Store:
                        else_=and_(ArticleRow.snapshot.is_not(None),
                                   cast(ArticleRow.snapshot, Text) != "null")).label("removal_checked")
         return select(*fields, checked, status, latest.c.latest_run_id, latest.c.latest_run_status,
-                      latest.c.latest_verdict, latest.c.latest_run_at, latest.c.flags,
-                      func.coalesce(latest.c.needs_human_check, False).label("needs_human_check"),
+                      latest.c.latest_verdict, latest.c.latest_run_at,
+                      alert.verdict.label("alert_verdict"), alert.flags,
+                      func.coalesce(alert.needs_human_check, False).label("needs_human_check"),
                       func.coalesce(latest.c.run_count, 0).label("run_count"),
                       func.coalesce(ArticleRow.detected_at, ArticleRow.created_at).label("activity")
-        ).outerjoin(latest, (latest.c.article_ref == ArticleRow.ref) & (latest.c.position == 1))
+        ).outerjoin(latest, (latest.c.article_ref == ArticleRow.ref) & (latest.c.position == 1)
+        ).outerjoin(alert, alert.id == (case(
+            (latest.c.latest_run_status == "succeeded", latest.c.latest_run_id), else_=alert_id)
+            if keep_alert else latest.c.latest_run_id))
 
     def articles(self, *, status=None, verdict=None, category=None, q=None, limit=50, offset=0,
                  needs_human_check: bool | None = None):
@@ -1024,7 +1035,7 @@ class Store:
             items = [{key: value for key, value in row.items() if key != "activity"} for row in rows]
             retries = self._article_retries(session, [item["ref"] for item in items])
             for item in items:
-                item.update(alert_fields(item["latest_verdict"], item.pop("flags"),
+                item.update(alert_fields(item.pop("alert_verdict"), item.pop("flags"),
                                          item["needs_human_check"]))
                 item["retry"] = retries.get(item["ref"])
                 item["removed_at"] = readable_removed_at(item["removed_at"])
@@ -1046,9 +1057,11 @@ class Store:
             article = session.get(ArticleRow, ref)
             if article is None:
                 return None
-            summary = dict(session.execute(self._article_query().where(ArticleRow.ref == ref)).mappings().one())
+            # Detail describes its latest run; read its alert in the same statement as its status.
+            summary = dict(session.execute(self._article_query(keep_alert=False).where(
+                ArticleRow.ref == ref)).mappings().one())
             summary.pop("activity")
-            summary.update(alert_fields(summary["latest_verdict"], summary.pop("flags"),
+            summary.update(alert_fields(summary.pop("alert_verdict"), summary.pop("flags"),
                                         summary["needs_human_check"]))
             summary["retry"] = self._article_retries(session, [ref]).get(ref)
             summary["removed_at"] = readable_removed_at(summary["removed_at"])

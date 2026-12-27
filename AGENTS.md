@@ -74,6 +74,8 @@ Run focused tests, then `uv run pytest -q`, `uv run ruff check .`, `npm --prefix
   filter on the server (default All, which omits category); all run filters apply on
   the server. Each ledger remembers its own service epoch for paging.
 - `RetryState` owns retry wording; a failed or retrying audit never needs a person.
+  The Articles list keeps an earlier succeeded run's alert until a newer run succeeds;
+  article detail shows its latest run only.
 - `VerdictChip` owns verdict labels/tones. Each verdict area has one authored
   disclaimer: “This is not a finding of censorship; a person decides.” Do not
   repeat it in shell or review UI. Article stories use `human_review_note` when
