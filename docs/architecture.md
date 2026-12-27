@@ -115,7 +115,7 @@ flowchart LR
 | 5 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
 | 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED` |
 
-Step 3 closes scope only when measured d3 P(out) reaches the configured cutoff;
+Step 3 closes scope only when measured P(out) reaches the configured cutoff;
 the model's own relevance answer is reference only. Closing scope does not stop the audit
 by itself. Step 4 runs first: a pattern of related removals keeps the article in scope, and so
 does a step 4 that could not run. What each step reads and writes, and
@@ -252,7 +252,9 @@ already marked).
 - `queued`: saved and waiting for a slot.
 - `running`: steps in progress.
 - `succeeded`: finished with a verdict.
-- `failed`: `AUDIT_FAILED`, or error `interrupted` when the service stopped mid-run.
+- `failed`: `AUDIT_FAILED`, an engine error, or error `interrupted`: mostly a manual or
+  benchmark run that was unfinished when the service stopped, or an automatic run cut off by
+  a crash. A clean stop returns automatic runs to `queued` (see [Life of a run](#life-of-a-run)).
 - `cancelled`: stopped by an operator; retains recorded steps without a verdict.
 
 **Category and origin:** `benchmark` runs come from the UI or `scripts/benchmark.py` (origin

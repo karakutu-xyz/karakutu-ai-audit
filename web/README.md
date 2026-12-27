@@ -110,8 +110,10 @@ or Idle; its link opens the single control bar on Runs. Queue reads and open sto
 dialogs reset when the token or service epoch changes.
 
 Lists load immediately and poll every four seconds while the tab is visible.
-Queued/running article and run detail poll every 1.5 seconds while visible; polling stops when
-the run completes. Refresh reloads a completed run. Reads abort on unmount,
+Article and run detail poll every 1.5 seconds while the run is queued or running and the tab is
+visible; run detail stops when the run ends. An article with a retry state (scheduled or
+exhausted) keeps reading every 30 seconds, as does one whose first read failed; other articles
+stop. Refresh reloads a completed run. Reads abort on unmount,
 parameter changes, token changes and mode resets; polling prevents overlap.
 Manual refresh and polling retain data for the same resource path, token and
 service epoch and expose `refreshing`, shown quietly beside Refresh. Ledger

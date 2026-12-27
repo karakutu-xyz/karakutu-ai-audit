@@ -1,6 +1,6 @@
 """Hand-written from the 2026-12 relevance measurement.
 
-To be maintained from the archive's own removal records by a later archive-derived relevance-lists card.
+Later, these lists are to be maintained from the archive's own removal records.
 Any edit changes what gets closed and needs a re-measure before merge.
 """
 
