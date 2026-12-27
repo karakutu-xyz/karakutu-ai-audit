@@ -3175,6 +3175,35 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
       && node.props.max === 1440).props.disabled, false);
     assert.equal(button("Save").props.disabled, false);
   }
+  // Auto-audit says who switched it off: the service, or a person here.
+  mode = "live";
+  const autoAuditSource = () => {
+    const item = findNode(render(), (node) => node.props?.className
+      === "poll-setting-source" && renderToStaticMarkup(node)
+        .includes("Reset auto audit enabled to default"));
+    return renderToStaticMarkup(item).match(/<span class="help">(.*?)<\/span>/)[1];
+  };
+  const saveAutoAudit = (value, source) => onSettings({ ...data,
+    interval_minutes: { value: 14, default: 5, source: "ui" },
+    auto_audit_enabled: { value, default: true, source } });
+  saveAutoAudit(false, "ui");
+  polling = { ...pollingFixture, auto_audit_pause_reason: "repeated_run_failures" };
+  assert.equal(autoAuditSource(), "Switched itself off");
+  html = renderToStaticMarkup(render());
+  assert.equal(html.split("Switched itself off").length, 2, "only on Auto-audit");
+  assert.ok(html.includes("Set here"), "the interval was still set by a person");
+  assert.equal(findNode(render(), (node) => node.props?.["aria-label"]
+    === "Reset auto audit enabled to default").props.disabled, false);
+  // A change shows at once, before the next status read drops the saved reason.
+  saveAutoAudit(true, "ui");
+  assert.equal(autoAuditSource(), "Set here");
+  saveAutoAudit(true, "env");
+  assert.equal(autoAuditSource(), "From .env");
+  saveAutoAudit(false, "env");
+  assert.equal(autoAuditSource(), "From .env");
+  saveAutoAudit(false, "ui");
+  polling = { ...pollingFixture, auto_audit_pause_reason: null };
+  assert.equal(autoAuditSource(), "Set here");
   api.epoch++;
   tree = render();
   assert.match(renderToStaticMarkup(tree), /From .env/);

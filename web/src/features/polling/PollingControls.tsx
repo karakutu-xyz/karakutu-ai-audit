@@ -48,9 +48,14 @@ export function PollingControls({ polling, mode, modelUnavailable = false }: {
 
   function marker(name: PollSettingName) {
     if (!data) return null;
+    // The status can lag behind a change made here, so the shown value decides too.
+    const switchedItselfOff = name === "auto_audit_enabled"
+      && !data[name].value
+      && polling.auto_audit_pause_reason === "repeated_run_failures";
     return <div className="poll-setting-source">
       <span className="help">
-        {data[name].source === "env" ? "From .env" : "Set here"}
+        {data[name].source === "env" ? "From .env"
+          : switchedItselfOff ? "Switched itself off" : "Set here"}
       </span>
       <button type="button" className="button secondary compact"
         disabled={control.busy || data[name].source === "env"}
