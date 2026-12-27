@@ -205,7 +205,8 @@ async def test_model_reply(monkeypatch, archive_client, reply, failed, flag):
 
 @pytest.mark.parametrize('reply,flag,ids', [
     ('NONE', False, []), ('1, 2, 3, 1', True, [20, 21, 22]),
-    ('1, 2', False, []), ('These are 1, 2, 3, 4', False, []),
+    ('1, 2', False, []), ('1, 2, 3', False, []), ('1, 2, 3, 4', True, [20, 21, 22]),
+    ('These are 1, 2, 3, 4', False, []),
     ('1, 2, 3, ', True, [20, 21, 22]),
     ('1, 2, 3\n', True, [20, 21, 22]),
 ])
@@ -245,32 +246,46 @@ async def test_agent_preserves_finish_reason(finish):
 
 
 @pytest.mark.parametrize('failing_slow', [False, True])
-async def test_shared_listing_outcomes(archive_client, failing_slow):
+@pytest.mark.parametrize('held_in', ['listing', 'model'])
+async def test_audits_sharing_a_client_keep_their_own_listing_outcome(
+        archive_client, held_in, failing_slow):
+    """The slow audit waits in its listing or in its model call while the fast one runs."""
     waiting, fast_done = asyncio.Event(), asyncio.Event()
-    slow_now, fast_now = 20000, 30000
+    slow_now = int(time.time())
+    fast_now = slow_now - 10
     failing_now = slow_now if failing_slow else fast_now
+
+    async def hold():
+        waiting.set()
+        await fast_done.wait()
 
     async def handle(request):
         if request.url.path == '/articles':
             return httpx.Response(404)
-        now = int(request.url.params['date_to'])
-        tab = request.url.params['tab']
-        if now == slow_now and tab == AUDIT_TABS[1]:
-            waiting.set()
-            await fast_done.wait()
+        now, tab = int(request.url.params['date_to']), request.url.params['tab']
+        if held_in == 'listing' and now == slow_now and tab == AUDIT_TABS[1]:
+            await hold()
         if now == failing_now and tab == 'closed':
             return httpx.Response(500)
-        return listing_page(request, [], workflow=CURRENT_TABS)
+        return listing_page(request, neighbours() if tab == 'to_review' else [],
+                            workflow=CURRENT_TABS)
+
+    class SlowAgent:
+        async def run(self, prompt, model_settings=None):
+            if held_in == 'model':
+                await hold()
+            return SimpleNamespace(data='NONE')
 
     client = await archive_client(handle, contract='current')
-    slow = asyncio.create_task(rr.run(budget_article(), None, client=client, now=slow_now))
-    await asyncio.wait_for(waiting.wait(), 5)
+    slow = asyncio.create_task(rr.run(budget_article(), SlowAgent(), client=client, now=slow_now))
     try:
-        fast = await rr.run(budget_article(), None, client=client, now=fast_now)
+        await asyncio.wait_for(waiting.wait(), 5)
+        fast = await rr.run(budget_article(), FakeAgent('NONE'), client=client, now=fast_now)
     finally:
         fast_done.set()
     slow_ev = await asyncio.wait_for(slow, 5)
     for ev, failing in ((slow_ev, failing_slow), (fast, not failing_slow)):
+        assert ev.prefiltered and ev.model_confirmed
         assert ev.available is not failing
         assert ev.listing_reason == ('unreachable' if failing else None)
 

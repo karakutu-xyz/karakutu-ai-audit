@@ -374,20 +374,15 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
         gaps.append("this article's archive record could not be read")
     anchor = None
     if record is not None:
-        with own_read_outcome() as outcome:
-            try:
-                anchor = await client.first_dead_check(record.id)
-                checks_failed = (outcome.get("state") != "ok"
-                                 or outcome.get("status") in (404, 410))
-            except Exception:  # noqa: BLE001
-                checks_failed = True
-        if checks_failed:
-            anchor = None
+        try:
+            anchor = await client.first_dead_check(record.id)
+        except Exception:  # noqa: BLE001
             gaps.append("this article's archive checks could not be read")
     ev.anchor_ts, ev.anchor_source = (int(anchor), "first_dead_check") if anchor else (now, "now")
     lo, hi = ev.anchor_ts - WINDOW_DAYS * 86400, min(ev.anchor_ts + WINDOW_DAYS * 86400, now)
     try:
         rows = await client.audits_created_between(lo, hi)
+        # Other audits share this client: read its reason before the next await.
         ev.listing_reason = getattr(client, "listing_reason", None)
     except Exception:  # noqa: BLE001
         rows = None

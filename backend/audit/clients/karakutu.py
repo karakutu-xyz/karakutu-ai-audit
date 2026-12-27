@@ -257,9 +257,10 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id):
+        """None when no check failed; raises when the checks could not be read."""
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         if not isinstance(body, dict):
-            raise ValueError('archive checks body is not an object')
+            raise ValueError('The archive checks could not be read')
         return first_dead_check_date(body.get('checks') or {})
 
     async def get_article(self, article_id):
