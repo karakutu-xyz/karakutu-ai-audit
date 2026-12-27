@@ -403,10 +403,9 @@ The check could not run when:
   page limit cut it off or rows are missing. The step stores the client's fixed label as
   `listing_reason`;
 - the article's own archive record or its checks could not be read, or one of the checks has no
-  usable date or status. The window may then sit around the wrong time: it uses the readable
-  checks, or the time of the audit when they show no removal. An article that is not in the
-  archive (404 or 410) is not a failed read: its window sits around the time of the audit and
-  the check counts;
+  usable date or status. The window may then sit around the wrong time. An article that is
+  not in the archive (404 or 410) is not a failed read: its window sits around the time of the
+  audit and the check counts;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
   the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token

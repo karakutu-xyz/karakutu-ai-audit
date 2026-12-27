@@ -172,7 +172,7 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
     (200, {'checks': {'entries': [{'check_date': 100, 'status': True}]}}, True),
     (200, {'checks': {'entries': [{'check_date': 'soon', 'status': 200}]}}, True),
     *[(200, {'checks': {'entries': [{'check_date': date, 'status': 404}]}}, True)
-      for date in (True, 'soon', 0, -1, None)],
+      for date in ('soon', 0, None)],
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 10 ** 309}]}}, False),
@@ -189,6 +189,15 @@ async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     assert ev['anchor_source'] == 'now'
 
 
+@pytest.mark.parametrize('date,anchor', [(True, 1), (-1, -1)])
+async def test_an_unusable_dead_check_date_leaves_the_window_but_blocks_the_close(
+        monkeypatch, archive_client, date, anchor):
+    client = await archive_client(archive_handler(record_status=200, checks_body={
+        'checks': {'entries': [{'check_date': date, 'status': 404}]}}), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', anchor)
+
+
 @pytest.mark.parametrize('form', [
     int, float, str, lambda t: t + 0.5,
     lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(),
@@ -202,12 +211,15 @@ async def test_every_form_of_a_check_date_places_the_window(monkeypatch, archive
     assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
 
 
-async def test_check_dates_that_cannot_be_ordered_keep_a_flag_around_now(
-        monkeypatch, archive_client):
-    """Rounding would let the dead check win over the later live one and move the window away."""
+@pytest.mark.parametrize('dead,live', [
+    (2 ** 53, 2 ** 53 + 1), (100, 253402300800), (100, 1_700_000_000_000), (100, 10 ** 309),
+])
+async def test_an_unreadable_later_live_check_keeps_a_flag_around_now(
+        monkeypatch, archive_client, dead, live):
+    """Dropping or rounding the live check would move the window to the older dead one."""
     client = await archive_client(archive_handler(
         record_status=200, rows=neighbours(censored=True), checks_body={'checks': {'entries': [
-            {'check_date': 2 ** 53 + 1, 'status': 200}, {'check_date': 2 ** 53, 'status': 404}]}}),
+            {'check_date': live, 'status': 200}, {'check_date': dead, 'status': 404}]}}),
         contract='current')
     ev = assert_screen(await graph(monkeypatch, client, '1'), flag=True, stays=True)
     assert ev['anchor_source'] == 'now'
@@ -218,7 +230,7 @@ DAY = 86400
 
 @pytest.mark.parametrize('unreadable', [
     None, {}, 'invented', {'check_date': 200, 'status': None},
-    {'check_date': 'soon', 'status': 404}, {'check_date': True, 'status': 404},
+    {'check_date': 'soon', 'status': 404},
 ])
 @pytest.mark.parametrize('reply', ['NONE', '1'])
 async def test_readable_checks_place_the_window_of_an_incomplete_read(

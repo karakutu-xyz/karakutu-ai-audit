@@ -259,7 +259,7 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id) -> tuple[int | None, bool]:
-        """The date from the readable checks, and whether every check could be read."""
+        """The first dead check's date, if any, and whether every check could be read."""
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         checks = body.get('checks') if isinstance(body, dict) else None
         # An article without checks still has an empty list of entries.
@@ -267,7 +267,14 @@ class KarakutuClient:
         if not isinstance(entries, list):
             return None, False
         readable = [check for check in map(readable_check, entries) if check]
-        return first_dead_check_date({'entries': readable}), len(readable) == len(entries)
+        if len(readable) < len(entries):
+            # Not enough for a close. The raw entries still place the window for a flag; the
+            # readable ones do so only when the raw ones cannot be compared.
+            try:
+                return int(first_dead_check_date(checks) or 0) or None, False
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                return first_dead_check_date({'entries': readable}), False
+        return first_dead_check_date({'entries': readable}), True
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
