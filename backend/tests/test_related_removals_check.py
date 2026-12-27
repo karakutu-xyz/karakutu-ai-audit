@@ -1,0 +1,333 @@
+"""Incomplete screening keeps invented articles in the real offline graph."""
+import asyncio
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from openai.types.chat import ChatCompletion
+
+from audit.clients.karakutu import AUDIT_TABS, own_read_outcome
+from audit.domain import AuditRequest
+from audit.engine import AuditEngine
+from audit.model import Agent
+from audit.search import fetch as fetch_module
+from audit.workflow import classification, related_removals as rr, source, web_search
+from relevance_helpers import AnswerAgent, answer
+from test_archive_contract import (
+    CURRENT_TABS, archive_client, current_article, current_audit, current_read,
+    listing_page,
+)
+from test_verdict_patterns import EmptySearch, FakeAgent, budget_article, details
+
+
+# Reuse the transport fixture without copying its client lifecycle.
+__all__ = ['archive_client']
+
+
+def neighbours(n=1, *, censored=False, stamp=None):
+    stamp = stamp or int(time.time()) - 60
+    stems = sorted(rr.key_terms('', rr.prose_of(budget_article().content))[1])
+    return [current_audit(
+        i + 20, created_at=stamp, decision='censored' if censored else None,
+        article=current_article(
+            i + 20, title=(f'Karaçam water budget reservoir report {i}' if n < 9
+                           else f'{stems[2 * i]} {stems[2 * i + 1]} report {i}'),
+            newspaper={'slug': f'paper-{i % 2}',
+                       'display_name': f'Invented paper {i % 2}'},
+        ),
+    ) for i in range(n)]
+
+
+def archive_handler(*, fault=None, rows=None, record_status=404,
+                    checks_status=200, record_body=None, checks_body=None):
+    rows = neighbours() if rows is None else rows
+
+    def handle(request):
+        if request.url.path == '/articles':
+            if record_status == 'exception':
+                raise RuntimeError('invented failure')
+            if record_status == 'timeout':
+                raise httpx.ReadTimeout('invented timeout', request=request)
+            body = current_read() if record_body is None else record_body
+            return httpx.Response(record_status, json=body)
+        if request.url.path == '/articles/7':
+            return httpx.Response(checks_status, json=(
+                {'checks': None} if checks_body is None else checks_body))
+        if request.url.path == '/articles/7/similar':
+            return httpx.Response(200, json={'items': []})
+        assert request.url.path == '/audits'
+        tab = request.url.params['tab']
+        if fault == 'tab' and tab == 'closed':
+            return httpx.Response(500)
+        items = rows if tab == 'to_review' else []
+        if fault == 'cap' and tab == 'closed':
+            page = int(request.url.params['page'])
+            items = [current_audit(
+                1000 + page * 100 + i, created_at=int(time.time()) - 60,
+                article=current_article(1000 + page * 100 + i,
+                                        title=f'Invented pottery exhibit {i}'),
+            ) for i in range(100)]
+        response = listing_page(request, items, workflow=CURRENT_TABS)
+        if fault == 'tabs' and tab == 'closed':
+            body = response.json()
+            body['counts']['invented_sixth_tab'] = 0
+            return httpx.Response(200, json=body)
+        return response
+    return handle
+
+
+async def graph(monkeypatch, client, reply='NONE', finish=None):
+    monkeypatch.setattr(fetch_module, '_guarded_transport', lambda limits:
+                        httpx.MockTransport(lambda request: httpx.Response(404)))
+    engine = AuditEngine({'model_enabled': True})
+    await engine.archive.close()
+    engine.archive = client
+    engine.search = EmptySearch()
+
+    class SelectionAgent:
+        async def run(self, prompt, model_settings=None):
+            return SimpleNamespace(data=reply, finish_reason=finish)
+
+    engine.agents = SimpleNamespace(
+        classification=SimpleNamespace(
+            coarse=FakeAgent(classification.CoarseClassification()),
+            fine=FakeAgent(classification.FineClassification()),
+        ),
+        relevance=AnswerAgent(answer(False), (0.01, 0.01, 0.01)),
+        related_removals=SelectionAgent(),
+        source=FakeAgent(source.SourceResult()),
+        web_search=FakeAgent(web_search.WebSearchResult(reasoning='Invented no match')),
+    )
+    try:
+        result = await engine.run(AuditRequest(removed_article=budget_article()))
+    finally:
+        await engine.close()
+    assert all(step['status'] != 'failed' for step in result['steps'])
+    return result
+
+
+def assert_screen(result, *, available=True, listing=None, failed=False,
+                  flag=False, stays=False):
+    ev = details(result, 'related_removals')
+    assert ev['available'] is available
+    assert ev['listing_reason'] == listing
+    assert ev['model_failed'] is failed
+    assert ev['flag'] is flag
+    assert ev['kept_unchecked'] is (stays and not flag)
+    assert ev['kept_in_scope'] is flag
+    response = result['response']
+    if stays:
+        assert response['short_circuited_at'] is None
+        assert response['verdict'] != 'LIKELY_LOW_PUBLIC_INTEREST'
+        for name in ('source', 'web_search'):
+            assert next(s for s in result['steps'] if s['name'] == name)['status'] == 'completed'
+    else:
+        assert response['short_circuited_at'] == 'relevance'
+        assert response['verdict'] == 'LIKELY_LOW_PUBLIC_INTEREST'
+    return ev
+
+
+@pytest.mark.parametrize('fault,label', [
+    (None, None), ('tab', 'unreachable'),
+    ('tabs', 'archive_tabs_changed'), ('cap', 'archive_page_cap'),
+])
+async def test_listing_completeness(monkeypatch, archive_client, fault, label):
+    client = await archive_client(archive_handler(fault=fault), contract='current')
+    result = await graph(monkeypatch, client)
+    ev = assert_screen(result, available=not bool(fault), listing=label,
+                       stays=bool(fault))
+    assert ev['model_confirmed'] is True
+    if fault:
+        assert ev['reason'].startswith("the archive's audit list was incomplete")
+        assert ev['prefiltered']
+
+
+@pytest.mark.parametrize('status,body,stays', [
+    (500, None, True), ('timeout', None, True), ('exception', None, True),
+    (403, None, True),
+    (200, [], True), (200, {}, True), (404, None, False), (410, None, False),
+])
+async def test_record_read(monkeypatch, archive_client, status, body, stays):
+    client = await archive_client(archive_handler(
+        record_status=status, record_body=body), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not stays,
+                       stays=stays)
+    assert ev['anchor_source'] == 'now'
+    if stays:
+        assert ev['reason'].startswith("this article's archive record could not be read")
+
+
+@pytest.mark.parametrize('status,body,stays', [
+    (500, None, True), (404, None, True), (410, None, True),
+    (200, [], True), (200, None, False), (200, {}, False),
+])
+async def test_checks_read(monkeypatch, archive_client, status, body, stays):
+    client = await archive_client(archive_handler(
+        record_status=200, checks_status=status, checks_body=body), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not stays,
+                       stays=stays)
+    assert ev['anchor_source'] == 'now'
+
+
+async def test_incomplete_arrivals_can_flag(monkeypatch, archive_client):
+    client = await archive_client(archive_handler(
+        fault='tab', rows=neighbours(censored=True)), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1'),
+                       listing='unreachable', flag=True, stays=True)
+    assert ev['human_censored'] == [20]
+    assert 'more related removals may be missing' in ev['reason']
+
+
+@pytest.mark.parametrize('reply,expected', [
+    ('1', {1}), ('1 (none of the rest)', {1}), ('1, 99', {1}),
+    ('NONE', set()), (' none ', set()), ('"NONE".', set()),
+    ("'none'", set()), ('`NONE`', set()), ('**NONE**.', set()),
+    ('', None), ('There are no others', None), ('unusable prose', None),
+    ('99', None), ('0, 99', None), ('NONE, 99', None), ('NONE others', None),
+])
+def test_parse_selection(reply, expected):
+    assert rr.parse_selection(reply, 3) == expected
+
+
+@pytest.mark.parametrize('reply,failed,flag', [
+    ('', True, False), ('There are no others', True, False),
+    ('99', True, False), ('1 (none of the rest)', False, True),
+    ('NONE', False, False),
+])
+async def test_model_reply(monkeypatch, archive_client, reply, failed, flag):
+    client = await archive_client(archive_handler(rows=neighbours(censored=True)),
+                                  contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, reply), failed=failed,
+                       flag=flag, stays=failed or flag)
+    assert ev['model_confirmed'] is (not failed)
+
+
+@pytest.mark.parametrize('reply,flag,ids', [
+    ('NONE', False, []), ('1, 2, 3, 1', True, [20, 21, 22]),
+    ('1, 2', False, []), ('These are 1, 2, 3, 4', False, []),
+    ('1, 2, 3, ', True, [20, 21, 22]),
+    ('1, 2, 3\n', True, [20, 21, 22]),
+])
+async def test_token_limited_reply(monkeypatch, archive_client, reply, flag, ids):
+    client = await archive_client(archive_handler(rows=neighbours(12)), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, reply, 'length'),
+                       failed=True, flag=flag, stays=True)
+    assert ev['model_confirmed'] is False
+    assert 'cut off by the token limit' in ev['reason']
+    assert ('PATTERN FLAG' in ev['reason']) is flag
+    assert [m['audit_id'] for m in ev['members']] == ids
+    assert len(ev['prefiltered']) >= 12
+
+
+@pytest.mark.parametrize('finish', ['length', 'stop', None])
+async def test_agent_preserves_finish_reason(finish):
+    async def create(**kwargs):
+        response = ChatCompletion.model_validate({
+            'id': 'invented', 'object': 'chat.completion', 'created': 0,
+            'model': 'invented-model', 'choices': [{
+                'index': 0, 'message': {'role': 'assistant', 'content': 'NONE'},
+                'finish_reason': finish or 'stop',
+            }],
+        })
+        if finish is None:
+            del response.choices[0].finish_reason
+        return response
+    model = SimpleNamespace(
+        name='invented-model', max_tokens=40, temperature=0,
+        thinking_control=None,
+        client=SimpleNamespace(chat=SimpleNamespace(
+            completions=SimpleNamespace(create=create))),
+    )
+    result = await Agent(model, result_type=str, system_prompt='Select').run('Invented')
+    assert result.data == 'NONE'
+    assert result.finish_reason == finish
+
+
+@pytest.mark.parametrize('failing_slow', [False, True])
+async def test_shared_listing_outcomes(archive_client, failing_slow):
+    waiting, fast_done = asyncio.Event(), asyncio.Event()
+    slow_now, fast_now = 20000, 30000
+    failing_now = slow_now if failing_slow else fast_now
+
+    async def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(404)
+        now = int(request.url.params['date_to'])
+        tab = request.url.params['tab']
+        if now == slow_now and tab == AUDIT_TABS[1]:
+            waiting.set()
+            await fast_done.wait()
+        if now == failing_now and tab == 'closed':
+            return httpx.Response(500)
+        return listing_page(request, [], workflow=CURRENT_TABS)
+
+    client = await archive_client(handle, contract='current')
+    slow = asyncio.create_task(rr.run(budget_article(), None, client=client, now=slow_now))
+    await asyncio.wait_for(waiting.wait(), 5)
+    try:
+        fast = await rr.run(budget_article(), None, client=client, now=fast_now)
+    finally:
+        fast_done.set()
+    slow_ev = await asyncio.wait_for(slow, 5)
+    for ev, failing in ((slow_ev, failing_slow), (fast, not failing_slow)):
+        assert ev.available is not failing
+        assert ev.listing_reason == ('unreachable' if failing else None)
+
+
+@pytest.mark.parametrize('initial,final', [(403, 404), (403, 200)])
+async def test_owned_outcome_uses_retry_status(archive_client, initial, final):
+    calls = 0
+
+    async def token(**kwargs):
+        return 'invented-token'
+
+    def handle(request):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(initial if calls == 1 else final, json=current_read())
+
+    client = await archive_client(handle)
+    client.auth = SimpleNamespace(get_token=token)
+    with own_read_outcome() as outcome:
+        await client.get_article_by_url(budget_article().url)
+    assert outcome == {'state': 'ok' if final == 200 else 'unreachable', 'status': final}
+
+
+async def test_multiple_gaps_keep_arrived_members(monkeypatch, archive_client):
+    client = await archive_client(archive_handler(
+        fault='tab', record_status=500), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1'),
+                       available=False, listing='unreachable', stays=True)
+    assert len(ev['members']) == 1
+    assert ev['reason'].startswith(
+        "the archive's audit list was incomplete and "
+        "this article's archive record could not be read")
+
+
+async def test_missing_owned_outcome_is_a_gap():
+    class UnreportedArchive:
+        enabled = True
+
+        async def get_article_by_url(self, url):
+            return None
+
+        async def audits_created_between(self, lo, hi):
+            return []
+
+    ev = await rr.run(budget_article(), None, client=UnreportedArchive())
+    assert ev.available is False
+    assert ev.reason.startswith("this article's archive record could not be read")
+
+
+async def test_no_token_is_a_gap(monkeypatch, archive_client):
+    calls = 0
+
+    async def token(**kwargs):
+        nonlocal calls
+        calls += 1
+        return None if calls <= 2 else 'invented-token'
+
+    client = await archive_client(archive_handler(), contract='current')
+    client.auth = SimpleNamespace(get_token=token, wallet_state='auth_unavailable')
+    assert_screen(await graph(monkeypatch, client), available=False, stays=True)

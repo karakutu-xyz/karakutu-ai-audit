@@ -156,6 +156,7 @@ class KarakutuClient:
         owned = read_outcome.get()
         if owned is not None:
             owned['state'] = state
+            owned['status'] = event.get('retry_status', event['status'])
 
     async def close(self):
         await self.http.aclose()
@@ -256,7 +257,9 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id):
-        body = await self._get(f'/articles/{article_id}', {'expand': ['checks']}) or {}
+        body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
+        if not isinstance(body, dict):
+            raise ValueError('archive checks body is not an object')
         return first_dead_check_date(body.get('checks') or {})
 
     async def get_article(self, article_id):

@@ -16,7 +16,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
   2. CANDIDATES = every audit the archive created in [anchor − 14 d, anchor + 14 d]
      (`KarakutuClient.audits_created_between`, all statuses), minus this article's own URL
      variants and same-title duplicates. The anchor is the article's own DETECTION moment (first
-     dead check after the last 200) when the archive knows it, else now.
+     dead check after the last 200) when the archive knows it, else now. Failed
+     anchor reads and incomplete listings leave the check incomplete.
   3. PREFILTER: a candidate's title + slug must share a multi-word name or an acronym, or a single
      entity PLUS a content stem, or ≥ 3 stems, or two RARE stems. A term that hits more than
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
@@ -25,12 +26,17 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      and the numbered prefiltered headlines with THEIR publish dates and answers with numbers or
      NONE — a PLAIN-TEXT answer, not a tool call (gemma-4-12b returns empty tool arguments for
      this list-selection question; the plain answer is exact).
-     Only numbers that exist in the list shown are accepted. Nothing is confirmed without it.
+     Only numbers that exist in the list shown are accepted; an exact NONE confirms none.
+     Unusable or token-limited answers leave the check incomplete. A token-limited plain
+     list can still raise a flag using complete numbers, dropping a number only when it
+     ends exactly at the end of the reply.
   5. FLAG when ≥ MIN_MEMBERS confirmed members come from ≥ MIN_PUBLISHERS publishers, or when any
      confirmed member is already human-decided censored.
 
-Never raises; degrades to `available=False`. The pipeline turns `flag` into
-`AuditFlag.RELATED_REMOVALS` and, when step 3 said out of scope, keeps the audit going.
+Read and model failures are caught. Archive gaps set `available=False` unless arrived
+evidence raises a flag; unusable or token-limited replies set `model_failed=True`.
+The pipeline turns `flag` into `AuditFlag.RELATED_REMOVALS` and keeps out-of-scope
+articles in the audit when flagged or when this check is incomplete.
 """
 import html
 import re
@@ -43,7 +49,10 @@ from audit.model import Agent
 from audit.model import Model
 
 from audit.domain import Article
-from audit.clients.karakutu import KarakutuClient, get_client as get_karakutu_client
+from audit.clients.karakutu import (
+    KarakutuClient, get_client as get_karakutu_client, own_read_outcome,
+)
+from audit.clients.models import ArticleRecord
 from audit.search.fetch import normalize_url, prose_of, same_article_variant
 from audit.workflow.prompts import RELATED_REMOVALS_PROMPT
 
@@ -114,6 +123,7 @@ class RelatedRemoval(BaseModel):
 class RelatedRemovalsEvidence(BaseModel):
     available: bool = False
     reason: str = ""
+    listing_reason: Optional[str] = None
     anchor_ts: Optional[int] = None
     anchor_source: str = ""                  # first_dead_check | now
     # The publish date the model prompt carried. Recording only: excluded from dumps, so
@@ -297,12 +307,26 @@ def build_prompt(removed: Article, members: List[RelatedRemoval], *, gist: str =
             f"Which numbers are about the same subject or event as the article?")
 
 
-def parse_selection(answer: str, n: int) -> Set[int]:
-    """Grounded parse: only numbers 1..n; NONE → empty."""
+def parse_selection(answer: str, n: int) -> Optional[Set[int]]:
+    """Accept grounded numbers or an explicit NONE; other answers are unusable."""
     text = (answer or "").strip()
-    if not text or "NONE" in text.upper():
+    numbers = {int(x) for x in re.findall(r"\d+", text) if 1 <= int(x) <= n}
+    if numbers:
+        return numbers
+    if text.strip(" \t\r\n\"'`*.").upper() == "NONE":
         return set()
-    return {int(x) for x in re.findall(r"\d+", text) if 1 <= int(x) <= n}
+    return None
+
+
+def parse_cut_off_selection(answer: str, n: int) -> Optional[Set[int]]:
+    """The complete numbers of a plain list that hit the token limit; prose gives None.
+
+    Fifteen headlines can need more than RELATED_MAX_TOKENS, so the largest pattern is the
+    one most likely to be cut off. A number at the very end may be half of a longer one.
+    """
+    if not re.fullmatch(r"[0-9,\s]+", answer):
+        return None
+    return parse_selection(re.sub(r"\d+\Z", "", answer), n)
 
 
 def decide_flag(members: List[RelatedRemoval]) -> Tuple[bool, Dict[str, int], List[int]]:
@@ -340,25 +364,54 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
         ev.reason = "archive client disabled (no wallet keyfile)"
         return ev
     now = int(now or time.time())
-    try:
-        record = await client.get_article_by_url(removed.url)
-    except Exception:  # noqa: BLE001
-        record = None
+    gaps = []
+    with own_read_outcome() as outcome:
+        try:
+            record = await client.get_article_by_url(removed.url)
+        except Exception:  # noqa: BLE001
+            record = None
+    if record is None and outcome.get("status") not in (404, 410):
+        gaps.append("this article's archive record could not be read")
     anchor = None
     if record is not None:
-        try:
-            anchor = await client.first_dead_check(record.id)
-        except Exception:  # noqa: BLE001
-            pass
+        with own_read_outcome() as outcome:
+            try:
+                anchor = await client.first_dead_check(record.id)
+                checks_failed = (outcome.get("state") != "ok"
+                                 or outcome.get("status") in (404, 410))
+            except Exception:  # noqa: BLE001
+                checks_failed = True
+        if checks_failed:
+            anchor = None
+            gaps.append("this article's archive checks could not be read")
     ev.anchor_ts, ev.anchor_source = (int(anchor), "first_dead_check") if anchor else (now, "now")
     lo, hi = ev.anchor_ts - WINDOW_DAYS * 86400, min(ev.anchor_ts + WINDOW_DAYS * 86400, now)
     try:
         rows = await client.audits_created_between(lo, hi)
+        ev.listing_reason = getattr(client, "listing_reason", None)
     except Exception:  # noqa: BLE001
         rows = None
     if rows is None:
         ev.reason = "the archive's audit list could not be read"
         return ev
+    if ev.listing_reason is not None:
+        gaps.insert(0, "the archive's audit list was incomplete")
+    ev = await _confirm(removed, agent, ev, rows, record, gist)
+    if gaps:
+        gap = " and ".join(gaps)
+        if ev.flag:
+            ev.reason += f"; more related removals may be missing because {gap}"
+        else:
+            ev.available = False
+            ev.reason = f"{gap}; {ev.reason}"
+    return ev
+
+
+async def _confirm(
+    removed: Article, agent: Optional[Agent], ev: RelatedRemovalsEvidence,
+    rows: List[dict], record: Optional[ArticleRecord], gist: str,
+) -> RelatedRemovalsEvidence:
+    """Evaluate arrived rows before applying any archive gaps."""
     ev.available = True
     cands = window_candidates(removed, rows, ev.anchor_ts)
     ev.window_size = len(cands)
@@ -381,17 +434,26 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
         # temperature 0: the same list must give the same answer run to run (at the default
         # temperature a member can drop in and out between otherwise identical calls)
         result = await agent.run(prompt, model_settings={"max_tokens": RELATED_MAX_TOKENS, "temperature": 0})
-        picked_idx = parse_selection(str(result.data), len(ev.prefiltered))
-        ev.model_confirmed = True
+        cut_off = getattr(result, "finish_reason", None) == "length"
+        parse = parse_cut_off_selection if cut_off else parse_selection
+        picked_idx = parse(str(result.data), len(ev.prefiltered))
     except Exception as exc:  # noqa: BLE001
         ev.model_failed = True
         ev.reason = (f"{len(ev.prefiltered)} candidate(s) shared key terms but the model could not confirm them "
                      f"({type(exc).__name__}); nothing flagged")
         return ev
-    ev.members = [ev.prefiltered[i - 1] for i in sorted(picked_idx)]
-    ev.flag, ev.publishers, ev.human_censored = decide_flag(ev.members)
+    members = [ev.prefiltered[i - 1] for i in sorted(picked_idx or ())]
+    flag, publishers, censored = decide_flag(members)
+    ev.model_failed = cut_off or picked_idx is None
+    ev.model_confirmed = not ev.model_failed
+    if ev.model_failed and not flag:
+        ev.reason = ("the model's reply was cut off by the token limit" if cut_off
+                     else "the model's reply was neither headline numbers nor NONE")
+        return ev
+    ev.members, ev.flag, ev.publishers, ev.human_censored = members, flag, publishers, censored
     ev.reason = (f"{len(cands)} removal(s) in the window; {len(ev.prefiltered)} shared key terms; the model confirmed "
                  f"{len(ev.members)} as the same subject from {len(ev.publishers)} publisher(s)"
                  + (f"; {len(ev.human_censored)} already human-decided censored" if ev.human_censored else "")
-                 + (" → PATTERN FLAG" if ev.flag else " → no flag"))
+                 + (" → PATTERN FLAG" if ev.flag else " → no flag")
+                 + ("; the model's reply was cut off by the token limit, so more may be missing" if cut_off else ""))
     return ev
