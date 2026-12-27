@@ -266,15 +266,13 @@ class KarakutuClient:
         entries = checks.get('entries') if isinstance(checks, dict) else None
         if not isinstance(entries, list):
             return None, False
-        readable = [check for check in map(readable_check, entries) if check]
-        if len(readable) < len(entries):
-            # Not enough for a close. The raw entries still place the window for a flag; the
-            # readable ones do so only when the raw ones cannot be compared.
-            try:
-                return int(first_dead_check_date(checks) or 0) or None, False
-            except (AttributeError, TypeError, ValueError, OverflowError):
-                return first_dead_check_date({'entries': readable}), False
-        return first_dead_check_date({'entries': readable}), True
+        readable = [entry for entry in entries if is_readable_check(entry)]
+        # An unreadable entry blocks a close but leaves the window where the entries put it.
+        try:
+            first = int(first_dead_check_date(checks) or 0) or None
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            first = first_dead_check_date({'entries': readable})
+        return first, len(readable) == len(entries)
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
@@ -555,16 +553,11 @@ def listing_timestamp(value):
     return stamp if math.isfinite(stamp) else None
 
 
-def readable_check(entry):
-    """A check with its date as Unix seconds, or None without a usable date and status."""
-    if not isinstance(entry, dict):
-        return None
-    status, date = entry.get('status'), listing_timestamp(entry.get('check_date'))
-    if type(status) is not int and not (type(status) is float and math.isfinite(status)):
-        return None
-    if date is None or not 0 < date <= LAST_CHECK_DATE:
-        return None
-    return {'check_date': date, 'status': status}
+def is_readable_check(entry):
+    """Whether a check has the whole-number status and plausible Unix date it needs."""
+    return (isinstance(entry, dict) and type(entry.get('status')) is int
+            and type(entry.get('check_date')) is int
+            and 0 < entry['check_date'] <= LAST_CHECK_DATE)
 
 
 def first_dead_check_date(checks):

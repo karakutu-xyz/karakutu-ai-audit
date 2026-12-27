@@ -1,7 +1,6 @@
 """Incomplete screening keeps invented articles in the real offline graph."""
 import asyncio
 import time
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -198,17 +197,22 @@ async def test_an_unusable_dead_check_date_leaves_the_window_but_blocks_the_clos
     assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', anchor)
 
 
-@pytest.mark.parametrize('form', [
-    int, float, str, lambda t: t + 0.5,
-    lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(),
+@pytest.mark.parametrize('form,complete', [
+    (int, True), (float, False), (str, False), (lambda t: t + 0.5, False),
 ])
-async def test_every_form_of_a_check_date_places_the_window(monkeypatch, archive_client, form):
-    detected = int(time.time()) - 3600
+async def test_only_whole_number_dates_count_as_read(
+        monkeypatch, archive_client, form, complete):
+    """Other forms still place the window, in the order it had before."""
+    older, newer = 900_000_000, 1_000_000_000
     client = await archive_client(archive_handler(record_status=200, checks_body={
-        'checks': {'entries': [{'check_date': form(detected), 'status': 404}]}}),
+        'checks': {'entries': [{'check_date': form(older), 'status': 404},
+                               {'check_date': form(newer), 'status': 404}]}}),
         contract='current')
-    ev = assert_screen(await graph(monkeypatch, client))
-    assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
+    ev = assert_screen(await graph(monkeypatch, client), available=complete,
+                       stays=not complete)
+    # As text, "1000000000" sorts before "900000000".
+    assert (ev['anchor_source'], ev['anchor_ts']) == (
+        'first_dead_check', newer if form is str else older)
 
 
 @pytest.mark.parametrize('dead,live', [
