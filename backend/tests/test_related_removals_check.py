@@ -1,6 +1,7 @@
 """Incomplete screening keeps invented articles in the real offline graph."""
 import asyncio
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -171,7 +172,7 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
     (200, {'checks': {'entries': [{'check_date': 100, 'status': True}]}}, True),
     (200, {'checks': {'entries': [{'check_date': 'soon', 'status': 200}]}}, True),
     *[(200, {'checks': {'entries': [{'check_date': date, 'status': 404}]}}, True)
-      for date in (True, '100', 'soon', 0, 100.5, None)],
+      for date in (True, 'soon', 0, -1, None)],
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
 ])
@@ -181,6 +182,19 @@ async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     ev = assert_screen(await graph(monkeypatch, client), available=not stays,
                        stays=stays)
     assert ev['anchor_source'] == 'now'
+
+
+@pytest.mark.parametrize('form', [
+    int, float, str, lambda t: t + 0.5,
+    lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(),
+])
+async def test_every_form_of_a_check_date_places_the_window(monkeypatch, archive_client, form):
+    detected = int(time.time()) - 3600
+    client = await archive_client(archive_handler(record_status=200, checks_body={
+        'checks': {'entries': [{'check_date': form(detected), 'status': 404}]}}),
+        contract='current')
+    ev = assert_screen(await graph(monkeypatch, client))
+    assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
 
 
 DAY = 86400

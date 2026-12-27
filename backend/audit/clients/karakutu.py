@@ -264,7 +264,7 @@ class KarakutuClient:
         entries = checks.get('entries') if isinstance(checks, dict) else None
         if not isinstance(entries, list):
             return None, False
-        readable = [entry for entry in entries if is_readable_check(entry)]
+        readable = [check for check in map(readable_check, entries) if check]
         return first_dead_check_date({'entries': readable}), len(readable) == len(entries)
 
     async def get_article(self, article_id):
@@ -546,10 +546,14 @@ def listing_timestamp(value):
     return stamp if math.isfinite(stamp) else None
 
 
-def is_readable_check(entry):
-    """Whether a check has the integer status and positive integer date it needs."""
-    return (isinstance(entry, dict) and type(entry.get('status')) is int
-            and type(entry.get('check_date')) is int and entry['check_date'] > 0)
+def readable_check(entry):
+    """A check with its date as Unix seconds, or None without a usable date and status."""
+    if not isinstance(entry, dict):
+        return None
+    status, date = entry.get('status'), listing_timestamp(entry.get('check_date'))
+    if type(status) not in (int, float) or not math.isfinite(status) or not date or date < 0:
+        return None
+    return {'check_date': date, 'status': status}
 
 
 def first_dead_check_date(checks):
