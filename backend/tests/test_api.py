@@ -1579,13 +1579,13 @@ async def test_poll_failures_pause_and_controls_clear_reason(
         assert app.state.store.poll_overrides()["auto_audit_enabled"] is False
         assert caplog.text.count("auto-audit paused: repeated_run_failures") == 1
         assert "PRIVATE" not in caplog.text
-    # The disable override survives a restart; the consecutive counter is local.
+    # The disable override and its reason survive a restart; the counter is local.
     app = create_app(config, FakeEngine())
     async with app.router.lifespan_context(app):
         poller = app.state.poller
         assert not poller.controls.effective.auto_audit_enabled
         assert poller.consecutive_run_failures == 0
-        poller.auto_audit_pause_reason = "repeated_run_failures"
+        assert poller.status()["auto_audit_pause_reason"] == "repeated_run_failures"
         await poller.update_controls({"auto_audit_enabled": True})
         assert poller.status()["auto_audit_pause_reason"] is None
         assert poller.consecutive_run_failures == 0
@@ -1639,11 +1639,11 @@ async def test_poll_failure_pause_retries_write_without_recounting(
         original = store.update_poll_overrides
         attempts = []
 
-        def write(values, reset=None):
-            attempts.append(values)
+        def write(values, reset=None, reason=None):
+            attempts.append((values, reason))
             if len(attempts) == 1:
                 raise RuntimeError("PRIVATE control write failure")
-            return original(values, reset)
+            return original(values, reset, reason)
 
         monkeypatch.setattr(store, "update_poll_overrides", write)
         outcome = AsyncMock(wraps=poller.record_run_outcome)
@@ -1664,7 +1664,8 @@ async def test_poll_failure_pause_retries_write_without_recounting(
                 "repeated_run_failures" if index == 3 else None)
             if index == 2:
                 assert store.poll_overrides().get("auto_audit_enabled") is None
-        assert attempts == [{"auto_audit_enabled": False}] * 2
+        assert attempts == [
+            ({"auto_audit_enabled": False}, "repeated_run_failures")] * 2
         assert store.poll_overrides()["auto_audit_enabled"] is False
         assert "PRIVATE" not in caplog.text
 

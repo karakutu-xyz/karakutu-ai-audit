@@ -137,10 +137,12 @@ Settings shows fixed search health labels (disabled, not checked yet, reachable,
 down (not reachable), refused the request, monthly cap reached, or reachable but
 its search engines are not answering) alongside archive state. Its status rows
 add Polling (interval or off), Auto-audit (on with the
-per-poll limit, or off), Sync lookback, Last poll (outcome, counts and a note when
+per-poll limit, off, or off because it switched itself off; the sync notice on every
+page says the latter too, until a person changes or resets the setting), Sync lookback, Last poll (outcome, counts and a note when
 its history could not be saved) and, while one is open, Sync gap; recent cycles
 follow in a sync history table. Its Polling block loads effective settings through `api/hooks.ts` and
-supports persisted local overrides, per-field resets, pause/resume and a manual
+supports persisted local overrides (marked “Set here”, or “Switched itself off” when
+the service turned auto-audit off), per-field resets, pause/resume and a manual
 one-off cycle. Number drafts reset on service/token changes; mutations are aborted
 and their feedback discarded on those changes. Status supplies scheduling and
 cycle availability independently of the editable values. The backend caches its

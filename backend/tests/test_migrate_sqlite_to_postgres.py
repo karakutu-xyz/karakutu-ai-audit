@@ -39,6 +39,7 @@ def source_url(tmp_path):
     stamp = "2026-11-20T00:00:00+00:00"
     store.save_poll_position(stamp, {"from": "2026-11-01T00:00:00+00:00",
                                      "to": stamp, "causes": ["lookback", "page_cap"]})
+    store.update_poll_overrides({"auto_audit_enabled": False}, reason="repeated_run_failures")
     store.close()
     return url
 
@@ -62,6 +63,9 @@ def test_copy_counts_hashes_selection_and_nonempty_rerun(source_url, database_ur
                 query = select(model.id).order_by(insertion_order(model))
                 assert left.scalars(query).all() == right.scalars(query).all()
         assert source.poll_status() == target.poll_status()
+        assert target.poll_overrides() == {"auto_audit_enabled": False}
+        assert target.poll_override_reasons() == {
+            "auto_audit_enabled": "repeated_run_failures"}
         assert source.active_prompts() == target.active_prompts()
         assert source.model_assignments() == target.model_assignments() == {"relevance": None}
         with pytest.raises(copy.CopyRefused, match="not empty"):

@@ -338,7 +338,7 @@ def test_version_two_migrates_assignments_without_changing_existing_data(tmp_pat
         assert store.model_assignments() == {}
         with store.engine.connect() as connection:
             version = connection.exec_driver_sql('PRAGMA user_version').scalar_one()
-            assert version == SCHEMA_VERSION == 12
+            assert version == SCHEMA_VERSION == 13
         store.close()
 
 
@@ -455,7 +455,7 @@ def test_sync_migration_preserves_existing_articles(tmp_path):
     for _ in range(2):
         store = Store(f"sqlite:///{path}")
         with store.engine.connect() as connection:
-            assert get_version(connection) == 12
+            assert get_version(connection) == 13
         assert store.article("ka-1")["title"] == "Invented retained report"
         assert store.poll_status() == {"history": [], "last_success_at": None, "gaps": []}
         with Session(store.engine) as session:
@@ -502,7 +502,7 @@ def test_poll_gaps_migrate_from_nine_and_reopen(tmp_path):
         store = Store(f"sqlite:///{path}")
         assert store.poll_status() == {"last_success_at": stamp, "history": [], "gaps": []}
         with store.engine.connect() as connection:
-            assert get_version(connection) == 12
+            assert get_version(connection) == 13
         store.close()
 
 

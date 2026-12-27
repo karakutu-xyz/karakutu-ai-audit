@@ -19,7 +19,7 @@ number formatting, key order and `\u0000` escapes. Test mode and demo seeding re
 | `archive_decision_changes` | Append-only archive human decision observations: article reference, audit ID, previous/new decision, archive update and local observation times, and listing/refresh source. |
 | `poll_gaps` | All open sync gaps; status shows the newest 20 by insertion order. |
 | `archive_identity` | Singleton archive address hash and adoption time, set by the first poll, Import, archive article text read or manual audit. |
-| `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name. |
+| `poll_setting_overrides` | Local polling overrides; one JSON scalar per setting name, with a nullable reason when the service saved it itself. |
 | `prompt_activations` | Append-only name/version reference, kind (`seed`, `activate`, `rollback`, `default_update`), author, note and timestamp. The newest activation selects the active version. |
 | `search_usage` | Request count per provider and UTC month, reserved before each outbound paid-search attempt. |
 
@@ -360,16 +360,19 @@ another automatic attempt.
 
 At three or more distinct articles failing in the current poll failure streak,
 the poller attempts to turn auto-audit off through a saved settings override.
-Only a successful write sets `auto_audit_pause_reason` to `repeated_run_failures`; a failed write stays
-silent and the next failed run retries. If auto-audit is already off, no write or
+The same write saves the reason in the same row, and `auto_audit_pause_reason` then
+reads `repeated_run_failures`; a failed write saves neither, stays silent, and the
+next failed run retries. If auto-audit is already off, no write or
 new pause reason is made. The threshold check and disable write share the controls
 lock with enable requests, so an enable reset supersedes a pending failure pause.
 Retries count toward that streak, but each article counts at most once per streak.
 A successful poll run resets the count and article set; waiting/re-queued runs,
 operator stops and manual/benchmark runs do not affect it. Turning auto-audit on
-again clears the reason and resets the count and article set. Each article is counted once even if
-the disable write fails. The count, article set and pause reason live in memory
-and reset on restart; the saved off override survives. The candidate read order also
+again resets the count and article set. Each article is counted once even if
+the disable write fails. The count and article set live in memory and reset on
+restart; the saved off override and its reason survive. The reason goes away when a
+person saves auto-audit, on or off, or resets it; saving or resetting only other
+settings keeps it. The candidate read order also
 lives in memory and resets on restart.
 
 Registration adds no text storage. Opening or auditing loads only the latest
@@ -383,8 +386,8 @@ summaries and hashes, with full bodies only for `RECORD_FULL_EVIDENCE=true`.
 `last` (null until a cycle finishes). `last` holds RFC 3339 `started_at` and
 `finished_at`, `outcome` (`ok` or `skipped`), `reason` (a fixed label or null),
 `found`, `new`, `queued` and `unreadable`. Counts remain visible on a partial failed cycle.
-`last`, the failure counter, pause reason and candidate read order reset on restart;
-the sync position, saved controls and 20-cycle history persist.
+`last`, the failure counter and candidate read order reset on restart; the sync
+position, saved controls, pause reason and 20-cycle history persist.
 Status also includes `polling_enabled` (the requested schedule state), `paused`,
 `running` (a cycle currently holds the lock), `next_poll_at` (ISO timestamp or null),
 `reason` (`test_mode`, `archive_disabled` or null), and `source` (one `env`/`ui` entry
@@ -422,6 +425,10 @@ preserves existing articles, decisions and poll positions.
 Migration 7 adds `poll_setting_overrides` with a setting-name primary key and a
 JSON scalar value. Updates and resets use the existing transaction writer lock;
 prior article data, poll history and sync positions are preserved.
+
+Migration 13 adds the nullable String(40) `reason` to `poll_setting_overrides`: why
+the service saved that value itself. Existing rows keep null, because an earlier
+version did not save who switched auto-audit off.
 
 Migration 8 adds `search_usage` with a composite provider/month primary key and
 an integer count on both dialects. The same writer lock protects quota checks

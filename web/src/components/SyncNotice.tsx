@@ -19,6 +19,10 @@ export function syncReasons(status: ServiceStatus | null): string[] {
       && polling.last.reason === "model_unavailable")) {
     reasons.push("The model is unavailable.");
   }
+  if (polling.auto_audit_pause_reason === "repeated_run_failures") {
+    reasons.push("Automatic audits switched themselves off after three failed "
+      + "audits in a row.");
+  }
   return reasons;
 }
 
