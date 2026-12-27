@@ -35,7 +35,7 @@ class Verdict(str, Enum):
     POSSIBLE_CENSORSHIP = "POSSIBLE_CENSORSHIP"
     INCONCLUSIVE = "INCONCLUSIVE"
     # The audit could not be completed (the analysis model failed). NOT a result: it means
-    # this article was never actually audited and must be re-run. Kept distinct from
+    # this article still needs an audit that completes. Kept distinct from
     # INCONCLUSIVE on purpose — a crashed audit must never be filed as "we found nothing".
     AUDIT_FAILED = "AUDIT_FAILED"
 
@@ -81,7 +81,7 @@ def needs_human_check(
 ) -> bool:
     """False is never a clearance or a finding. AUDIT_FAILED and a null verdict mean
     there is no audit result; the run's status and error say why (queued or running,
-    cancelled or interrupted, or failed and to be re-run).
+    cancelled or interrupted, or failed).
     """
     verdict = Verdict(verdict) if verdict is not None else None
     return verdict in ALERT_VERDICTS or any(True for _ in (flags or ()))
