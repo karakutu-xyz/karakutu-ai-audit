@@ -96,7 +96,7 @@ def test_migration_12_backfills_in_batches(database_url):
         store = Store(database_url)
         try:
             with store.engine.connect() as connection:
-                assert get_version(connection) == 12
+                assert get_version(connection) == 13
             alerts = store.runs(needs_human_check=True, limit=200)
             assert alerts["total"] == alerts["needs_human_check_count"] == 503
             for original in records:

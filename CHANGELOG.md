@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Save why automatic audits switched themselves off together with the setting, so
+  `auto_audit_pause_reason` survives a restart. It clears when a person switches
+  auto-audit on or off or resets it. An "off" saved by an earlier version has no reason.
 - Mark every search API 4xx as refused and count it toward the breaker; reject
   non-empty answers without usable URLs as malformed. Bound each API request by
   a 20-second overall deadline and a 2 MiB response cap (gzip-decoded bodies too). Explain disabled web

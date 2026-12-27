@@ -86,7 +86,6 @@ class ArchivePoller:
         self.run_outcome_lock = asyncio.Lock()
         self.consecutive_run_failures = 0
         self.failure_article_refs: set[str] = set()
-        self.auto_audit_pause_reason = None
         self.wake = asyncio.Event()
         self.next_poll_at = None
         self.schedule_revision = 0
@@ -122,6 +121,10 @@ class ArchivePoller:
         return self.unavailable_reason is None
 
     @property
+    def auto_audit_pause_reason(self):
+        return self.controls.auto_audit_pause_reason
+
+    @property
     def enabled(self):
         return self.can_run and self.controls.effective.polling_enabled
 
@@ -129,18 +132,17 @@ class ArchivePoller:
         async with self.controls_lock:
             return await self._write_controls(values, reset)
 
-    async def _write_controls(self, values, reset=None):
+    async def _write_controls(self, values, reset=None, reason=None):
         """Persist and apply controls while the caller holds controls_lock."""
         previous = self.controls.effective
-        await store_in_thread(self.state.store.update_poll_overrides, values, reset)
-        self.controls.apply(values, reset)
+        await store_in_thread(self.state.store.update_poll_overrides, values, reset, reason)
+        self.controls.apply(values, reset, reason)
         current = self.controls.effective
         if current.auto_audit_enabled and (
                 values.get("auto_audit_enabled") is True
                 or not previous.auto_audit_enabled
                 or (reset is not None
                     and (not reset or "auto_audit_enabled" in reset))):
-            self.auto_audit_pause_reason = None
             self.consecutive_run_failures = 0
             self.failure_article_refs.clear()
         if (previous.polling_enabled != current.polling_enabled
@@ -167,8 +169,9 @@ class ArchivePoller:
                     # Enabling may have reset the count while this task waited.
                     if (self.consecutive_run_failures >= POLL_FAILURE_PAUSE
                             and self.controls.effective.auto_audit_enabled):
-                        await self._write_controls({"auto_audit_enabled": False})
-                        self.auto_audit_pause_reason = "repeated_run_failures"
+                        # The reason is saved with the setting, in the same row.
+                        await self._write_controls({"auto_audit_enabled": False},
+                                                   reason="repeated_run_failures")
                         logger.info("auto-audit paused: repeated_run_failures")
         except Exception:
             # A failed pause write is retried on the next failed run. Never let

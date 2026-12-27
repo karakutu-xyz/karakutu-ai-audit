@@ -216,7 +216,10 @@ class PollingStatus(BaseModel):
     source: dict[PollSettingName, Literal["env", "ui"]]
     interval_minutes: int = Field(ge=0, le=1440)
     auto_audit_enabled: bool
-    auto_audit_pause_reason: Literal["repeated_run_failures"] | None = None
+    auto_audit_pause_reason: Literal["repeated_run_failures"] | None = Field(
+        default=None, description=(
+            "Why the service switched auto-audit off itself. Saved with that setting and "
+            "null again once a person changes or resets it."))
     auto_audit_max_per_poll: int = Field(ge=1, le=50)
     last: PollCycle | None
     lookback_days: int = Field(ge=1, le=30)
