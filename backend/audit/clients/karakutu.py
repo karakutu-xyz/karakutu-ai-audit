@@ -266,7 +266,8 @@ class KarakutuClient:
         first = first_dead_check_date(checks)
         # An entry without a date or status may be the dead check that was not found.
         if first is None and not all(
-                entry.get('check_date') and isinstance(entry.get('status'), int)
+                entry.get('check_date') and type(entry['check_date']) is int
+                and type(entry.get('status')) is int
                 for entry in checks['entries']):
             raise ValueError('The archive checks could not be read')
         return first

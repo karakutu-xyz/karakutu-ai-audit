@@ -166,6 +166,8 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
     (200, {'checks': {'entries': [{}]}}, True),
     (200, {'checks': {'entries': [{'status': 404}]}}, True),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': None}]}}, True),
+    (200, {'checks': {'entries': [{'check_date': 100, 'status': True}]}}, True),
+    (200, {'checks': {'entries': [{'check_date': 'soon', 'status': 200}]}}, True),
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
 ])
@@ -186,11 +188,15 @@ async def test_a_found_dead_check_outweighs_an_unreadable_one(monkeypatch, archi
     assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
 
 
-async def test_incomplete_arrivals_can_flag(monkeypatch, archive_client):
+@pytest.mark.parametrize('failure,listing', [
+    ({'fault': 'tab'}, 'unreachable'), ({'record_status': 500}, None),
+    ({'record_status': 200, 'checks_status': 500}, None),
+])
+async def test_incomplete_arrivals_can_flag(monkeypatch, archive_client, failure, listing):
     client = await archive_client(archive_handler(
-        fault='tab', rows=neighbours(censored=True)), contract='current')
+        rows=neighbours(censored=True), **failure), contract='current')
     ev = assert_screen(await graph(monkeypatch, client, '1'),
-                       listing='unreachable', flag=True, stays=True)
+                       listing=listing, flag=True, stays=True)
     assert ev['human_censored'] == [20]
     assert 'more related removals may be missing' in ev['reason']
 
