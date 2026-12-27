@@ -176,7 +176,10 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 10 ** 309}]}}, False),
-    (200, {'checks': {'entries': [{'check_date': 10 ** 309, 'status': 200}]}}, True),
+    *[(200, {'checks': {'entries': [{'check_date': date, 'status': 200}]}}, True)
+      for date in (253402300800, 1_700_000_000_000, 10 ** 309)],
+    (200, {'checks': {'entries': [{'check_date': 2 ** 53 + 1, 'status': 200},
+                                  {'check_date': 2 ** 53, 'status': 404}]}}, True),
 ])
 async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     client = await archive_client(archive_handler(
@@ -197,6 +200,17 @@ async def test_every_form_of_a_check_date_places_the_window(monkeypatch, archive
         contract='current')
     ev = assert_screen(await graph(monkeypatch, client))
     assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
+
+
+async def test_check_dates_that_cannot_be_ordered_keep_a_flag_around_now(
+        monkeypatch, archive_client):
+    """Rounding would let the dead check win over the later live one and move the window away."""
+    client = await archive_client(archive_handler(
+        record_status=200, rows=neighbours(censored=True), checks_body={'checks': {'entries': [
+            {'check_date': 2 ** 53 + 1, 'status': 200}, {'check_date': 2 ** 53, 'status': 404}]}}),
+        contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1'), flag=True, stays=True)
+    assert ev['anchor_source'] == 'now'
 
 
 DAY = 86400

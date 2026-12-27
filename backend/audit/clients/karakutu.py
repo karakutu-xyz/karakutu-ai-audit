@@ -36,6 +36,8 @@ def own_read_outcome():
 
 # Only a direct article read can name one missing article; nested routes such as
 # /articles/{id}/similar are endpoints whose absence is a failure.
+# The end of the year 9999: a later date is a wrong unit or damaged.
+LAST_CHECK_DATE = 253402300799
 ARTICLE_PATH = re.compile(r'/articles/[^/]+')
 
 AUDIT_STATUSES = (
@@ -553,7 +555,7 @@ def readable_check(entry):
     status, date = entry.get('status'), listing_timestamp(entry.get('check_date'))
     if type(status) is not int and not (type(status) is float and math.isfinite(status)):
         return None
-    if not date or date < 0:
+    if date is None or not 0 < date <= LAST_CHECK_DATE:
         return None
     return {'check_date': date, 'status': status}
 
