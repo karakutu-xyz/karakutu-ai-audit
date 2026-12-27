@@ -1,4 +1,5 @@
 """Review alerts use fabricated records and offline services only."""
+import re
 from copy import deepcopy
 
 import pytest
@@ -20,6 +21,8 @@ def add_run(store, verdict=None, flags=None, *, status="succeeded", index=0):
         store.complete_run(run["id"], {"response": {"verdict": verdict, "flags": flags or []}})
     elif status == "failed":
         store.fail_run(run["id"])
+    elif status == "interrupted":
+        store.fail_run(run["id"], "interrupted")
     elif status == "cancelled":
         store.cancel_run(run["id"])
     elif status == "running":
@@ -147,12 +150,20 @@ def test_status_always_includes_gaps(tmp_path, mode):
         assert client.app.state.store.poll_status()["gaps"] == []
 
 
-def test_articles_use_only_the_latest_run_alert(database_url):
+def test_articles_use_the_latest_succeeded_run_alert(database_url):
     store = Store(database_url)
     try:
         workflow(store)
         earlier = add_run(store, "INCONCLUSIVE")
-        latest = add_run(store, "MOVED")
+        add_run(store, status="failed")
+        assert store.articles()["items"][0]["needs_human_check_reasons"] == ["INCONCLUSIVE"]
+        succeeded = add_run(store, "MOVED")
+        cleared = store.articles()["items"][0]
+        assert cleared["latest_run_id"] == succeeded["id"]
+        assert cleared["needs_human_check"] is False
+        assert cleared["needs_human_check_reasons"] == []
+        latest = add_run(store, status="failed")
+        assert succeeded["article_ref"] == earlier["article_ref"]
         assert latest["article_ref"] == earlier["article_ref"]
         assert store.runs(needs_human_check=True)["total"] == 1
         assert store.articles(needs_human_check=True)["total"] == 0
@@ -164,22 +175,173 @@ def test_articles_use_only_the_latest_run_alert(database_url):
         store.close()
 
 
-def test_run_lists_never_load_output_json(database_url):
+@pytest.mark.parametrize("endpoint", ["runs", "articles"])
+def test_run_lists_never_load_output_json(database_url, endpoint):
     from sqlalchemy import event
 
     store = Store(database_url)
     try:
         workflow(store)
         add_run(store, "INCONCLUSIVE")
+        add_run(store, status="failed")
         statements = []
 
         def capture(_conn, _cursor, statement, _params, _context, _many):
             statements.append(statement)
 
         event.listen(store.engine, "before_cursor_execute", capture)
-        result = store.runs(needs_human_check=True)
+        result = getattr(store, endpoint)(needs_human_check=True)
         assert result["needs_human_check_count"] == 1
-        assert not any(f"runs.{name}" in statement for statement in statements
-                       for name in ("input", "output", "steps"))
+        assert statements
+        # Joined aliases are named runs_1, runs_2 and so on.
+        assert not any(re.search(r"\bruns(_\d+)?\.(input|output|steps)\b", statement)
+                       for statement in statements)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("status", [
+    "queued", "running", "failed", "interrupted", "cancelled", "result_failure",
+])
+def test_articles_keep_alert_during_unsuccessful_rerun(database_url, status):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        earlier = add_run(store, "POSSIBLE_CENSORSHIP", ["RELATED_REMOVALS"])
+        if status == "result_failure":
+            latest = add_run(store, "AUDIT_FAILED", ["SOURCE_DEAD"])
+        else:
+            latest = add_run(store, status=status)
+        result = store.articles(needs_human_check=True)
+        assert result["total"] == result["needs_human_check_count"] == 1
+        item = result["items"][0]
+        assert item["ref"] == earlier["article_ref"]
+        assert item["needs_human_check"] is True
+        assert item["needs_human_check_reasons"] == [
+            "POSSIBLE_CENSORSHIP", "RELATED_REMOVALS"]
+        for key, run_key in (("latest_run_id", "id"), ("latest_run_status", "status"),
+                             ("latest_verdict", "verdict"), ("latest_run_at", "created_at")):
+            assert item[key] == latest[run_key]
+        expected_status = ("in_progress" if status in {"queued", "running"}
+                           else "cancelled" if status == "cancelled" else "failed")
+        assert item["status"] == expected_status
+        assert item["run_count"] == 2
+        assert "alert_verdict" not in item
+        assert "flags" not in item
+        assert store.articles()["needs_human_check_count"] == 1
+        assert store.articles(needs_human_check=False)["total"] == 0
+        assert store.articles(status=expected_status)["total"] == 1
+        assert store.articles(verdict=latest["verdict"])["total"] == 1
+        detail = store.article(item["ref"])
+        assert detail["latest_run_id"] == latest["id"]
+        assert detail["needs_human_check"] is False
+        assert detail["needs_human_check_reasons"] == []
+        assert "alert_verdict" not in detail
+        assert "flags" not in detail
+    finally:
+        store.close()
+
+
+def test_new_succeeded_alert_replaces_all_earlier_reasons(database_url):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        add_run(store, "POSSIBLE_CENSORSHIP", ["RELATED_REMOVALS"])
+        add_run(store, "MOVED", ["SOURCE_DEAD"])
+        latest = add_run(store, status="failed")
+        item = store.articles()["items"][0]
+        assert item["latest_run_id"] == latest["id"]
+        assert item["needs_human_check"] is True
+        assert item["needs_human_check_reasons"] == ["SOURCE_DEAD"]
+    finally:
+        store.close()
+
+
+def test_articles_without_succeeded_runs_have_no_alert(database_url):
+    from test_articles import add_article
+
+    store = Store(database_url)
+    try:
+        workflow(store)
+        add_run(store, status="failed")
+        add_run(store, status="queued")
+        add_article(store)
+        result = store.articles(needs_human_check=False)
+        assert result["total"] == 2
+        assert result["needs_human_check_count"] == 0
+        assert store.articles(needs_human_check=True)["total"] == 0
+        for item in result["items"]:
+            assert item["needs_human_check"] is False
+            assert item["needs_human_check_reasons"] == []
+            detail = store.article(item["ref"])
+            assert detail["needs_human_check"] is False
+            assert detail["needs_human_check_reasons"] == []
+            assert "alert_verdict" not in detail
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_article_run_and_alert_ties_use_descending_ids(database_url, reverse):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        runs = [add_run(store, "POSSIBLE_CENSORSHIP", ["RELATED_REMOVALS"]),
+                add_run(store, "MOVED", ["SOURCE_DEAD"]),
+                add_run(store, status="failed"), add_run(store, status="queued")]
+        ids = ["run_tie_a", "run_tie_b", "run_tie_c", "run_tie_d"]
+        if reverse:
+            ids = ["run_tie_b", "run_tie_a", "run_tie_d", "run_tie_c"]
+        with store.engine.begin() as connection:
+            for run, run_id in zip(runs, ids):
+                connection.execute(update(Run).where(Run.id == run["id"]).values(
+                    id=run_id, created_at="2026-12-01T00:00:00+00:00"))
+        item = store.articles()["items"][0]
+        assert item["latest_run_id"] == "run_tie_d"
+        assert item["latest_run_status"] == ("failed" if reverse else "queued")
+        assert item["latest_verdict"] is None
+        assert item["latest_run_at"] == "2026-12-01T00:00:00+00:00"
+        assert item["run_count"] == 4
+        assert item["needs_human_check_reasons"] == (
+            ["POSSIBLE_CENSORSHIP", "RELATED_REMOVALS"] if reverse else ["SOURCE_DEAD"])
+        detail = store.article(item["ref"])
+        assert detail["needs_human_check_reasons"] == []
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("needs", [True, False, None])
+@pytest.mark.parametrize("status", ["failed", "in_progress", None])
+def test_article_alert_filter_count_and_pagination_agree(database_url, needs, status):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        expected = []
+        for index, (alert, state) in enumerate([
+            (True, "failed"), (False, "failed"), (True, "queued"),
+            (False, "queued"), (True, "failed"), (False, "failed"),
+        ]):
+            add_run(store, "INCONCLUSIVE" if alert else "MOVED", index=index)
+            run = add_run(store, status=state, index=index)
+            expected.append((run["article_ref"], alert,
+                             "in_progress" if state == "queued" else "failed"))
+        matching = [(ref, alert) for ref, alert, state in expected
+                    if status is None or state == status]
+        alert_count = sum(alert for _, alert in matching)
+        filtered = {ref: alert for ref, alert in matching if needs is None or alert == needs}
+        seen = set()
+        for offset in range(len(filtered) + 1):
+            result = store.articles(status=status, needs_human_check=needs,
+                                    limit=1, offset=offset)
+            assert result["total"] == len(filtered)
+            assert result["needs_human_check_count"] == alert_count
+            assert len(result["items"]) == (1 if offset < len(filtered) else 0)
+            for item in result["items"]:
+                assert item["ref"] not in seen
+                seen.add(item["ref"])
+                assert item["needs_human_check"] is filtered[item["ref"]]
+                assert item["needs_human_check_reasons"] == (
+                    ["INCONCLUSIVE"] if filtered[item["ref"]] else [])
+        assert seen == set(filtered)
     finally:
         store.close()

@@ -13,6 +13,9 @@
 - Surface succeeded audit results that need a person in article and run ledgers,
   with reasons, filters and counts. Mark results as experimental, show sync
   attention across pages, and report status timeouts and stale status reads.
+- Keep a flagged article marked “Needs a person” on Articles, with its reasons,
+  while a re-run waits or runs and after one fails or is stopped. Only a newer
+  succeeded audit replaces or clears the mark; filter and count follow the same rule.
 
 - When relevance decides whether to close an article, an unsure "no powerful
   party" or an unsure exposure "none" can no longer force the exposure route to
