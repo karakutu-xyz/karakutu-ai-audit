@@ -256,16 +256,16 @@ class KarakutuClient:
         except Exception:
             return []
 
-    async def first_dead_check(self, article_id):
-        """None when no check found the article dead; raises unless every check is readable."""
+    async def first_dead_check(self, article_id) -> tuple[int | None, bool]:
+        """The date from the readable checks, and whether every check could be read."""
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         checks = body.get('checks') if isinstance(body, dict) else None
-        # An article without checks still has an empty list of entries. One unreadable entry
-        # may be the check that starts or ends the removal, so it fails the whole read.
+        # An article without checks still has an empty list of entries.
         entries = checks.get('entries') if isinstance(checks, dict) else None
-        if not isinstance(entries, list) or not all(map(is_readable_check, entries)):
-            raise ValueError('The archive checks could not be read')
-        return first_dead_check_date(checks)
+        if not isinstance(entries, list):
+            return None, False
+        readable = [entry for entry in entries if is_readable_check(entry)]
+        return first_dead_check_date({'entries': readable}), len(readable) == len(entries)
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})

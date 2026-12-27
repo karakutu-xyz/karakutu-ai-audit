@@ -378,9 +378,11 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
     anchor = None
     if record is not None:
         try:
-            anchor = await client.first_dead_check(record.id)
+            anchor, complete = await client.first_dead_check(record.id)
         except Exception:  # noqa: BLE001
-            gaps.append("this article's archive checks could not be read")
+            complete = False
+        if not complete:
+            gaps.append("this article's archive checks could not be fully read")
     ev.anchor_ts, ev.anchor_source = (int(anchor), "first_dead_check") if anchor else (now, "now")
     lo, hi = ev.anchor_ts - WINDOW_DAYS * 86400, min(ev.anchor_ts + WINDOW_DAYS * 86400, now)
     try:

@@ -194,7 +194,7 @@ class FakeArchive:
         return None
 
     async def first_dead_check(self, article_id):
-        return None
+        return None, True
 
     async def audits_created_between(self, start, end, **kwargs):
         return []

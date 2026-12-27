@@ -52,6 +52,8 @@ def archive_handler(*, fault=None, rows=None, record_status=404,
             body = current_read() if record_body is None else record_body
             return httpx.Response(record_status, json=body)
         if request.url.path == '/articles/7':
+            if checks_status == 'exception':
+                raise RuntimeError('invented failure')
             return httpx.Response(checks_status, json=(
                 {'checks': {'entries': []}} if checks_body is None else checks_body))
         if request.url.path == '/articles/7/similar':
@@ -159,7 +161,7 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
 
 
 @pytest.mark.parametrize('status,body,stays', [
-    (500, None, True), (404, None, True), (410, None, True),
+    ('exception', None, True), (500, None, True), (404, None, True), (410, None, True),
     (200, [], True), (200, {}, True), (200, {'checks': None}, True),
     (200, {'checks': {}}, True), (200, {'checks': {'entries': None}}, True),
     (200, {'checks': {'entries': ['invented']}}, True),
@@ -181,19 +183,27 @@ async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     assert ev['anchor_source'] == 'now'
 
 
-@pytest.mark.parametrize('beside', [None, {'check_date': 200, 'status': None}])
-async def test_an_unreadable_check_beside_a_dead_one_fails_the_read(
-        monkeypatch, archive_client, beside):
-    """The unreadable check may be a later live one, which would move the window."""
-    detected = int(time.time()) - 3600
-    entries = [{'check_date': detected, 'status': 404}] + ([beside] if beside else [])
-    client = await archive_client(archive_handler(record_status=200, checks_body={
-        'checks': {'entries': entries}}), contract='current')
-    ev = assert_screen(await graph(monkeypatch, client), available=not beside,
-                       stays=bool(beside))
-    assert ev['anchor_source'] == ('now' if beside else 'first_dead_check')
-    if not beside:
-        assert ev['anchor_ts'] == detected
+DAY = 86400
+
+
+@pytest.mark.parametrize('unreadable', [
+    None, {}, 'invented', {'check_date': 200, 'status': None},
+    {'check_date': 'soon', 'status': 404}, {'check_date': True, 'status': 404},
+])
+@pytest.mark.parametrize('reply', ['NONE', '1'])
+async def test_readable_checks_place_the_window_of_an_incomplete_read(
+        monkeypatch, archive_client, unreadable, reply):
+    """An unreadable check blocks the close, but a pattern around the old removal still flags."""
+    detected = int(time.time()) - 60 * DAY
+    entries = [{'check_date': detected, 'status': 404}] + ([unreadable] if unreadable is not None else [])
+    client = await archive_client(archive_handler(
+        record_status=200, checks_body={'checks': {'entries': entries}},
+        rows=neighbours(censored=True, stamp=detected + DAY)), contract='current')
+    flag, incomplete = reply == '1', unreadable is not None
+    ev = assert_screen(await graph(monkeypatch, client, reply), flag=flag,
+                       available=flag or not incomplete, stays=flag or incomplete)
+    assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
+    assert ("this article's archive checks could not be fully read" in ev['reason']) is incomplete
 
 
 @pytest.mark.parametrize('failure,listing', [
