@@ -393,9 +393,28 @@ upgrade), the model is not called and the article stays in the audit (`kept_prom
 with only the safe `prompt_codes` stored).
 
 A close is also not final until the related-removals check (step 4) has run. When that check
-could not run (no archive client, the archive list could not be read, or its model call
-failed), the article stays in the audit and goes through the full audit instead of ending as
-low interest; the findings say so, and the related-removals step records `kept_unchecked`.
+could not run and found no pattern, the article stays in the audit and goes through the full audit
+instead of ending as low interest; the findings say so, and the related-removals step records
+`kept_unchecked`.
+The check could not run when:
+
+- there is no archive client, or the archive list could not be read;
+- the archive list is incomplete: a page read failed, the archive changed its tabs, the
+  page limit cut it off or rows are missing. The step stores the client's fixed label as
+  `listing_reason`;
+- the article's own archive record or its checks could not be read, or one of the checks has no
+  usable date or status. The window may then sit around the wrong time. An article that is
+  not in the archive (404 or 410) is not a failed read: its window sits around the time of the
+  audit and the check counts;
+- the model call failed, or its reply is unusable. A usable reply holds at least one number from
+  the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
+  the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token
+  limit is a model failure (`model_failed`) even when it says NONE.
+
+What did arrive still counts towards a pattern: with an incomplete list, a failed record or
+checks read, or a cut-off reply that is a plain list of numbers (without a last number that may
+be the start of a longer one), the flag rule runs on it. If it raises `RELATED_REMOVALS`, the
+flag stands and the step says that more may be missing.
 
 Each run stores on the relevance step (`details`): the three answers with their P(true),
 `subject`, `exposure`, `model_is_relevant`, `exposure_not_none` (`q`, or null when exposure

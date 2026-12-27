@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from audit.clients.karakutu import read_outcome
 from audit.clients.models import SimilarArticle
 from audit.domain import Article, AuditRequest
 from audit.engine import AuditEngine
@@ -187,10 +188,13 @@ class FakeArchive:
         return self.similar[:limit]
 
     async def get_article_by_url(self, url):
+        outcome = read_outcome.get()
+        if outcome is not None:
+            outcome.update(state="ok", status=404)
         return None
 
     async def first_dead_check(self, article_id):
-        return None
+        return None, True
 
     async def audits_created_between(self, start, end, **kwargs):
         return []

@@ -1298,6 +1298,8 @@ components:
           - const: repeated_run_failures
             type: string
           - type: "null"
+          description: Why the service switched auto-audit off itself. Saved with that setting and null
+            again once a person changes or resets it.
           title: Auto Audit Pause Reason
         enabled:
           title: Enabled

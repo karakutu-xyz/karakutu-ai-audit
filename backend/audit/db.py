@@ -197,6 +197,8 @@ class PollSettingOverride(Base):
     __tablename__ = "poll_setting_overrides"
     name: Mapped[str] = mapped_column(String(40), primary_key=True)
     value: Mapped[Any] = mapped_column(JSON_VALUE)
+    # Why the service set this value itself; null when a person set it.
+    reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
 
 
 class PollState(Base):
@@ -539,6 +541,15 @@ def _run_alerts(connection: Connection):
         cursor = rows[-1].id
 
 
+def _poll_override_reason(connection: Connection):
+    # Existing rows stay null: who switched a saved setting is not known.
+    columns = {column["name"] for column in
+               inspect(connection).get_columns("poll_setting_overrides")}
+    if "reason" not in columns:
+        connection.exec_driver_sql(
+            "ALTER TABLE poll_setting_overrides ADD COLUMN reason VARCHAR(40)")
+
+
 def run_alert(status: str, output) -> dict:
     """Stored alert columns for a run: only a succeeded result can need a person."""
     output = output if isinstance(output, dict) else None
@@ -557,6 +568,7 @@ MIGRATIONS: list[tuple[int, Callable[[Connection], None]]] = [
     (1, _baseline), (2, _prompt_tables), (3, _model_assignments), (4, _articles),
     (5, _portable_storage), (6, _poll_sync), (7, _poll_controls), (8, _search_usage),
     (9, _archive_decisions), (10, _poll_gaps), (11, _archive_identity), (12, _run_alerts),
+    (13, _poll_override_reason),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 # Insertion order defines "newest", even when timestamps tie or clocks change.
@@ -663,7 +675,16 @@ class Store:
         with Session(self.engine) as session:
             return {row.name: row.value for row in session.scalars(select(PollSettingOverride))}
 
-    def update_poll_overrides(self, values: dict, reset: list[str] | None = None):
+    def poll_override_reasons(self) -> dict:
+        """Reasons for the overrides the service saved itself, by setting name."""
+        with Session(self.engine) as session:
+            return dict(session.execute(select(
+                PollSettingOverride.name, PollSettingOverride.reason).where(
+                    PollSettingOverride.reason.is_not(None))).all())
+
+    def update_poll_overrides(self, values: dict, reset: list[str] | None = None,
+                              reason: str | None = None):
+        """Save values with their reason; none given clears an earlier reason."""
         with Session(self.engine) as session, session.begin():
             begin_write(session.connection())
             if reset is not None:
@@ -672,7 +693,7 @@ class Store:
                     statement = statement.where(PollSettingOverride.name.in_(reset))
                 session.execute(statement)
             for name, value in values.items():
-                session.merge(PollSettingOverride(name=name, value=value))
+                session.merge(PollSettingOverride(name=name, value=value, reason=reason))
 
     def claim_archive_address(self, key: str) -> bool:
         """Adopt the first archive address hash; refuse a different archive."""

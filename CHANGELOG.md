@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Say so when automatic audits switched themselves off after three failed audits in
+  a row: in the sync notice on every page and in Settings. The reason is saved with
+  the setting, so `auto_audit_pause_reason` survives a restart. It clears when a
+  person switches auto-audit on or off or resets it. An "off" saved by an earlier
+  version has no reason.
+
 - Mark every search API 4xx as refused and count it toward the breaker; reject
   non-empty answers without usable URLs as malformed. Bound each API request by
   a 20-second overall deadline and a 2 MiB response cap (gzip-decoded bodies too). Explain disabled web
@@ -23,6 +29,11 @@
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- The related-removals check counts as run only when it really ran. An incomplete
+  archive list, a failed read of the article's own archive record or its checks, and
+  an empty, unclear or cut-off model reply now keep a low-interest article in the
+  audit. A pattern found in the part that did arrive still raises its flag, and a
+  reply such as "1 (none of the rest)" now counts the number.
 - Retry failed automatic audits at +1 h, +24 h and +48 h from the first failure,
   with at least one hour between failures and the next retry, then mark them
   `retries_exhausted` locally. Due retries take priority within existing limits;

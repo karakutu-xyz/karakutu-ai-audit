@@ -36,6 +36,8 @@ def own_read_outcome():
 
 # Only a direct article read can name one missing article; nested routes such as
 # /articles/{id}/similar are endpoints whose absence is a failure.
+# The end of the year 9999: a later date is a wrong unit or damaged.
+LAST_CHECK_DATE = 253402300799
 ARTICLE_PATH = re.compile(r'/articles/[^/]+')
 
 AUDIT_STATUSES = (
@@ -156,6 +158,7 @@ class KarakutuClient:
         owned = read_outcome.get()
         if owned is not None:
             owned['state'] = state
+            owned['status'] = event.get('retry_status', event['status'])
 
     async def close(self):
         await self.http.aclose()
@@ -255,9 +258,21 @@ class KarakutuClient:
         except Exception:
             return []
 
-    async def first_dead_check(self, article_id):
-        body = await self._get(f'/articles/{article_id}', {'expand': ['checks']}) or {}
-        return first_dead_check_date(body.get('checks') or {})
+    async def first_dead_check(self, article_id) -> tuple[int | None, bool]:
+        """The first dead check's date, if any, and whether every check could be read."""
+        body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
+        checks = body.get('checks') if isinstance(body, dict) else None
+        # An article without checks still has an empty list of entries.
+        entries = checks.get('entries') if isinstance(checks, dict) else None
+        if not isinstance(entries, list):
+            return None, False
+        readable = [entry for entry in entries if is_readable_check(entry)]
+        # An unreadable entry blocks a close but leaves the window where the entries put it.
+        try:
+            first = int(first_dead_check_date(checks) or 0) or None
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            first = first_dead_check_date({'entries': readable})
+        return first, len(readable) == len(entries)
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
@@ -536,6 +551,13 @@ def listing_timestamp(value):
         except (ValueError, OverflowError, OSError):
             return None
     return stamp if math.isfinite(stamp) else None
+
+
+def is_readable_check(entry):
+    """Whether a check has the whole-number status and plausible Unix date it needs."""
+    return (isinstance(entry, dict) and type(entry.get('status')) is int
+            and type(entry.get('check_date')) is int
+            and 0 < entry['check_date'] <= LAST_CHECK_DATE)
 
 
 def first_dead_check_date(checks):
