@@ -403,7 +403,8 @@ The check could not run when:
   page limit was reached or rows are missing. The step stores the client's fixed label as
   `listing_reason`;
 - the article's own archive record, or that record's checks, could not be read, because the
-  window would then sit around the time of the audit instead of the removal. An article that is
+  window would then sit around the time of the audit instead of the removal. Checks without a
+  date or status count as unreadable when no other check shows the removal. An article that is
   not in the archive (404 or 410) is not a failed read: its window sits around the time of the
   audit and the check counts;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from

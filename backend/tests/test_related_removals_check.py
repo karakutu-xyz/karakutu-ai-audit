@@ -163,6 +163,9 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
     (200, [], True), (200, {}, True), (200, {'checks': None}, True),
     (200, {'checks': {}}, True), (200, {'checks': {'entries': None}}, True),
     (200, {'checks': {'entries': ['invented']}}, True),
+    (200, {'checks': {'entries': [{}]}}, True),
+    (200, {'checks': {'entries': [{'status': 404}]}}, True),
+    (200, {'checks': {'entries': [{'check_date': 100, 'status': None}]}}, True),
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
 ])
@@ -172,6 +175,15 @@ async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     ev = assert_screen(await graph(monkeypatch, client), available=not stays,
                        stays=stays)
     assert ev['anchor_source'] == 'now'
+
+
+async def test_a_found_dead_check_outweighs_an_unreadable_one(monkeypatch, archive_client):
+    detected = int(time.time()) - 3600
+    client = await archive_client(archive_handler(record_status=200, checks_body={
+        'checks': {'entries': [{}, {'check_date': detected, 'status': 404}]}}),
+        contract='current')
+    ev = assert_screen(await graph(monkeypatch, client))
+    assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
 
 
 async def test_incomplete_arrivals_can_flag(monkeypatch, archive_client):

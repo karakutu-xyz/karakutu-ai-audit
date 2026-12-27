@@ -257,13 +257,19 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id):
-        """None when no check failed; raises when the answer holds no list of checks."""
+        """None when no check found the article dead; raises when the answer cannot say so."""
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         checks = body.get('checks') if isinstance(body, dict) else None
         # An article without checks still has an empty list of entries.
         if not isinstance(checks, dict) or not isinstance(checks.get('entries'), list):
             raise ValueError('The archive checks could not be read')
-        return first_dead_check_date(checks)
+        first = first_dead_check_date(checks)
+        # An entry without a date or status may be the dead check that was not found.
+        if first is None and not all(
+                entry.get('check_date') and isinstance(entry.get('status'), int)
+                for entry in checks['entries']):
+            raise ValueError('The archive checks could not be read')
+        return first
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
