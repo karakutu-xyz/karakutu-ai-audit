@@ -181,17 +181,19 @@ async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     assert ev['anchor_source'] == 'now'
 
 
-@pytest.mark.parametrize('unreadable', [
-    {}, 'invented', None, {'check_date': 'soon', 'status': 404}, {'check_date': True, 'status': 404},
-])
-async def test_a_found_dead_check_outweighs_an_unreadable_one(
-        monkeypatch, archive_client, unreadable):
+@pytest.mark.parametrize('beside', [None, {'check_date': 200, 'status': None}])
+async def test_an_unreadable_check_beside_a_dead_one_fails_the_read(
+        monkeypatch, archive_client, beside):
+    """The unreadable check may be a later live one, which would move the window."""
     detected = int(time.time()) - 3600
+    entries = [{'check_date': detected, 'status': 404}] + ([beside] if beside else [])
     client = await archive_client(archive_handler(record_status=200, checks_body={
-        'checks': {'entries': [unreadable, {'check_date': detected, 'status': 404}]}}),
-        contract='current')
-    ev = assert_screen(await graph(monkeypatch, client))
-    assert (ev['anchor_source'], ev['anchor_ts']) == ('first_dead_check', detected)
+        'checks': {'entries': entries}}), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not beside,
+                       stays=bool(beside))
+    assert ev['anchor_source'] == ('now' if beside else 'first_dead_check')
+    if not beside:
+        assert ev['anchor_ts'] == detected
 
 
 @pytest.mark.parametrize('failure,listing', [

@@ -257,20 +257,15 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id):
-        """None when no check found the article dead; raises when the answer cannot say so."""
+        """None when no check found the article dead; raises unless every check is readable."""
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         checks = body.get('checks') if isinstance(body, dict) else None
-        # An article without checks still has an empty list of entries.
-        if not isinstance(checks, dict) or not isinstance(checks.get('entries'), list):
+        # An article without checks still has an empty list of entries. One unreadable entry
+        # may be the check that starts or ends the removal, so it fails the whole read.
+        entries = checks.get('entries') if isinstance(checks, dict) else None
+        if not isinstance(entries, list) or not all(map(is_readable_check, entries)):
             raise ValueError('The archive checks could not be read')
-        readable = [entry for entry in checks['entries'] if isinstance(entry, dict)
-                    and type(entry.get('status')) is int
-                    and type(entry.get('check_date')) is int and entry['check_date'] > 0]
-        first = first_dead_check_date({'entries': readable})
-        # An unreadable entry may be the dead check that was not found.
-        if first is None and len(readable) < len(checks['entries']):
-            raise ValueError('The archive checks could not be read')
-        return first
+        return first_dead_check_date(checks)
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
@@ -549,6 +544,12 @@ def listing_timestamp(value):
         except (ValueError, OverflowError, OSError):
             return None
     return stamp if math.isfinite(stamp) else None
+
+
+def is_readable_check(entry):
+    """Whether a check has the integer status and positive integer date it needs."""
+    return (isinstance(entry, dict) and type(entry.get('status')) is int
+            and type(entry.get('check_date')) is int and entry['check_date'] > 0)
 
 
 def first_dead_check_date(checks):
