@@ -346,9 +346,9 @@ API requests are serialized per provider instance, starting at least
 `SEARCH_MIN_INTERVAL_SECONDS` apart. Three consecutive refusals by default open
 the breaker for 900 seconds, extended by numeric 429 `Retry-After` up to 24 hours.
 Any HTTP 4xx or a Mojeek error status is a refusal. No refused request is retried.
-A 4xx other than 401, 403 or 429 rejects only that query. Every other failure,
-including an open breaker or a reached cap, stops all later queries in that audit;
-the cited-outlet lookup shares this memory. Monthly quota
+A 4xx other than 401, 403 or 429 rejects only that query, but still counts toward
+the breaker. Every other failure, including an open breaker or a reached cap, stops
+all later queries in that audit; the cited-outlet lookup shares this memory. Monthly quota
 reserves each actual attempt (including failures) before sending. Migration 8
 adds plain provider/month/count columns on SQLite and PostgreSQL; API engines use
 this durable store, standalone/test engines use memory. An unavailable quota

@@ -367,9 +367,10 @@ cases therefore do not let that forced answer hide the doubt:
   in the audit (`kept_no_confidence`). A list whose listed mass rounds slightly above one is
   normalized first, which can only raise `q`.
 - party written `true` and any other exposure text: `route = P(party) x P(exposes)`. Only the
-  word "none" itself (ignoring case and surrounding quotes, periods and spaces) counts as
-  "none" above. Text that means the same in other words, such as "none (routine report)" or
-  the word in another language, lands here, and doubt about that text does not raise the route.
+  word "none" itself (ignoring case, outer spaces, then quotes and periods around it)
+  counts as "none" above. Text that means the same in other words, such as "none (routine
+  report)" or the word in another language, lands here, and doubt about that text does not
+  raise the route.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)
 0.05. Multiplying the conditional values would give P(out) 0.949 and a close; the bound gives

@@ -147,7 +147,7 @@ def _stage_failed(stage: StageName, reason: str = MODEL_FAILED) -> StageResult:
 
 def _audit_failed(reason: str, *, stages: List[StageResult],
                   classification: Optional[Classification]) -> AuditResponse:
-    """AUDIT_FAILED: the audit did NOT run. Not a result — the article still
+    """AUDIT_FAILED: the audit did NOT complete. Not a result — the article still
     needs an audit that completes: an automatic retry or a new run.
 
     Kept deliberately distinct from INCONCLUSIVE: a crashed audit filed as "we found nothing"
