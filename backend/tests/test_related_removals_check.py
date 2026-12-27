@@ -319,6 +319,37 @@ async def test_audits_sharing_a_client_keep_their_own_listing_outcome(
         assert ev.listing_reason == ('unreachable' if failing else None)
 
 
+@pytest.mark.parametrize('failing_slow', [False, True])
+async def test_audits_sharing_a_client_keep_their_own_record_outcome(
+        archive_client, failing_slow):
+    """The slow audit has read its record and waits in its listing while the fast one runs."""
+    waiting, fast_done = asyncio.Event(), asyncio.Event()
+    slow_now = int(time.time())
+    fast_now = slow_now - 10
+    slow_article = budget_article()
+    fast_article = slow_article.model_copy(update={'url': 'https://publisher.example/invented'})
+    failing_url = (slow_article if failing_slow else fast_article).url
+
+    async def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(500 if request.url.params['url'] == failing_url else 404)
+        if int(request.url.params['date_to']) == slow_now:
+            waiting.set()
+            await fast_done.wait()
+        return listing_page(request, [], workflow=CURRENT_TABS)
+
+    client = await archive_client(handle, contract='current')
+    slow = asyncio.create_task(rr.run(slow_article, None, client=client, now=slow_now))
+    try:
+        await asyncio.wait_for(waiting.wait(), 5)
+        fast = await rr.run(fast_article, None, client=client, now=fast_now)
+    finally:
+        fast_done.set()
+    slow_ev = await asyncio.wait_for(slow, 5)
+    assert slow_ev.available is not failing_slow
+    assert fast.available is failing_slow
+
+
 @pytest.mark.parametrize('initial,final', [(403, 404), (403, 200)])
 async def test_owned_outcome_uses_retry_status(archive_client, initial, final):
     calls = 0
