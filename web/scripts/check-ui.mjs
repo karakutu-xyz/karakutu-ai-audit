@@ -3201,9 +3201,15 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
   assert.equal(autoAuditSource(), "From .env");
   saveAutoAudit(false, "env");
   assert.equal(autoAuditSource(), "From .env");
+  // On and off again before the next status read: the off is now a person's.
   saveAutoAudit(false, "ui");
+  assert.equal(autoAuditSource(), "Set here");
   polling = { ...pollingFixture, auto_audit_pause_reason: null };
   assert.equal(autoAuditSource(), "Set here");
+  // A later status with a reason is a new pause.
+  polling = { ...pollingFixture, auto_audit_pause_reason: "repeated_run_failures" };
+  render();
+  assert.equal(autoAuditSource(), "Switched itself off");
   api.epoch++;
   tree = render();
   assert.match(renderToStaticMarkup(tree), /From .env/);

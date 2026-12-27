@@ -30,8 +30,13 @@ export function PollingControls({ polling, mode, modelUnavailable = false }: {
     setSaved(null);
   }, [token, epoch]);
   useEffect(() => { setSaved(null); }, [settings.data]);
+  // A change made here ends a self-pause before the next status read says so.
+  const [pauseEnded, setPauseEnded] = useState(false);
+  useEffect(() => { setPauseEnded(false); }, [polling]);
   const control = usePollingControl((result) => {
     setSaved({ token, epoch, data: result });
+    const autoAudit = result.auto_audit_enabled;
+    if (autoAudit.value || autoAudit.source === "env") setPauseEnded(true);
     settings.refresh();
   });
   const local = saved?.token === token && saved.epoch === epoch ? saved.data : null;
@@ -48,9 +53,8 @@ export function PollingControls({ polling, mode, modelUnavailable = false }: {
 
   function marker(name: PollSettingName) {
     if (!data) return null;
-    // The status can lag behind a change made here, so the shown value decides too.
     const switchedItselfOff = name === "auto_audit_enabled"
-      && !data[name].value
+      && !data[name].value && !pauseEnded
       && polling.auto_audit_pause_reason === "repeated_run_failures";
     return <div className="poll-setting-source">
       <span className="help">
