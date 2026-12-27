@@ -551,7 +551,9 @@ def readable_check(entry):
     if not isinstance(entry, dict):
         return None
     status, date = entry.get('status'), listing_timestamp(entry.get('check_date'))
-    if type(status) not in (int, float) or not math.isfinite(status) or not date or date < 0:
+    if type(status) is not int and not (type(status) is float and math.isfinite(status)):
+        return None
+    if not date or date < 0:
         return None
     return {'check_date': date, 'status': status}
 

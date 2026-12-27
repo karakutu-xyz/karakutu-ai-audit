@@ -175,6 +175,8 @@ async def test_record_read(monkeypatch, archive_client, status, body, stays):
       for date in (True, 'soon', 0, -1, None)],
     (200, None, False),
     (200, {'checks': {'entries': [{'check_date': 100, 'status': 200}]}}, False),
+    (200, {'checks': {'entries': [{'check_date': 100, 'status': 10 ** 309}]}}, False),
+    (200, {'checks': {'entries': [{'check_date': 10 ** 309, 'status': 200}]}}, True),
 ])
 async def test_checks_read(monkeypatch, archive_client, status, body, stays):
     client = await archive_client(archive_handler(
