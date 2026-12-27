@@ -73,10 +73,10 @@ WEB_SEARCH_MAX_TOKENS = 700
 # --- exceptions --------------------------------------------------------------
 
 class WebSearchModelFailure(RuntimeError):
-    """The analysis model failed on every attempt — the audit did not run.
+    """The analysis model failed on every attempt — the audit did not complete.
 
     Distinct from "found nothing": the pipeline turns this into AUDIT_FAILED, never into
-    INCONCLUSIVE. A crashed audit must be re-run, not filed as a clean result.
+    INCONCLUSIVE. A crashed audit is never filed as a clean result.
     `evidence` keeps the search diagnostics (query counts, candidate sources) so a failed
     step still says whether web search ran.
     """

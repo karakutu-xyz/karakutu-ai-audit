@@ -344,11 +344,12 @@ booleans; a quoted "false" is a model error. The decision is code:
     P(out) = (1 - route) x (1 - P(sensitive))
     P(in)  = 1 - P(out)
 
-`route` is an upper bound on "a powerful party is at the centre and the article exposes it".
+`route` stands for "a powerful party is at the centre and the article exposes it": an upper
+bound in the first two cases below, a plain product in the third.
 The model writes its answers in order, so each later answer is measured given what it already
 wrote: once it has written "no powerful party" or exposure "none", the prompt all but forces
-`exposes_powerful_party` to false, however unsure the earlier choice was. The bound therefore
-uses only what was measured:
+`exposes_powerful_party` to false, however unsure the earlier choice was. The first two
+cases therefore do not let that forced answer hide the doubt:
 
 - party written `false`: `route = P(party)`. P(exposes) was only measured for the "no party"
   branch, so the exposure answer is not allowed to lower the route.
@@ -365,7 +366,11 @@ uses only what was measured:
   on the path needs a valid log probability; otherwise `q` cannot be read and the article stays
   in the audit (`kept_no_confidence`). A list whose listed mass rounds slightly above one is
   normalized first, which can only raise `q`.
-- otherwise: `route = P(party) x P(exposes)`.
+- party written `true` and any other exposure text: `route = P(party) x P(exposes)`. Only the
+  word "none" itself (ignoring case, outer spaces, then quotes and periods around it)
+  counts as "none" above. Text that means the same in other words, such as "none (routine
+  report)" or the word in another language, lands here, and doubt about that text does not
+  raise the route.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)
 0.05. Multiplying the conditional values would give P(out) 0.949 and a close; the bound gives
@@ -373,9 +378,11 @@ Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P
 
 The article closes as low interest only when P(out) >= `RELEVANCE_CLOSE_CUTOFF` (default
 0.90; valid range above 0.5 up to 1.0, other values stop startup; at 1.0 only an article with
-the route and P(sensitive) both exactly zero closes). At 0.90 a close needs the
-model to be at least 90% sure, across the whole chain of answers, that the article is neither
-an exposure of a powerful party nor a restricted subject. Raising the cutoff closes fewer articles and sends more to the later
+the route and P(sensitive) both exactly zero closes). At 0.90 a close needs a
+P(out) of at least 0.90 from the formulas above. That is not 90% certainty across the whole
+chain of answers: each probability is measured given the answers already written, and when a
+party is named and the exposure text is anything but "none", doubt about that text is not
+counted at all. Raising the cutoff closes fewer articles and sends more to the later
 steps; lowering it closes more and risks closing censored ones. Anything not closed continues
 as in scope. Fail closed: when the provider returns no token probabilities, when any of the
 three is missing, or when the call fails, the article stays in the audit and the stage is
@@ -413,8 +420,8 @@ maintained from the archive's own removal records later. Any edit to them or to 
 changes what gets closed: re-measure before merging. The source default's SHA-256 is pinned in
 a test for that reason.
 
-Measured with the shipped prompt, the reference line and this decision rule (the whole-chain
-bound) at the 0.90 cutoff: on 78 unseen archive cases (44 human discards, 34 censored) 27
+Measured with the shipped prompt, the reference line and this decision rule
+at the 0.90 cutoff: on 78 unseen archive cases (44 human discards, 34 censored) 27
 discards closed and no censored article; on the 108-case iteration set (77 / 31) 42 discards
 closed and no censored article. The earlier product rule closed 30 and 46 on the same
 probabilities; the difference is discards whose "no powerful party" or exposure "none" answer

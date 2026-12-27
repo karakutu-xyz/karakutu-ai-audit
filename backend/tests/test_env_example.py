@@ -473,7 +473,7 @@ def test_runner_control_variables_cannot_be_overwritten(tmp_path):
 
 
 def test_worktree_changes_pass_content_hygiene():
-    # The standard gate examines the index. Also scan unstaged/new card files here.
+    # The standard check examines the index. Also scan modified and new files here.
     spec = importlib.util.spec_from_file_location("hygiene", SCRIPTS / "check_data_hygiene.py")
     hygiene = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(hygiene)

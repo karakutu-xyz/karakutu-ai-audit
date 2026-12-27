@@ -134,8 +134,16 @@ include the profile when stopping, and `make live` removes the search container 
 starting, so a SearXNG started earlier never survives a provider switch or holds port 2202.
 By hand, stop with `docker compose --profile searxng down`: Compose leaves services of
 inactive profiles running.
-Stopping the stack preserves the named volume. Stopping during a run marks it interrupted on
-next startup; submit a new run to retry.
+Stopping the stack preserves the named volume. What happens to unfinished audits depends on how
+they started:
+
+- Automatic audits go back to the queue on a clean stop and resume after the next start while
+  the workflow is unchanged. If the API was killed instead, one that was running ends as failed
+  with `interrupted` and counts as a failed attempt in its retry schedule. Do not start a manual
+  audit just to repeat it: that ends the schedule. See
+  [Archive polling](data-and-api.md#archive-polling).
+- Manual and benchmark audits, running or queued, end as failed with `interrupted`; start a new
+  run to retry.
 
 ## Logs
 

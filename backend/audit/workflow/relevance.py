@@ -1,4 +1,4 @@
-"""Stage 3 — measured d3 screening; uncertainty keeps the article in the audit.
+"""Stage 3 — measured screening; uncertainty keeps the article in the audit.
 
 Step details record answers (each answer and normalized p_true), subject, exposure,
 exposure_not_none, exposure_route, model_is_relevant (reference only), p_out, cutoff,
