@@ -6,13 +6,13 @@ import types
 
 import httpx
 import pytest
-from sqlalchemy import create_engine, event, exc
+from sqlalchemy import create_engine, event, exc, select
 from sqlalchemy.exc import OperationalError
 
 import audit.api as api
 from audit.api import create_app
 from audit.config import database_backend
-from audit.db import Store, storage_unavailable
+from audit.db import Run, Store, storage_unavailable
 from test_api import FakeEngine, ModelEngine, settings
 from test_db import workflow
 from test_retries import article
@@ -458,11 +458,43 @@ async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch
             return found
 
         monkeypatch.setattr(store, "workflow", read)
+        poller = app.state.poller
+        await poller.record_run_outcome(failed=True, article_ref="ka-9")
         await app.state.recover_poll_runs()
+        # Before the other run succeeds, which would reset the streak.
+        assert store.run(lost)["error"]["code"] == "interrupted"
+        assert poller.consecutive_run_failures == 1 and set(app.state.run_tasks) == {other}
         await drain(app)
         assert statuses(app, [lost, other]) == ["failed", "succeeded"]
-        assert store.run(lost)["error"]["code"] == "interrupted"
-        assert app.state.poller.consecutive_run_failures == 0
+
+
+@pytest.mark.parametrize("route", ["recovery", "startup"])
+async def test_lost_run_with_unreadable_input_is_closed(
+        tmp_path, database_url, service, route):
+    def saved(store):
+        with store.engine.connect() as connection:
+            return connection.execute(select(Run.status, Run.error)
+                                      .where(Run.id == lost)).one()
+
+    app = service(FakeEngine())
+    async with app.router.lifespan_context(app):
+        lost = submit(app, 1)
+        app.state.run_tasks[lost].cancel()
+        await drain(app)
+        store = app.state.store
+        # Only SQLite can hold text that is no JSON; PostgreSQL gets a wrong shape.
+        text = "{" if store.engine.dialect.name == "sqlite" else '"fabricated"'
+        with store.engine.begin() as connection:
+            connection.exec_driver_sql(f"UPDATE runs SET input = '{text}'")
+        if route == "recovery":
+            await app.state.recover_poll_runs()
+            assert not app.state.run_tasks
+            assert saved(store).status == "failed"
+    restarted = create_app(settings(tmp_path, database_url=database_url), FakeEngine())
+    async with restarted.router.lifespan_context(restarted):
+        assert not restarted.state.run_tasks
+        status, error = saved(restarted.state.store)
+        assert status == "failed" and error["code"] == "interrupted"
 
 
 async def test_failed_startup_does_not_hide_a_crash(

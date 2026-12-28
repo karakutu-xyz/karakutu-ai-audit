@@ -786,11 +786,12 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     def resume_run(run_id: str):
         store = app.state.store
-        run = store.run(run_id)
-        if run is None:
-            return
         try:
-            snapshot = store.workflow(run["workflow_id"])  # ValueError when it is no JSON.
+            # Saved text that is no JSON raises ValueError; storage errors pass through.
+            run = store.run(run_id)
+            if run is None:
+                return
+            snapshot = store.workflow(run["workflow_id"])
             request = AuditRequest.model_validate(run["input"])
             definition = snapshot.get("definition") if isinstance(snapshot, dict) else None
             if not isinstance(definition, dict):
