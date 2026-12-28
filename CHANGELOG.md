@@ -35,8 +35,8 @@
   supports a close when more than 15 removals shared key terms, when a name or acronym
   was dropped as too common, when nothing was left to show the model because terms were
   dropped, or when the archive cut the article's list of checks short. The step says what
-  was cut or dropped, and removals a person decided censored are shown first and are
-  no longer hidden by an older removal with the same title. Relevance
+  was cut or dropped, and removals a person decided censored are chosen first, and
+  one hidden behind an older removal with the same title prevents a close. Relevance
   prompts must contain `exposure` and `"none"`; an active prompt without them keeps
   every article until it is updated.
 - The related-removals check counts as run only when it really ran. An incomplete

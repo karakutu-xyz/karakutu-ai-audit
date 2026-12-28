@@ -521,6 +521,8 @@ async def test_cut_candidates_keep_censored_newest(monkeypatch, archive_client, 
 async def test_exactly_fifteen_preserves_prompt_order(monkeypatch, archive_client):
     terms = distinct_terms(monkeypatch)
     rows = term_rows(15, lambda i: terms[i], censored=True)
+    for row in rows:  # equal times keep the order in which the archive listed them
+        row['created_at'] = rows[0]['created_at']
     client = await archive_client(archive_handler(rows=rows), contract='current')
     prompts = []
     ev = assert_screen(await graph(monkeypatch, client, prompts=prompts))
@@ -528,6 +530,17 @@ async def test_exactly_fifteen_preserves_prompt_order(monkeypatch, archive_clien
     assert [m['audit_id'] for m in ev['prefiltered']] == list(range(100, 115))
     members = [rr.RelatedRemoval.model_validate(m) for m in ev['prefiltered']]
     assert prompts == [rr.build_prompt(budget_article(), members)]
+    shown = [line.split('] ')[1] for line in prompts[0].splitlines() if '. [' in line]
+    assert shown == [f'{terms[i]} item {i}' for i in range(15)]
+
+
+async def test_a_dropped_acronym_with_remaining_candidates(monkeypatch, archive_client):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        {'kzb': 'KZB', 'qza': 'QZA'}, set(), {'kzb': 'acronym', 'qza': 'acronym'}))
+    rows = term_rows(8, lambda i: 'KZB ' + ('QZA' if i == 0 else ''))
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert ev['model_confirmed'] and 'left out (KZB)' in ev['reason']
 
 
 @pytest.mark.parametrize('strong', [False, True])
@@ -606,15 +619,47 @@ async def test_gap_names_strong_terms_first_and_limits_names(monkeypatch, archiv
     assert 'left out (Common Name, KZB, alpha, beta, delta and 2 more)' in ev['reason']
 
 
-async def test_a_censored_removal_is_not_hidden_by_an_older_twin(monkeypatch, archive_client):
-    """Two outlets with one headline: the one a person decided censored must reach the model."""
-    twin, censored, other = neighbours(3)
-    title = twin['article']['title']
-    censored = {**censored, 'decision': 'censored', 'created_at': twin['created_at'] + 10,
-                'article': {**censored['article'], 'title': title}}
-    other = {**other, 'created_at': twin['created_at'] + 5}
-    client = await archive_client(archive_handler(rows=[twin, censored, other]),
-                                  contract='current')
-    ev = assert_screen(await graph(monkeypatch, client, '2'), flag=True, stays=True)
-    assert [m['audit_id'] for m in ev['prefiltered']] == [22, 21]
-    assert ev['human_censored'] == [21]
+@pytest.mark.parametrize('decision,same,stays', [
+    ('censored', 'title', True), ('censored', 'address', True),
+    ('relocated', 'title', False), ('censored', None, False),
+])
+async def test_a_censored_twin_behind_an_undecided_one_prevents_a_close(
+        monkeypatch, archive_client, decision, same, stays):
+    first, twin = neighbours(2)
+    article = {**twin['article'], 'title': 'Invented pottery exhibit', 'link':
+               'https://news.example/invented-pottery'}
+    if same:
+        field = 'title' if same == 'title' else 'link'
+        article[field] = first['article'][field]
+    twin = {**twin, 'decision': decision, 'created_at': first['created_at'] + 10,
+            'article': article}
+    client = await archive_client(archive_handler(rows=[first, twin]), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
+    assert [m['audit_id'] for m in ev['prefiltered']] == [20]
+    assert ('same title or address' in ev['reason']) is stays
+
+
+async def test_a_censored_twin_never_replaces_the_evidence_that_flags(
+        monkeypatch, archive_client):
+    """The older twin matches through its address only; it must stay in the list."""
+    rows = neighbours(4)
+    rows[0]['article'].update(title='Invented exhibit', link=(
+        'https://news.example/karacam-water-budget-reservoir-report'))
+    rows[3]['article'].update(title='Invented exhibit', link='https://news.example/exhibit')
+    rows[3].update(decision='censored', created_at=rows[0]['created_at'] + 10)
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1, 2, 3'), flag=True, stays=True)
+    assert [m['audit_id'] for m in ev['members']] == [20, 21, 22]
+
+
+async def test_a_cut_list_holds_at_most_fifteen_headlines(monkeypatch, archive_client):
+    """Audit numbers that are equal only as whole numbers must not widen the list."""
+    terms = distinct_terms(monkeypatch)
+    rows = term_rows(16, lambda i: terms[i])
+    rows[15]['id'] = str(rows[14]['id'])
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    prompts = []
+    ev = assert_screen(await graph(monkeypatch, client, prompts=prompts),
+                       available=False, stays=True)
+    assert ev['matched'] == 16 and len(ev['prefiltered']) == 15
+    assert prompts[0].count('Invented paper') == 15

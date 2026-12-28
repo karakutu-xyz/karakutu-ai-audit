@@ -22,7 +22,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      entity PLUS a content stem, or ≥ 3 stems, or two RARE stems. A term that hits more than
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
      publisher-wide pruning wave. Dropped strong names, or any dropped terms when nothing
-     remains to show, leave the check incomplete.
+     remains to show, leave the check incomplete. So does a human-censored removal that was
+     de-duplicated behind an undecided one with the same title or address.
   4. MODEL CONFIRMATION: the local model sees the article (title, gist, text head, publish date)
      and up to MAX_TO_MODEL numbered prefiltered headlines. When more match, human-censored
      candidates take priority, then the oldest; the chosen list stays oldest first. A cut
@@ -241,12 +242,11 @@ def term_matches(term: str, ctext: str) -> bool:
 
 def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, window_days: int = WINDOW_DAYS) -> List[dict]:
     """Rows created within ±window_days of the anchor, minus this article's own URL variants and
-    same-title duplicates, de-duplicated by article id / URL / title: a human-decided censored
-    duplicate stays rather than an undecided one, else the oldest. Returned oldest first."""
+    same-title duplicates, de-duplicated by article id / URL / title (oldest first)."""
     lo, hi = anchor_ts - window_days * 86400, anchor_ts + window_days * 86400
     own_title = fold(removed.title).strip()
     out, seen = [], set()
-    for c in sorted(rows, key=lambda c: (c.get("decision") != "censored", c.get("created_at") or 0)):
+    for c in sorted(rows, key=lambda c: c.get("created_at") or 0):
         if not (lo <= (c.get("created_at") or 0) <= hi):
             continue
         url = c.get("url") or ""
@@ -261,7 +261,18 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
         seen.add(key)
         seen.add(title_key)
         out.append(c)
-    return sorted(out, key=lambda c: c.get("created_at") or 0)
+    return out
+
+
+def hides_censored_twin(shown: List[RelatedRemoval], rows: List[dict], anchor_ts: int) -> bool:
+    """Whether a row a person decided censored was de-duplicated behind an undecided shown one."""
+    lo, hi = anchor_ts - WINDOW_DAYS * 86400, anchor_ts + WINDOW_DAYS * 86400
+    undecided = [m for m in shown if m.decision != "censored"]
+    titles = {fold(m.title).strip() for m in undecided} - {""}
+    urls = {normalize_url(m.url) for m in undecided}
+    return any(c.get("decision") == "censored" and lo <= (c.get("created_at") or 0) <= hi
+               and (fold(c.get("title") or "").strip() in titles
+                    or normalize_url(c.get("url") or "") in urls) for c in rows)
 
 
 def prefilter(removed: Article, cands: List[dict], *, text: Optional[str] = None
@@ -361,7 +372,7 @@ def describe(ev: RelatedRemovalsEvidence) -> str:
     items = "; ".join(f"{when(m)} {m.newspaper}: {m.title[:90]}"
                       + (" [human decision: censored]" if m.decision == "censored" else "") for m in ev.members)
     return (f"RELATED REMOVALS (pattern flag): {len(ev.members)} other article(s) on the same subject disappeared "
-            f"within ±{ev.window_days} days of this one, from {len(ev.publishers)} publisher(s): {items}. "
+            f"within ±{ev.window_days} days of this one, from {len(ev.publishers)} publisher(s): {items}{ignored}. "
             f"This is a pointer for the reviewer, not a finding — related removals can also be a publisher "
             f"pruning a section.")
 
@@ -430,11 +441,13 @@ async def _confirm(
     picked, ents, generic = prefilter(removed, cands, text=prose)
     ev.matched = len(picked)
     if len(picked) > MAX_TO_MODEL:
-        chosen = sorted(picked, key=lambda m: m.decision != "censored")[:MAX_TO_MODEL]
-        ids = {m.audit_id for m in chosen}
-        picked = [m for m in picked if m.audit_id in ids]
+        first = sorted(range(len(picked)), key=lambda i: picked[i].decision != "censored")
+        picked = [picked[i] for i in sorted(first[:MAX_TO_MODEL])]
         gaps.append(f"only {MAX_TO_MODEL} of the {ev.matched} removals that share key terms "
-                    "were shown to the model")
+                    "fit in the list for the model")
+    if hides_censored_twin(picked, rows, ev.anchor_ts):
+        gaps.append("a removal that a person decided censored was left out because an older one "
+                    "has the same title or address")
     ev.entities, ev.generic_dropped, ev.prefiltered = list(ents.values()), generic, picked
     _, _, kinds = key_terms(removed.title, prose)
     strong = [term for term in generic if kinds.get(term) in ("bigram", "acronym")]
@@ -452,7 +465,7 @@ async def _confirm(
         return ev
     if agent is None:
         ev.model_failed = True
-        ev.reason = f"{len(ev.prefiltered)} candidate(s) shared key terms but no model was available to confirm them"
+        ev.reason = f"{ev.matched} candidate(s) shared key terms but no model was available to confirm them"
         return ev
     publish_date = (record.publish_date if record is not None and record.publish_date else None)
     prompt = build_prompt(removed, ev.prefiltered, gist=gist, publish_date=publish_date, text=prose)
@@ -467,7 +480,7 @@ async def _confirm(
         picked_idx = parse(str(result.data), len(ev.prefiltered))
     except Exception as exc:  # noqa: BLE001
         ev.model_failed = True
-        ev.reason = (f"{len(ev.prefiltered)} candidate(s) shared key terms but the model could not confirm them "
+        ev.reason = (f"{ev.matched} candidate(s) shared key terms but the model could not confirm them "
                      f"({type(exc).__name__}); nothing flagged")
         return ev
     members = [ev.prefiltered[i - 1] for i in sorted(picked_idx or ())]
@@ -479,7 +492,7 @@ async def _confirm(
                      else "the model's reply was neither headline numbers nor NONE")
         return ev
     ev.members, ev.flag, ev.publishers, ev.human_censored = members, flag, publishers, censored
-    ev.reason = (f"{len(cands)} removal(s) in the window; {len(ev.prefiltered)} shared key terms; the model confirmed "
+    ev.reason = (f"{len(cands)} removal(s) in the window; {ev.matched} shared key terms; the model confirmed "
                  f"{len(ev.members)} as the same subject from {len(ev.publishers)} publisher(s)"
                  + (f"; {len(ev.human_censored)} already human-decided censored" if ev.human_censored else "")
                  + (" → PATTERN FLAG" if ev.flag else " → no flag")

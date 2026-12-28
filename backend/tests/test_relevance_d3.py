@@ -824,6 +824,8 @@ def test_missing_chosen_token_logprob_makes_the_field_unavailable():
     ({"is_relevant": True}, "kept_contradiction"),
     ({"exposure": "none (routine report)"}, "kept_exposure_text"),
     ({"exposure": "yok"}, "kept_exposure_text"),
+    ({"exposure": "None"}, "kept_exposure_text"),
+    ({"exposure": "none."}, "kept_exposure_text"),
     ({"exposure": "No allegation stated"}, "kept_exposure_text"),
     ({}, "closed"),
 ])
@@ -850,3 +852,9 @@ async def test_written_answers_can_only_veto_a_close(updates, decision):
 def test_prompt_requires_the_quoted_none_word():
     changed = DEFAULTS["relevance"].replace('"none"', '"yok"')
     assert validation_codes("relevance", changed) == ['missing_token:"none"']
+
+
+def test_a_token_stream_with_another_is_relevant_supplies_no_probabilities():
+    data = answer(False)
+    stream = logprobs_for(data.model_copy(update={"is_relevant": True}), (0.03, 0.02, 0.01))
+    assert set(relevance.field_probabilities(stream, data).values()) == {None}

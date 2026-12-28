@@ -4,7 +4,7 @@ Step details record answers (each answer and normalized p_true), subject, exposu
 exposure_not_none, exposure_route, model_is_relevant (can veto a close), p_out, cutoff,
 decision, prompt_sha256, reference and method. Written true exposure, sensitive-subject
 or relevance answers veto a close, as does exposure text other than the exact word "none"
-(per _is_none_exposure). These answers can never cause a close.
+(written exactly so). These answers can never cause a close.
 Missing answers after model failure are null, never invented booleans. Token logprobs
 are used transiently; only the computed field probabilities belong in step details.
 """
@@ -263,9 +263,10 @@ def field_probabilities(logprobs, answer: "RelevanceAnswer | None" = None) -> di
     # fit it, so the article stays in the audit.
     if keys != list(RelevanceAnswer.model_fields):
         return probabilities
-    # The decision branches on the validated exposure; a token stream that says otherwise
+    # The decision reads the validated exposure and is_relevant; a token stream that says otherwise
     # cannot supply its probabilities.
-    if answer is not None and decoded.get("exposure") != answer.exposure:
+    if answer is not None and (decoded.get("exposure") != answer.exposure
+                               or decoded.get("is_relevant") is not answer.is_relevant):
         return probabilities
     matches = {}
     for match in re.finditer(r'"(\w+)"\s*:\s*(true|false)', text):
@@ -340,11 +341,11 @@ def decide(
         if closed and contradictions:
             decision = "kept_contradiction"
             confidence = None
-            reason = ("Not closed: the answers contradict each other ("
+            reason = ("Not closed: the written answers contradict a close ("
                       + ", ".join(contradictions) + "), although "
                       f"P(out) {math.ceil(p_out * 1000) / 1000:.3f} reaches "
                       f"the {shown_cutoff} cutoff")
-        elif closed and not _is_none_exposure(answer.exposure):
+        elif closed and answer.exposure != "none":
             decision = "kept_exposure_text"
             confidence = None
             reason = ('Not closed: only the exact word "none" can close, although '

@@ -372,18 +372,18 @@ cases therefore do not let that forced answer hide the doubt:
 Reaching the cutoff is not enough. The written answers must also agree with a close:
 
 - `exposes_powerful_party`, `sensitive_subject` and `is_relevant` must all be written `false`.
-  Otherwise the answers contradict the numbers or each other, and the article stays in the audit
+  Otherwise the answers contradict a close, and the article stays in the audit
   (`kept_contradiction`). For example, "no powerful party" at 0.03 together with "exposes a
-  powerful party" would reach P(out) 0.93. The model's own `is_relevant` can only keep an
+  powerful party" and P(sensitive) 0.04 would reach P(out) 0.93. The model's own `is_relevant` can only keep an
   article, never close one.
-- the exposure must be the word "none" itself (ignoring case, outer spaces, then quotes and
-  periods around it). Text that means the same in other words, such as "none (routine report)" or
-  the word in another language, keeps the article (`kept_exposure_text`), because the doubt
-  behind such text is not measured.
+- the exposure must be written exactly `none`. Any other text keeps the article
+  (`kept_exposure_text`), also text that means the same, such as "None.", "none (routine
+  report)" or the word in another language.
 
 In both cases `p_out` is still stored, the confidence is empty and the stage is `INCONCLUSIVE`.
-A relevance prompt must therefore contain `exposure` and `"none"` (with the double quotes) among
-its required tokens; one that asks for another word is refused.
+The required tokens of a relevance prompt therefore include `exposure` and `"none"` (with the
+double quotes). The check only looks for the tokens anywhere in the text: a prompt that has them
+but asks for another word is accepted, and then closes nothing.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)
 0.05. Multiplying the conditional values would give P(out) 0.949 and a close; the bound gives
@@ -419,10 +419,11 @@ The check could not run when:
   not in the archive (404 or 410) is not a failed read: its window sits around the time of the
   audit and the check counts;
 - it saw only part of the candidates. More than 15 removals shared key terms, so not all were
-  shown to the model (those a person decided censored go first, then the oldest; `matched` holds
-  the number before the cut). Or a two-word name or acronym of the article matched more than
+  listed for the model (those a person decided censored are chosen first, then the oldest; the
+  list itself stays oldest first, and `matched` holds the number before the cut). Or a two-word name or acronym of the article matched more than
   6 removals and was dropped as too common. Or nothing was left to show the model and at least
-  one key term had been dropped that way. The step's text names what was cut or dropped;
+  one key term had been dropped that way. Or a removal that a person decided censored was left out
+  because an older one has the same title or address. The step's text names what was cut or dropped;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
   the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token
@@ -467,7 +468,16 @@ at the 0.90 cutoff: on 78 unseen archive cases (44 human discards, 34 censored) 
 discards closed and no censored article; on the 108-case iteration set (77 / 31) 42 discards
 closed and no censored article. The earlier product rule closed 30 and 46 on the same
 probabilities; the difference is discards whose "no powerful party" or exposure "none" answer
-was itself unsure. The most likely censored case stays at P(out) 0.78, below the cutoff. Relevance cannot separate
+was itself unsure. The most likely censored case stays at P(out) 0.78, below the cutoff. Requiring
+written answers that agree with a close changed none of these decisions; no case in the sets had
+such a conflict at a close.
+
+The related-removals conditions above were replayed offline on the 69 closes among 186 cases, with a
+stored archive listing and a stand-in model that finds nothing related. With a complete listing,
+7 of 62 closes became full audits when audited at the removal, and 13 of 59 when audited two
+weeks later, nearly all because key terms had been dropped. No list exceeded 15 candidates.
+
+Relevance cannot separate
 discards that themselves expose a powerful party or touch a restricted subject; those need
 removal evidence from the later steps.
 
