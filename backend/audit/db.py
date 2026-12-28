@@ -45,7 +45,9 @@ def storage_unavailable(error) -> bool:
     sqlstate = getattr(error.orig, "sqlstate", None)
     if sqlstate:
         # Connection, rollback, resources, object in use, operator, system; read-only failover.
-        return sqlstate[:2] in {"08", "40", "53", "55", "57", "58"} or sqlstate == "25006"
+        # A protocol violation or a broken constraint would only repeat itself.
+        return (sqlstate == "25006" or sqlstate not in {"08P01", "40002"}
+                and sqlstate[:2] in {"08", "40", "53", "55", "57", "58"})
     # SQLite reports a wrong statement as operational too, with primary code 1.
     return (isinstance(error, (OperationalError, InterfaceError))
             and getattr(error.orig, "sqlite_errorcode", 0) & 0xFF != 1)

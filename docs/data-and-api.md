@@ -368,7 +368,7 @@ failure streak. Every 60 seconds the service looks for active poll rows that hav
 task and restarts them, whether or not polling or auto-audit is on. A lost run starts again from its saved input, with its
 partial steps cleared, under the same workflow and readiness rules as any queued poll
 run; a result that could not be saved is computed again. A run that still has a task is
-never started twice. If the same run is lost again after it had started, its next restart
+never started twice, and a scan that meets a stop request waits for the next one. If the same run is lost again after it had started, its next restart
 comes no sooner than 2 minutes after the last one, then 4, 8 and so on up to an hour, so
 it cannot keep the model busy. These waits live in memory. A graceful shutdown returns
 lost runs to `queued` when the database is usable.

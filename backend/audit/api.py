@@ -795,7 +795,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             definition = (snapshot or {}).get("definition")
             if definition is None:
                 raise ValueError("missing_workflow")
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, AttributeError):  # Also a snapshot that is no object.
             store.fail_run(run_id, "interrupted")
             return
         schedule_run(run, request, definition)
@@ -806,6 +806,9 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         try:
             rows = await store_in_thread(store.unfinished_poll_runs)
         except Exception:
+            return
+        if app.state.cancel_lock.locked():
+            # A run being stopped can lose its task before its row says cancelled.
             return
         restarts = app.state.poll_restarts
         clock = getattr(app.state, "run_recovery_clock", time.monotonic)

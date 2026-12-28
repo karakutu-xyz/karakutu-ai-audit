@@ -1,7 +1,9 @@
 """Automatic runs left without a task by a database outage; all articles are invented."""
 import asyncio
 import os
+import types
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, event, exc
 from sqlalchemy.exc import OperationalError
@@ -211,7 +213,9 @@ def test_only_an_unusable_database_counts_as_an_outage():
     assert not any(map(storage_unavailable, [
         exc.DataError(*args), exc.IntegrityError(*args), exc.ProgrammingError(*args),
         exc.InternalError(*args), unknown_column.value,
-        server("54001"), server("2F005"), server("28P01", exc.ProgrammingError), ValueError("fabricated"), TimeoutError()]))
+        server("54001"), server("2F005"), server("28P01", exc.ProgrammingError),
+        server("08P01"), server("40002", exc.IntegrityError),
+        ValueError("fabricated"), TimeoutError()]))
 
 
 async def test_recovery_never_starts_a_second_task(service):
@@ -386,7 +390,54 @@ async def test_scan_that_is_out_of_date_restarts_nothing(service, monkeypatch):
         assert statuses(app, [run_id]) == ["succeeded"]
 
 
-async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch):
+async def test_scan_during_a_stop_request_starts_nothing(service, monkeypatch):
+    """The stopped task is gone before the stop request has saved its result."""
+    engine = FakeEngine(wait=True)
+    app = service(engine)
+    async with app.router.lifespan_context(app):
+        store, poller = app.state.store, app.state.poller
+        await poller.record_run_outcome(failed=True, article_ref="ka-9")
+        run_id = submit(app, 1)
+        await until(lambda: engine.active == 1)
+        real, failures, listed = store.cancel_run, [], []
+
+        def once(key):
+            if not failures:
+                failures.append(1)
+                raise outage_error()
+            return real(key)
+
+        @types.coroutine
+        def held(function):
+            rows = function()
+            yield
+            return rows
+
+        def finish_scan(_task):
+            listed.append((run_id in app.state.run_tasks, statuses(app, [run_id])))
+            with pytest.raises(StopIteration):
+                scan.send(None)
+
+        monkeypatch.setattr(store, "cancel_run", once)
+        monkeypatch.setattr(api, "store_in_thread", held)
+        scan = app.state.recover_poll_runs()
+        scan.send(None)
+        app.state.run_tasks[run_id].add_done_callback(finish_scan)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url="http://testserver") as http:
+            reply = await http.post(f"/api/runs/{run_id}/cancel")
+        assert reply.status_code == 200
+        assert failures and listed == [(False, ["running"])]
+        await asyncio.sleep(0.05)
+        assert not app.state.run_tasks and engine.active == 0
+        assert len(engine.received_models) == 1
+        assert statuses(app, [run_id]) == ["cancelled"]
+        assert poller.consecutive_run_failures == 1
+
+
+@pytest.mark.parametrize("snapshot", [
+    {"id": "wf_test"}, ["fabricated"], "fabricated"])
+async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch, snapshot):
     app = service(FakeEngine())
     async with app.router.lifespan_context(app):
         lost, other = submit(app, 1), submit(app, 2)
@@ -394,7 +445,7 @@ async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch
             app.state.run_tasks[run_id].cancel()
         await drain(app)
         store = app.state.store
-        real, damaged = store.workflow, [{"id": "wf_test"}]
+        real, damaged = store.workflow, [snapshot]
         monkeypatch.setattr(store, "workflow",
                             lambda key: damaged.pop() if damaged else real(key))
         await app.state.recover_poll_runs()

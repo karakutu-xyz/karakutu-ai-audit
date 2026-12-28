@@ -5,10 +5,11 @@
 - **Verdict change:** an audit that would end `INCONCLUSIVE` although the model gave no
   usable answer in the whole run now ends `AUDIT_FAILED`. Before, a model server that
   listed its model but answered no call could produce a finished inconclusive result when
-  there was no page to compare. Such a run now follows the retry schedule, counts toward
-  the failure streak and creates no record. `MOVED` and `NOT_REMOVED` are measured
-  without the model and stay as they were; one usable answer or a confirmed flag also
-  keeps the earlier result.
+  there was no page to compare. This holds for every audit, and such a run creates no
+  record. An automatic one now counts toward the failure streak and is retried on the
+  usual schedule, unless a person already audited the article. `MOVED` and `NOT_REMOVED`
+  are measured without the model and stay as they were; one usable answer or a confirmed
+  flag also keeps the earlier result.
 - Restart automatic audits that a database outage left `queued` or `running` with no
   task behind them. They no longer fill the automatic batch until the next service
   restart, and an outage uses no retry attempt and does not count toward the failure
