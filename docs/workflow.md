@@ -426,8 +426,8 @@ The check could not run when:
   6 removals and was dropped as too common. Or nothing was left to show the model and at least
   one key term had been dropped that way. Or a person's
   decision that a removal is censored was not used, because the archive list holds another entry
-  with the same article, title or address. For a dropped duplicate this counts when its counterpart
-  or its address was listed, or when it shares two key terms, or one name or acronym, with the
+  with the same article, title or address. For a dropped duplicate this counts when its counterpart,
+  its title or its address was listed, or when it shares two key terms, or one name or acronym, with the
   article. The step's text names what was cut or dropped;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside

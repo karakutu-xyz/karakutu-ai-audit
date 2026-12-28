@@ -23,7 +23,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
      publisher-wide pruning wave. Dropped strong names, or any dropped terms when nothing
      remains to show, leave the check incomplete. So does a human-censored
-     decision that is not used because another entry has the same article, title or address.
+     decision that a duplicate entry hides, when that entry, its title or its address is listed
+     or the hidden entry shares two key terms or one name (see `misses_censored`).
   4. MODEL CONFIRMATION: the local model sees the article (title, gist, text head, publish date)
      and up to MAX_TO_MODEL numbered prefiltered headlines. When more match, human-censored
      candidates take priority, then the oldest; the chosen list stays oldest first. A cut
@@ -281,7 +282,7 @@ def misses_censored(cands: List[dict], set_aside: List[Tuple[dict, dict]],
 
     That is so when a listed entry stands without the decision a later read of it had, when a
     censored duplicate was dropped behind a listed entry, when an unlisted censored entry has a
-    listed address, or when a dropped censored duplicate shares two key terms or one name or
+    listed address or title, or when a dropped censored duplicate shares two key terms or one name or
     acronym with the article. Every entry is judged on its own, common terms included, so every
     entry the prefilter could pick counts. ``terms`` holds names and words; a short name is in
     it twice, because the prefilter also counts it as both.
@@ -300,9 +301,11 @@ def misses_censored(cands: List[dict], set_aside: List[Tuple[dict, dict]],
     dropped = [c for _, c in set_aside]
     unlisted = dropped + [c for c in cands if is_censored(c) and not is_listed(c)]
     urls = {normalize_url(m.url) for m in shown}
+    titles = {fold(m.title).strip() for m in shown} - {""}
     return (any(c.get("censored_later") and is_listed(c) for c in cands)
             or any(is_listed(kept) for kept, _ in set_aside)
-            or any(normalize_url(c["url"]) in urls for c in unlisted)
+            or any(normalize_url(c["url"]) in urls or fold(c.get("title") or "").strip() in titles
+                   for c in unlisted)
             or any(shares_terms(c) for c in dropped))
 
 

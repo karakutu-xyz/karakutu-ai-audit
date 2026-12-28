@@ -755,10 +755,15 @@ MATCH = 'karacam-water-budget-reservoir'
     # The listed entry matches through its address only; the dropped one shares nothing itself.
     ([exhibit(20, MATCH), exhibit(21, 'exhibit', censored=True)], [20]),
     # Several dropped duplicates are judged one by one.
-    ([exhibit(20, 'exhibit'), *[exhibit(21 + i, f'{MATCH}-{i}', censored=True)
+    ([exhibit(20, 'exhibit'), *[exhibit(21 + i, f'water-{i}', censored=True)
                                 for i in range(4)]], []),
     ([exhibit(20, 'exhibit'), *[exhibit(21 + i, f'{MATCH}-{i}', censored=True)
                                 for i in range(9)]], []),
+    # Dropped behind another entry of the same article, but its title is listed.
+    ([exhibit(20, MATCH, title='Orchid show', censored=True),
+      exhibit(21, 'two', title='Other show'),
+      {**exhibit(22, 'two', censored=True), 'article': {
+          **exhibit(21, 'two', title='Orchid show')['article']}}], [20]),
     # Dropped behind an unlisted title, but the address is listed.
     ([exhibit(20, 'one', title='Karaçam water budget'), exhibit(21, 'two'),
       exhibit(22, 'one', censored=True)], [20]),
