@@ -792,7 +792,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         snapshot = store.workflow(run["workflow_id"])
         try:
             request = AuditRequest.model_validate(run["input"])
-            definition = snapshot["definition"] if snapshot else None
+            definition = (snapshot or {}).get("definition")
             if definition is None:
                 raise ValueError("missing_workflow")
         except (ValueError, TypeError):
@@ -824,7 +824,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 count, earliest = restarts.get(run_id, (0, 0))
                 if status == "running" and count and clock() < earliest:
                     continue
-                if not store.requeue_run(run_id):
+                # The list was read in a thread: act only on a row that did not change since.
+                if not store.requeue_run(run_id, statuses=(status,)):
                     continue
                 if status == "running":
                     wait = min(RUN_RECOVERY_SECONDS * 2 ** min(count + 1, 12),
@@ -839,13 +840,15 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     def requeue_lost_runs():
         """At shutdown no run has a task: keep lost ones for the next start."""
-        try:
-            for run_id, status in app.state.store.unfinished_poll_runs():
-                if status == "running":
-                    app.state.store.requeue_run(run_id)
-        except Exception:
-            # Still unusable: startup records what is left as interrupted.
-            pass
+        for _attempt in range(2):
+            try:
+                for run_id, status in app.state.store.unfinished_poll_runs():
+                    if status == "running":
+                        app.state.store.requeue_run(run_id)
+                return
+            except Exception:
+                # One more try; startup records what is still left as interrupted.
+                continue
 
     async def recovery_loop():
         while True:

@@ -71,6 +71,9 @@ async def test_outage_strands_nothing_and_costs_no_attempt(service):
     async with app.router.lifespan_context(app):
         store, poller = app.state.store, app.state.poller
         outage = Outage(store)
+        # Two real failures: an outage must neither add to the streak nor clear it.
+        for ref in ("ka-8", "ka-9"):
+            await poller.record_run_outcome(failed=True, article_ref=ref)
         ids = [submit(app, number) for number in (1, 2, 3)]
         await until(lambda: engine.active == 1)
         assert statuses(app, ids) == ["running", "queued", "queued"]
@@ -82,6 +85,8 @@ async def test_outage_strands_nothing_and_costs_no_attempt(service):
         assert not app.state.run_tasks
         outage.down = False
         assert statuses(app, ids) == ["running", "queued", "queued"]
+        assert poller.consecutive_run_failures == 2
+        assert poller.failure_article_refs == {"ka-8", "ka-9"}
 
         await app.state.recover_poll_runs()
         # No task has run yet: the lost attempt's saved step is gone before the restart.
@@ -188,11 +193,10 @@ async def test_a_waiting_run_is_restarted_without_a_growing_wait(service, monkey
 
 
 def test_only_an_unusable_database_counts_as_an_outage():
-    class ReadOnly(Exception):
-        sqlstate = "25006"
-
-    class TooComplex(Exception):
-        sqlstate = "54001"
+    def server(sqlstate, kind=exc.OperationalError):
+        error = Exception("fabricated")
+        error.sqlstate = sqlstate
+        return kind("PRIVATE statement", {}, error)
 
     database = create_engine("sqlite://")
     with pytest.raises(exc.OperationalError) as unknown_column, database.connect() as connection:
@@ -201,12 +205,13 @@ def test_only_an_unusable_database_counts_as_an_outage():
     args = ("PRIVATE statement", {}, Exception("fabricated"))
     assert all(map(storage_unavailable, [
         exc.OperationalError(*args), exc.InterfaceError(*args), exc.TimeoutError(),
-        exc.InternalError("PRIVATE statement", {}, ReadOnly()),
+        server("25006", exc.InternalError), server("08006"), server("40P01"),
+        server("53100"), server("55P03"), server("57P01"), server("58030"),
         exc.ProgrammingError(*args, connection_invalidated=True)]))
     assert not any(map(storage_unavailable, [
         exc.DataError(*args), exc.IntegrityError(*args), exc.ProgrammingError(*args),
         exc.InternalError(*args), unknown_column.value,
-        exc.OperationalError("PRIVATE statement", {}, TooComplex()), ValueError("fabricated"), TimeoutError()]))
+        server("54001"), server("2F005"), server("28P01", exc.ProgrammingError), ValueError("fabricated"), TimeoutError()]))
 
 
 async def test_recovery_never_starts_a_second_task(service):
@@ -337,13 +342,65 @@ async def test_shutdown_keeps_a_lost_run_for_the_next_start(
             raise outage_error()
 
         monkeypatch.setattr(store, "complete_run", refuse)
-        run_id = submit(app, 1)
+        ids = [submit(app, number) for number in (1, 2)]
         await drain(app)
-        assert statuses(app, [run_id]) == ["running"]
+        assert statuses(app, ids) == ["running"] * 2
+        real, failures = store.requeue_run, []
+
+        def once(run_id):
+            if not failures:
+                failures.append(1)
+                raise outage_error()
+            return real(run_id)
+
+        # One failed write at shutdown costs neither run its attempt.
+        monkeypatch.setattr(store, "requeue_run", once)
+    assert failures
     restarted = create_app(settings(tmp_path, database_url=database_url), FakeEngine())
     async with restarted.router.lifespan_context(restarted):
         await drain(restarted)
-        assert statuses(restarted, [run_id]) == ["succeeded"]
+        assert statuses(restarted, ids) == ["succeeded"] * 2
+
+
+async def test_scan_that_is_out_of_date_restarts_nothing(service, monkeypatch):
+    """The row can start and be lost again while its list is still being read."""
+    engine = FakeEngine()
+    app = service(engine)
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        real = store.complete_run
+
+        def refuse(*_args):
+            raise outage_error()
+
+        monkeypatch.setattr(store, "complete_run", refuse)
+        run_id = submit(app, 1)
+        await drain(app)
+        monkeypatch.setattr(store, "unfinished_poll_runs", lambda: [(run_id, "queued")])
+        await app.state.recover_poll_runs()
+        assert not app.state.run_tasks and statuses(app, [run_id]) == ["running"]
+        monkeypatch.setattr(store, "unfinished_poll_runs", lambda: [(run_id, "running")])
+        monkeypatch.setattr(store, "complete_run", real)
+        await app.state.recover_poll_runs()
+        await drain(app)
+        assert statuses(app, [run_id]) == ["succeeded"]
+
+
+async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch):
+    app = service(FakeEngine())
+    async with app.router.lifespan_context(app):
+        lost, other = submit(app, 1), submit(app, 2)
+        for run_id in (lost, other):
+            app.state.run_tasks[run_id].cancel()
+        await drain(app)
+        store = app.state.store
+        real, damaged = store.workflow, [{"id": "wf_test"}]
+        monkeypatch.setattr(store, "workflow",
+                            lambda key: damaged.pop() if damaged else real(key))
+        await app.state.recover_poll_runs()
+        await drain(app)
+        assert statuses(app, [lost, other]) == ["failed", "succeeded"]
+        assert store.run(lost)["error"]["code"] == "interrupted"
 
 
 async def test_failed_startup_does_not_hide_a_crash(

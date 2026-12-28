@@ -40,14 +40,15 @@ def storage_unavailable(error) -> bool:
         return True
     if not isinstance(error, DBAPIError):
         return False
-    sqlstate = getattr(error.orig, "sqlstate", None) or ""
-    # Both drivers also report some permanent faults as operational errors: SQLite's
-    # generic SQL error (primary code 1) and PostgreSQL's exceeded limits (class 54).
-    permanent = (getattr(error.orig, "sqlite_errorcode", 0) & 0xFF == 1
-                 or sqlstate.startswith("54"))
-    return (error.connection_invalidated
-            or sqlstate == "25006"  # Read-only while PostgreSQL fails over.
-            or isinstance(error, (OperationalError, InterfaceError)) and not permanent)
+    if error.connection_invalidated:
+        return True
+    sqlstate = getattr(error.orig, "sqlstate", None)
+    if sqlstate:
+        # Connection, rollback, resources, object in use, operator, system; read-only failover.
+        return sqlstate[:2] in {"08", "40", "53", "55", "57", "58"} or sqlstate == "25006"
+    # SQLite reports a wrong statement as operational too, with primary code 1.
+    return (isinstance(error, (OperationalError, InterfaceError))
+            and getattr(error.orig, "sqlite_errorcode", 0) & 0xFF != 1)
 
 
 def now() -> str:
@@ -860,9 +861,9 @@ class Store:
                 ~select(Reaction.id).where(Reaction.run_id == Run.id).exists()))
             return result.rowcount > 0
 
-    def requeue_run(self, run_id: str) -> bool:
+    def requeue_run(self, run_id: str, *, statuses=("queued", "running")) -> bool:
         """Restart active work without changing its captured input or workflow."""
-        return self._update(run_id, status="queued", steps=[], model={},
+        return self._update(run_id, statuses=statuses, status="queued", steps=[], model={},
                             finished_at=None, output=None, verdict=None, flags=None,
                             needs_human_check=False, error=None)
 

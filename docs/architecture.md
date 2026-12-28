@@ -80,8 +80,8 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    their place; each cycle prunes departed candidates. Completed read turns
    survive exceptions and cancellation, and reset on process restart.
    Other incomplete runs also fail with `interrupted`; submit again to retry.
-   Every minute the service restarts active `poll` rows that a database outage left
-   without a task; that uses no automatic attempt.
+   A scan every minute restarts active `poll` rows that a database outage left without
+   a task, with growing waits for repeated losses; that uses no automatic attempt.
    Poll runs wait queued for current workflow models and can re-queue up to three
    times per process after a failure during a model outage. Three distinct articles
    failing in a row (each counted once per streak) attempt to persistently disable

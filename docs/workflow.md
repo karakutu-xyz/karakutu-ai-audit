@@ -281,8 +281,8 @@ cycle can capture the current workflow and fresh archive text; reviewed queued
 rows instead fail with `interrupted`. A poll run still running after a crash
 becomes failed with `interrupted` and counts as a failed automatic attempt in the
 retry schedule. A database outage is not a failed audit: an automatic run that loses
-its task to one keeps its row, and the service restarts it within about a minute of the
-database answering again. See
+its task to one keeps its row. A scan every minute restarts it once the database answers;
+a run lost repeatedly waits longer, up to an hour. See
 [Runs lost in a database outage](data-and-api.md#runs-lost-in-a-database-outage).
 Other incomplete runs also fail with `interrupted`. Poll work waits queued while
 the current workflow models are unavailable, probing before it takes a slot,
