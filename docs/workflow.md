@@ -424,17 +424,17 @@ The check could not run when:
   listed for the model (those a person decided censored are chosen first, then the oldest; the
   list itself stays oldest first, and `matched` holds the number before the cut). Or a two-word name or acronym of the article matched more than
   6 removals and was dropped as too common. Or nothing was left to show the model and at least
-  one key term had been dropped that way. Or a removal that a person decided censored was not
-  listed as such because another entry with the same title or address was. The step's text
-  names what was cut or dropped;
+  one key term had been dropped that way. Or a person's
+  decision that a removal is censored was not used, because the archive list holds another entry
+  with the same title or address. The step's text names what was cut or dropped;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
   the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token
   limit is a model failure (`model_failed`) even when it says NONE.
 
 Dropping other common words while candidates still reach the model does not stop a close, because
-almost every article shares some with unrelated removals. The step's text and the findings say how
-many key terms were ignored, and `generic_dropped` lists them. A related removal that
+almost every article shares some with unrelated removals. The step's text says how many key terms
+were ignored, as do the findings when they describe this check, and `generic_dropped` lists them. A related removal that
 shares only such words is not seen.
 
 What did arrive still counts towards a pattern: with an incomplete list, a failed record or

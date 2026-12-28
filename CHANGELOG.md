@@ -36,7 +36,7 @@
   was dropped as too common, when nothing was left to show the model because terms were
   dropped, or when the archive cut the article's list of checks short. The step says what
   was cut or dropped, and removals a person decided censored are chosen first, and
-  one hidden behind another entry with the same title or address prevents a close. Relevance
+  one that is not used because another entry has the same title or address prevents a close. Relevance
   prompts must contain `exposure` and `"none"`; an active prompt without them keeps
   every article until it is updated.
 - The related-removals check counts as run only when it really ran. An incomplete

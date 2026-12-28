@@ -22,8 +22,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      entity PLUS a content stem, or ≥ 3 stems, or two RARE stems. A term that hits more than
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
      publisher-wide pruning wave. Dropped strong names, or any dropped terms when nothing
-     remains to show, leave the check incomplete. So does a human-censored removal
-     that is not listed as such because another entry with the same title or address is.
+     remains to show, leave the check incomplete. So does a human-censored
+     decision that is not used because another entry has the same title or address.
   4. MODEL CONFIRMATION: the local model sees the article (title, gist, text head, publish date)
      and up to MAX_TO_MODEL numbered prefiltered headlines. When more match, human-censored
      candidates take priority, then the oldest; the chosen list stays oldest first. A cut
@@ -240,12 +240,20 @@ def term_matches(term: str, ctext: str) -> bool:
 
 # --- prefilter ------------------------------------------------------------------------------
 
-def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, window_days: int = WINDOW_DAYS) -> List[dict]:
+def is_censored(row: dict) -> bool:
+    """Decided censored by a person, also when only a later read of the listing said so."""
+    return row.get("decision") == "censored" or bool(row.get("censored_later"))
+
+
+def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, window_days: int = WINDOW_DAYS,
+                      set_aside: Optional[List[Tuple[dict, dict]]] = None) -> List[dict]:
     """Rows created within ±window_days of the anchor, minus this article's own URL variants and
-    same-title duplicates, de-duplicated by article id / URL / title (oldest first)."""
+    same-title duplicates, de-duplicated by article id / URL / title (oldest first). Censored
+    rows dropped as duplicates are added to ``set_aside`` as (kept row, dropped row)."""
     lo, hi = anchor_ts - window_days * 86400, anchor_ts + window_days * 86400
     own_title = fold(removed.title).strip()
-    out, seen = [], set()
+    out: List[dict] = []
+    seen: Dict[object, dict] = {}
     for c in sorted(rows, key=lambda c: c.get("created_at") or 0):
         if not (lo <= (c.get("created_at") or 0) <= hi):
             continue
@@ -256,27 +264,44 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
         if title_key and title_key == own_title:
             continue
         key = c.get("article_id") or normalize_url(url)
-        if key in seen or (title_key and title_key in seen):
+        kept = seen.get(key) or (seen.get(title_key) if title_key else None)
+        if kept is not None:
+            if set_aside is not None and is_censored(c):
+                set_aside.append((kept, c))
             continue
-        seen.add(key)
-        seen.add(title_key)
+        seen[key] = c
+        seen[title_key] = c
         out.append(c)
     return out
 
 
-def hides_censored_twin(shown: List[RelatedRemoval], rows: List[dict], anchor_ts: int) -> bool:
-    """Whether a removal a person decided censored is not listed as such, while one with the
-    same title or address is listed without that decision (de-duplicated, or the archive list
-    held the decision only in a later read of the same audit)."""
-    lo, hi = anchor_ts - WINDOW_DAYS * 86400, anchor_ts + WINDOW_DAYS * 86400
-    listed = {str(m.audit_id) for m in shown if m.decision == "censored"}
-    others = [m for m in shown if m.decision != "censored"]
-    titles = {fold(m.title).strip() for m in others} - {""}
-    urls = {normalize_url(m.url) for m in others}
-    return any((c.get("decision") == "censored" or c.get("censored_later"))
-               and lo <= (c.get("created_at") or 0) <= hi and str(c.get("audit_id")) not in listed
-               and (fold(c.get("title") or "").strip() in titles
-                    or normalize_url(c.get("url") or "") in urls) for c in rows)
+def misses_censored(removed: Article, cands: List[dict], set_aside: List[Tuple[dict, dict]],
+                    shown: List[RelatedRemoval], *, text: str) -> bool:
+    """Whether a person's censored decision could not count although it may belong to the subject.
+
+    True when a listed entry stands, without that decision, for a censored one (a later read of
+    the same audit, a dropped duplicate, or an unlisted entry with the same address), or when a
+    dropped duplicate shares key terms itself.
+    """
+    listed = {(m.url, m.title, m.created_at) for m in shown}
+
+    def is_listed(row):
+        return (row.get("url") or "", row.get("title") or "", row.get("created_at")) in listed
+
+    plain = [c for c in cands if is_listed(c) and c.get("decision") != "censored"]
+    urls = {normalize_url(c["url"]) for c in plain}
+    if (any(is_censored(c) for c in plain)
+            or any(kept is c for kept, _ in set_aside for c in plain)
+            or any(is_censored(c) and not is_listed(c) and normalize_url(c["url"]) in urls
+                   for c in cands)):
+        return True
+    dropped = [c for kept, c in set_aside if not is_listed(kept)]
+    if not dropped:
+        return False
+    others = [c for c in cands if not any(kept is c for kept, _ in set_aside)]
+    rows = {(c["url"], c.get("title") or "", c.get("created_at")) for c in dropped}
+    return any((m.url, m.title, m.created_at) in rows
+               for m in prefilter(removed, others + dropped, text=text)[0])
 
 
 def prefilter(removed: Article, cands: List[dict], *, text: Optional[str] = None
@@ -439,7 +464,8 @@ async def _confirm(
 ) -> RelatedRemovalsEvidence:
     """Evaluate arrived rows and record coverage gaps before model confirmation."""
     ev.available = True
-    cands = window_candidates(removed, rows, ev.anchor_ts)
+    set_aside: List[Tuple[dict, dict]] = []
+    cands = window_candidates(removed, rows, ev.anchor_ts, set_aside=set_aside)
     ev.window_size = len(cands)
     prose = prose_of(removed.content or "") or removed.content or ""
     picked, ents, generic = prefilter(removed, cands, text=prose)
@@ -449,9 +475,9 @@ async def _confirm(
         picked = [picked[i] for i in sorted(first[:MAX_TO_MODEL])]
         gaps.append(f"only {MAX_TO_MODEL} of the {ev.matched} removals that share key terms "
                     "fit in the list for the model")
-    if hides_censored_twin(picked, rows, ev.anchor_ts):
-        gaps.append("a removal that a person decided censored was not listed as such, because "
-                    "another entry with the same title or address was listed")
+    if misses_censored(removed, cands, set_aside, picked, text=prose):
+        gaps.append("a person's decision that a removal is censored was not used, because the "
+                    "archive list holds another entry with the same title or address")
     ev.entities, ev.generic_dropped, ev.prefiltered = list(ents.values()), generic, picked
     _, _, kinds = key_terms(removed.title, prose)
     strong = [term for term in generic if kinds.get(term) in ("bigram", "acronym")]

@@ -468,6 +468,10 @@ async def test_no_token_is_a_gap(monkeypatch, archive_client):
     assert_screen(await graph(monkeypatch, client), available=False, stays=True)
 
 
+UNUSED = ("a person's decision that a removal is censored was not used, because the archive "
+          'list holds another entry with the same title or address')
+
+
 def term_rows(n, title, *, censored=False, stamp=None):
     stamp = stamp or int(time.time()) - 100
     return [current_audit(
@@ -640,7 +644,7 @@ async def test_a_censored_twin_behind_an_undecided_one_prevents_a_close(
     client = await archive_client(archive_handler(rows=[first, twin]), contract='current')
     ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
     assert [m['audit_id'] for m in ev['prefiltered']] == ([20, 21] if listed else [20])
-    assert ('same title or address' in ev['reason']) is stays
+    assert (UNUSED in ev['reason']) is stays
 
 
 @pytest.mark.parametrize('reply', ['NONE', '1'])
@@ -661,7 +665,7 @@ async def test_a_decision_seen_only_in_a_later_tab_prevents_a_close(
     client = await archive_client(handle, contract='current')
     ev = assert_screen(await graph(monkeypatch, client, reply), available=False, stays=True)
     assert [m['decision'] for m in ev['prefiltered']] == [None]
-    assert 'same title or address' in ev['reason']
+    assert UNUSED in ev['reason']
 
 
 async def test_ignored_terms_are_counted_beside_other_gaps_and_in_a_flag(
@@ -702,3 +706,34 @@ async def test_a_cut_list_holds_at_most_fifteen_headlines(monkeypatch, archive_c
                        available=False, stays=True)
     assert ev['matched'] == 16 and len(ev['prefiltered']) == 15
     assert prompts[0].count('Invented paper') == 15
+
+
+@pytest.mark.parametrize('number', ['21', 99])
+async def test_a_listed_censored_removal_never_covers_for_another(
+        monkeypatch, archive_client, number):
+    """Audit numbers may be equal once read as whole numbers; the entries still differ."""
+    plain, twin, listed = neighbours(3)
+    twin.update(decision='censored', created_at=plain['created_at'] + 10)
+    twin['article']['title'] = plain['article']['title']
+    listed.update(id=number, decision='censored', created_at=plain['created_at'] + 20)
+    client = await archive_client(archive_handler(rows=[plain, twin, listed]),
+                                  contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1'), available=False, stays=True)
+    assert [m['decision'] for m in ev['prefiltered']] == [None, 'censored']
+    assert UNUSED in ev['reason']
+
+
+@pytest.mark.parametrize('address,stays', [
+    ('karacam-water-budget-reservoir-report', True), ('another-exhibit', False)])
+@pytest.mark.parametrize('others', [0, 2])
+async def test_a_dropped_censored_duplicate_that_matches_itself_prevents_a_close(
+        monkeypatch, archive_client, others, address, stays):
+    """The kept entry with the same title shares no key terms, so neither would be listed."""
+    rows = neighbours(2 + others)
+    rows[0]['article'].update(title='Invented exhibit', link='https://news.example/exhibit')
+    rows[1]['article'].update(title='Invented exhibit', link=f'https://news.example/{address}')
+    rows[1].update(decision='censored', created_at=rows[0]['created_at'] + 10)
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
+    assert len(ev['prefiltered']) == others
+    assert (UNUSED in ev['reason']) is stays
