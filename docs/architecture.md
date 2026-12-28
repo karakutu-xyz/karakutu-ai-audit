@@ -116,7 +116,7 @@ flowchart LR
 | 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED` |
 
 Step 3 closes scope only when measured P(out) reaches the configured cutoff;
-the model's own relevance answer is reference only. Closing scope does not stop the audit
+the model's own relevance answer can prevent a close but never cause one. Closing scope does not stop the audit
 by itself. Step 4 runs first: a pattern of related removals keeps the article in scope, and so
 does a step 4 that could not run. What each step reads and writes, and
 the thresholds, are in [the workflow guide](workflow.md).

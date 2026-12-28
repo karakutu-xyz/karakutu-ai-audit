@@ -79,7 +79,7 @@ def archive_handler(*, fault=None, rows=None, record_status=404,
     return handle
 
 
-async def graph(monkeypatch, client, reply='NONE', finish=None):
+async def graph(monkeypatch, client, reply='NONE', finish=None, *, prompts=None):
     monkeypatch.setattr(fetch_module, '_guarded_transport', lambda limits:
                         httpx.MockTransport(lambda request: httpx.Response(404)))
     engine = AuditEngine({'model_enabled': True})
@@ -89,6 +89,8 @@ async def graph(monkeypatch, client, reply='NONE', finish=None):
 
     class SelectionAgent:
         async def run(self, prompt, model_settings=None):
+            if prompts is not None:
+                prompts.append(prompt)
             return SimpleNamespace(data=reply, finish_reason=finish)
 
     engine.agents = SimpleNamespace(
@@ -464,3 +466,155 @@ async def test_no_token_is_a_gap(monkeypatch, archive_client):
     client = await archive_client(archive_handler(), contract='current')
     client.auth = SimpleNamespace(get_token=token, wallet_state='auth_unavailable')
     assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+
+
+def term_rows(n, title, *, censored=False, stamp=None):
+    stamp = stamp or int(time.time()) - 100
+    return [current_audit(
+        100 + i, created_at=stamp + i,
+        decision='censored' if censored and i == n - 1 else None,
+        article=current_article(100 + i, title=f'{title(i)} item {i}'),
+    ) for i in range(n)]
+
+
+def distinct_terms(monkeypatch):
+    terms = {f'qz{chr(97 + i)}': f'QZ{chr(65 + i)}' for i in range(23)}
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        terms, set(), dict.fromkeys(terms, 'acronym')))
+    return list(terms.values())
+
+
+@pytest.mark.parametrize('n', [10, 20, 40])
+async def test_all_terms_dropped_keeps_article(monkeypatch, archive_client, n):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        {'karacam water': 'Karaçam Water', 'kzb': 'KZB'}, {'budget'},
+        {'karacam water': 'bigram', 'kzb': 'acronym'}))
+    rows = term_rows(n, lambda i: 'Karaçam Water KZB budget')
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert 'Karaçam Water' in ev['reason'] and 'KZB' in ev['reason']
+    assert "none shares this article's key terms" not in ev['reason']
+    assert 'remaining key terms' in ev['reason']
+
+
+@pytest.mark.parametrize('fault', [None, 'tab'])
+@pytest.mark.parametrize('select', [False, True])
+async def test_cut_candidates_keep_censored_newest(monkeypatch, archive_client, fault, select):
+    terms = distinct_terms(monkeypatch)
+    rows = term_rows(23, lambda i: terms[i], censored=True)
+    client = await archive_client(archive_handler(rows=rows, fault=fault), contract='current')
+    prompts = []
+    ev = assert_screen(await graph(monkeypatch, client, '15' if select else 'NONE',
+                                   prompts=prompts),
+                       available=select, listing='unreachable' if fault else None,
+                       flag=select, stays=True)
+    assert ev['matched'] == 23 and len(ev['prefiltered']) == 15
+    assert [m['audit_id'] for m in ev['prefiltered']] == list(range(100, 114)) + [122]
+    assert 'only 15 of the 23 removals' in ev['reason']
+    assert terms[-1] in prompts[0]
+    if select:
+        assert ev['human_censored'] == [122]
+    if fault and not select:
+        assert ev['reason'].startswith("the archive's audit list was incomplete and only 15")
+
+
+async def test_exactly_fifteen_preserves_prompt_order(monkeypatch, archive_client):
+    terms = distinct_terms(monkeypatch)
+    rows = term_rows(15, lambda i: terms[i], censored=True)
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    prompts = []
+    ev = assert_screen(await graph(monkeypatch, client, prompts=prompts))
+    assert ev['matched'] == 15
+    assert [m['audit_id'] for m in ev['prefiltered']] == list(range(100, 115))
+    members = [rr.RelatedRemoval.model_validate(m) for m in ev['prefiltered']]
+    assert prompts == [rr.build_prompt(budget_article(), members)]
+
+
+@pytest.mark.parametrize('strong', [False, True])
+async def test_dropped_term_with_remaining_candidates(monkeypatch, archive_client, strong):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        {'kzb': 'KZB', **({'common name': 'Common Name'} if strong else {})},
+        {'common'}, {'kzb': 'acronym', **({'common name': 'bigram'} if strong else {})}))
+    rows = term_rows(8, lambda i: ('KZB ' if i == 0 else '') + 'Common Name')
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not strong, stays=strong)
+    assert ev['model_confirmed'] and len(ev['prefiltered']) == 1
+    if strong:
+        assert 'Common Name' in ev['reason']
+    else:
+        assert ev['reason'].endswith('1 key term(s) ignored as too common')
+        assert '1 key term(s) ignored as too common' in rr.describe(
+            rr.RelatedRemovalsEvidence.model_validate(ev))
+
+
+async def test_truncated_checks_keep_old_removal_in_audit(monkeypatch, archive_client):
+    now = int(time.time())
+    removed = now - 60 * 86400
+    rows = neighbours(censored=True, stamp=removed + 86400)
+    checks = {'checks': {'entries': [
+        {'check_date': now - i * 86400, 'status': 404} for i in range(10)
+    ], 'has_more': True}}
+    client = await archive_client(archive_handler(
+        rows=rows, record_status=200, checks_body=checks), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert 'checks could not be fully read' in ev['reason']
+
+
+@pytest.mark.parametrize('agent_mode', ['missing', 'failed'])
+@pytest.mark.parametrize('coverage', ['cut', 'strong'])
+async def test_coverage_gap_survives_unavailable_model(
+        monkeypatch, archive_client, agent_mode, coverage):
+    if coverage == 'cut':
+        terms = distinct_terms(monkeypatch)
+        rows = term_rows(23, lambda i: terms[i])
+        gap = 'only 15 of the 23 removals'
+    else:
+        monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+            {'kzb': 'KZB', 'common name': 'Common Name'}, set(),
+            {'kzb': 'acronym', 'common name': 'bigram'}))
+        rows = term_rows(8, lambda i: ('KZB ' if i == 0 else '') + 'Common Name')
+        gap = 'left out (Common Name)'
+
+    class FailedAgent:
+        async def run(self, *args, **kwargs):
+            raise RuntimeError('Invented failure')
+
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = await rr.run(budget_article(), None if agent_mode == 'missing' else FailedAgent(),
+                      client=client)
+    assert ev.available is False and ev.model_failed
+    assert gap in ev.reason
+
+
+async def test_only_weak_terms_dropped_with_nothing_remaining(monkeypatch, archive_client):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: ({}, {'common'}, {}))
+    rows = term_rows(8, lambda i: 'common')
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert 'left out (common)' in ev['reason']
+    assert 'none shares the remaining key terms' in ev['reason']
+
+
+async def test_gap_names_strong_terms_first_and_limits_names(monkeypatch, archive_client):
+    entities = {'common name': 'Common Name', 'kzb': 'KZB'}
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        entities, {'alpha', 'beta', 'delta', 'epsilon', 'gamma'},
+        {'common name': 'bigram', 'kzb': 'acronym'}))
+    rows = term_rows(8, lambda i: 'Common Name KZB alpha beta delta epsilon gamma')
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert 'left out (Common Name, KZB, alpha, beta, delta and 2 more)' in ev['reason']
+
+
+async def test_a_censored_removal_is_not_hidden_by_an_older_twin(monkeypatch, archive_client):
+    """Two outlets with one headline: the one a person decided censored must reach the model."""
+    twin, censored, other = neighbours(3)
+    title = twin['article']['title']
+    censored = {**censored, 'decision': 'censored', 'created_at': twin['created_at'] + 10,
+                'article': {**censored['article'], 'title': title}}
+    other = {**other, 'created_at': twin['created_at'] + 5}
+    client = await archive_client(archive_handler(rows=[twin, censored, other]),
+                                  contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '2'), flag=True, stays=True)
+    assert [m['audit_id'] for m in ev['prefiltered']] == [22, 21]
+    assert ev['human_censored'] == [21]

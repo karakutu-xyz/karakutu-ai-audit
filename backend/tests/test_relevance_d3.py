@@ -34,7 +34,8 @@ def test_prompt_bytes_and_single_reviewable_lists():
     assert hashlib.sha256(prompt.encode()).hexdigest() == PROMPT_SHA256
     assert validation_codes("relevance", prompt) == []
     assert REGISTRY["relevance"].required_tokens == (
-        "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject", "GUARDRAIL")
+        "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject",
+        "exposure", '"none"', "GUARDRAIL")
     assert "GUARDRAIL — this is absolute" in prompt
     assert prompt.count(POWERFUL_PARTIES) == prompt.count(SENSITIVE_SUBJECTS) == 1
     root = Path(relevance.__file__).parent
@@ -55,20 +56,17 @@ def test_prompt_hash_matches_seeded_database(tmp_path):
 
 @pytest.mark.parametrize("p_out, decision", [(0.90, "closed"), (0.899999, "kept"),
                                              (0.900001, "closed")])
-async def test_cutoff_boundary_and_model_answer_is_reference_only(p_out, decision):
+async def test_cutoff_boundary_with_consistent_answers(p_out, decision):
     # pp is zero, so the sensitive-subject probability alone sets P(out).
-    # The emitted booleans follow their probabilities (a temperature-0 model emits the likelier
-    # value); only the model's own is_relevant deliberately contradicts the code decision.
-    data = answer(decision == "closed").model_copy(update={
-        "domestic_powerful_party": False, "exposes_powerful_party": True, "sensitive_subject": False})
+    data = answer(False)
     result = await relevance.run(ARTICLE, AnswerAgent(data, (0, 0.75, 1 - p_out)))
     assert result.details["decision"] == decision
     assert result.is_relevant == (decision != "closed")
-    assert result.details["model_is_relevant"] == (decision == "closed")
+    assert result.details["model_is_relevant"] is False
     assert result.details["p_out"] == pytest.approx(p_out)
     assert result.confidence == pytest.approx(p_out if decision == "closed" else 1 - p_out)
     assert set(result.details) == DETAIL_KEYS
-    assert result.details["method"] == "d3-code-rule-v2"
+    assert result.details["method"] == "d3-code-rule-v3"
     assert result.details["prompt_sha256"] == PROMPT_SHA256
     assert result.details["reference"] == relevance.article_reference(ARTICLE.url)
     assert all(set(row) == {"answer", "p_true"} for row in result.details["answers"].values())
@@ -130,7 +128,7 @@ async def test_uncertain_false_party_answer_bounds_the_unmeasured_exposure_route
 
 @pytest.mark.parametrize("q, decision", [(0.001, "closed"), (0.45, "kept")])
 async def test_none_exposure_bounds_the_unmeasured_non_none_branch(q, decision):
-    data = answer().model_copy(update={"exposure": "none", "exposes_powerful_party": False})
+    data = answer(False).model_copy(update={"domestic_powerful_party": True})
     agent = AnswerAgent(data, (0.99, 0.001, 0.001))
     agent.logprobs = logprobs_for(data, (0.99, 0.001, 0.001), exposure_not_none=q)
     result = await relevance.run(ARTICLE, agent)
@@ -464,7 +462,7 @@ def test_cutoff_one_preserves_positive_exposure_route_when_product_underflows(ex
 
 def test_certain_none_exposure_can_close_at_cutoff_one():
     probabilities = dict(zip(relevance.PROBABILITY_FIELDS, (1.0, 0.0, 0.0)))
-    result = relevance.decide(answer().model_copy(update={"exposure": "none"}),
+    result = relevance.decide(answer(False).model_copy(update={"domestic_powerful_party": True}),
                               {**probabilities, "exposure_not_none": 0.0}, cutoff=1.0)
     assert result.details["exposure_route"] == 0
     assert result.details["decision"] == "closed"
@@ -818,3 +816,37 @@ def test_missing_chosen_token_logprob_makes_the_field_unavailable():
     stream = _one_field(" false", [{"token": " false", "logprob": 0.0}])
     del stream["content"][1]["logprob"]
     assert relevance.field_probabilities(stream)["sensitive_subject"] is None
+
+
+@pytest.mark.parametrize("updates,decision", [
+    ({"exposes_powerful_party": True}, "kept_contradiction"),
+    ({"sensitive_subject": True}, "kept_contradiction"),
+    ({"is_relevant": True}, "kept_contradiction"),
+    ({"exposure": "none (routine report)"}, "kept_exposure_text"),
+    ({"exposure": "yok"}, "kept_exposure_text"),
+    ({"exposure": "No allegation stated"}, "kept_exposure_text"),
+    ({}, "closed"),
+])
+async def test_written_answers_can_only_veto_a_close(updates, decision):
+    data = answer(False).model_copy(update=updates)
+    agent = AnswerAgent(data, (0.03, 0.02, 0.01))
+    measured = relevance.field_probabilities(agent.logprobs, data)
+    direct = relevance.decide(data, measured)
+    called = await relevance.run(ARTICLE, agent)
+    for result in (direct, called):
+        assert result.details["decision"] == decision
+        assert result.details["p_out"] == pytest.approx(0.9603)
+        assert result.details["exposure_route"] == pytest.approx(0.03)
+        assert result.is_relevant is (decision != "closed")
+        if decision != "closed":
+            assert result.confidence is None
+            assert "Not closed" in result.reasoning
+        if decision == "kept_contradiction":
+            assert next(iter(updates)) in result.reasoning
+        if decision == "kept_exposure_text":
+            assert 'only the exact word "none"' in result.reasoning
+
+
+def test_prompt_requires_the_quoted_none_word():
+    changed = DEFAULTS["relevance"].replace('"none"', '"yok"')
+    assert validation_codes("relevance", changed) == ['missing_token:"none"']

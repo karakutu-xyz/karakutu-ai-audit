@@ -259,7 +259,11 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id) -> tuple[int | None, bool]:
-        """The first dead check's date, if any, and whether every check could be read."""
+        """The first dead check's date and whether entries and pagination are complete.
+
+        Missing pagination fields are accepted; affirmative or malformed truncation
+        metadata and totals above the entry count leave the read incomplete.
+        """
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         checks = body.get('checks') if isinstance(body, dict) else None
         # An article without checks still has an empty list of entries.
@@ -272,7 +276,11 @@ class KarakutuClient:
             first = int(first_dead_check_date(checks) or 0) or None
         except (AttributeError, TypeError, ValueError, OverflowError):
             first = first_dead_check_date({'entries': readable})
-        return first, len(readable) == len(entries)
+        total = checks.get('total')
+        complete = (all(checks.get(field) is None or checks.get(field) is False
+                        for field in ('has_more', 'group_truncated'))
+                    and (total is None or (type(total) is int and total <= len(entries))))
+        return first, len(readable) == len(entries) and complete
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})

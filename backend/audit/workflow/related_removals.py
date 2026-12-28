@@ -21,9 +21,12 @@ How (deterministic first, one bounded model judgement last, everything grounded 
   3. PREFILTER: a candidate's title + slug must share a multi-word name or an acronym, or a single
      entity PLUS a content stem, or ≥ 3 stems, or two RARE stems. A term that hits more than
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
-     publisher-wide pruning wave.
+     publisher-wide pruning wave. Dropped strong names, or any dropped terms when nothing
+     remains to show, leave the check incomplete.
   4. MODEL CONFIRMATION: the local model sees the article (title, gist, text head, publish date)
-     and the numbered prefiltered headlines with THEIR publish dates and answers with numbers or
+     and up to MAX_TO_MODEL numbered prefiltered headlines. When more match, human-censored
+     candidates take priority, then the oldest; the chosen list stays oldest first. A cut
+     leaves the check incomplete. Headlines carry THEIR publish dates; answers are numbers or
      NONE — a PLAIN-TEXT answer, not a tool call (gemma-4-12b returns empty tool arguments for
      this list-selection question; the plain answer is exact).
      Only numbers that exist in the list shown are accepted; an exact NONE confirms none.
@@ -31,10 +34,12 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      list can still raise a flag; its last number is dropped when it may be the start of a
      longer number in the list.
   5. FLAG when ≥ MIN_MEMBERS confirmed members come from ≥ MIN_PUBLISHERS publishers, or when any
-     confirmed member is already human-decided censored.
+     confirmed member is already human-decided censored. Arrived evidence can still flag
+     despite gaps; a negative answer cannot close on incomplete evidence.
 
-Read and model failures are caught. Archive gaps set `available=False` unless arrived
-evidence raises a flag; unusable or token-limited replies set `model_failed=True`.
+Read and model failures are caught. Archive, prefilter and candidate-limit gaps set
+`available=False` unless arrived evidence raises a flag; unusable or token-limited replies
+set `model_failed=True`.
 The pipeline turns `flag` into `AuditFlag.RELATED_REMOVALS` and keeps out-of-scope
 articles in the audit when flagged or when this check is incomplete.
 """
@@ -133,6 +138,7 @@ class RelatedRemovalsEvidence(BaseModel):
     window_size: int = 0                     # candidate audits in the window (after self-exclusion)
     entities: List[str] = Field(default_factory=list)
     generic_dropped: List[str] = Field(default_factory=list)
+    matched: int = 0                        # picked candidates before the model limit
     prefiltered: List[RelatedRemoval] = Field(default_factory=list)
     members: List[RelatedRemoval] = Field(default_factory=list)   # model-confirmed
     publishers: Dict[str, int] = Field(default_factory=dict)
@@ -235,11 +241,12 @@ def term_matches(term: str, ctext: str) -> bool:
 
 def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, window_days: int = WINDOW_DAYS) -> List[dict]:
     """Rows created within ±window_days of the anchor, minus this article's own URL variants and
-    same-title duplicates, de-duplicated by article id / URL / title (oldest first)."""
+    same-title duplicates, de-duplicated by article id / URL / title: a human-decided censored
+    duplicate stays rather than an undecided one, else the oldest. Returned oldest first."""
     lo, hi = anchor_ts - window_days * 86400, anchor_ts + window_days * 86400
     own_title = fold(removed.title).strip()
     out, seen = [], set()
-    for c in sorted(rows, key=lambda c: c.get("created_at") or 0):
+    for c in sorted(rows, key=lambda c: (c.get("decision") != "censored", c.get("created_at") or 0)):
         if not (lo <= (c.get("created_at") or 0) <= hi):
             continue
         url = c.get("url") or ""
@@ -254,7 +261,7 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
         seen.add(key)
         seen.add(title_key)
         out.append(c)
-    return out
+    return sorted(out, key=lambda c: c.get("created_at") or 0)
 
 
 def prefilter(removed: Article, cands: List[dict], *, text: Optional[str] = None
@@ -340,13 +347,15 @@ def decide_flag(members: List[RelatedRemoval]) -> Tuple[bool, Dict[str, int], Li
 
 def describe(ev: RelatedRemovalsEvidence) -> str:
     """One paragraph for `findings` / the comment. Always says it is a pointer, not a finding."""
+    ignored = (f"; {len(ev.generic_dropped)} key term(s) ignored as too common"
+               if ev.generic_dropped else "")
     if not ev.available:
-        return f"Related removals: not checked ({ev.reason})."
+        return f"Related removals: not checked ({ev.reason}){ignored}."
     if not ev.flag:
         n = len(ev.members)
         return (f"Related removals: no pattern — {n} other removal(s) in the archive within ±{ev.window_days} days "
                 f"were confirmed to be about the same subject (needed ≥ {MIN_MEMBERS} from ≥ {MIN_PUBLISHERS} publishers"
-                f"{', or one human-decided censored' if n else ''}).")
+                f"{', or one human-decided censored' if n else ''}){ignored}.")
     def when(m):
         return time.strftime("%d %b", time.gmtime(m.created_at)) if m.created_at else "?"
     items = "; ".join(f"{when(m)} {m.newspaper}: {m.title[:90]}"
@@ -396,7 +405,9 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
         return ev
     if ev.listing_reason is not None:
         gaps.insert(0, "the archive's audit list was incomplete")
-    ev = await _confirm(removed, agent, ev, rows, record, gist)
+    ev = await _confirm(removed, agent, ev, rows, record, gist, gaps)
+    if ev.generic_dropped and not gaps:
+        ev.reason += f"; {len(ev.generic_dropped)} key term(s) ignored as too common"
     if gaps:
         gap = " and ".join(gaps)
         if ev.flag:
@@ -409,18 +420,35 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
 
 async def _confirm(
     removed: Article, agent: Optional[Agent], ev: RelatedRemovalsEvidence,
-    rows: List[dict], record: Optional[ArticleRecord], gist: str,
+    rows: List[dict], record: Optional[ArticleRecord], gist: str, gaps: List[str],
 ) -> RelatedRemovalsEvidence:
-    """Evaluate arrived rows before applying any archive gaps."""
+    """Evaluate arrived rows and record coverage gaps before model confirmation."""
     ev.available = True
     cands = window_candidates(removed, rows, ev.anchor_ts)
     ev.window_size = len(cands)
     prose = prose_of(removed.content or "") or removed.content or ""
     picked, ents, generic = prefilter(removed, cands, text=prose)
-    ev.entities, ev.generic_dropped, ev.prefiltered = list(ents.values()), generic, picked[:MAX_TO_MODEL]
+    ev.matched = len(picked)
+    if len(picked) > MAX_TO_MODEL:
+        chosen = sorted(picked, key=lambda m: m.decision != "censored")[:MAX_TO_MODEL]
+        ids = {m.audit_id for m in chosen}
+        picked = [m for m in picked if m.audit_id in ids]
+        gaps.append(f"only {MAX_TO_MODEL} of the {ev.matched} removals that share key terms "
+                    "were shown to the model")
+    ev.entities, ev.generic_dropped, ev.prefiltered = list(ents.values()), generic, picked
+    _, _, kinds = key_terms(removed.title, prose)
+    strong = [term for term in generic if kinds.get(term) in ("bigram", "acronym")]
+    if strong or (generic and not picked):
+        ordered = strong + [term for term in generic if term not in strong]
+        names = ", ".join(ents.get(term, term) for term in ordered[:5])
+        if len(ordered) > 5:
+            names += f" and {len(ordered) - 5} more"
+        gaps.append(f"key terms that match more than {GENERIC_MAX} removals each were left "
+                    f"out ({names})")
     if not ev.prefiltered:
-        ev.reason = (f"{len(cands)} other removal(s) in the archive within ±{WINDOW_DAYS} days; none shares this "
-                     "article's key terms")
+        terms = "the remaining key terms" if generic else "this article's key terms"
+        ev.reason = (f"{len(cands)} other removal(s) in the archive within ±{WINDOW_DAYS} days; "
+                     f"none shares {terms}")
         return ev
     if agent is None:
         ev.model_failed = True

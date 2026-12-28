@@ -1,8 +1,10 @@
 """Stage 3 — measured screening; uncertainty keeps the article in the audit.
 
 Step details record answers (each answer and normalized p_true), subject, exposure,
-exposure_not_none, exposure_route, model_is_relevant (reference only), p_out, cutoff,
-decision, prompt_sha256, reference and method.
+exposure_not_none, exposure_route, model_is_relevant (can veto a close), p_out, cutoff,
+decision, prompt_sha256, reference and method. Written true exposure, sensitive-subject
+or relevance answers veto a close, as does exposure text other than the exact word "none"
+(per _is_none_exposure). These answers can never cause a close.
 Missing answers after model failure are null, never invented booleans. Token logprobs
 are used transiently; only the computed field probabilities belong in step details.
 """
@@ -28,7 +30,7 @@ ARTICLE_REFERENCE_LENGTH = 16
 PROBABILITY_FIELDS = (
     "domestic_powerful_party", "exposes_powerful_party", "sensitive_subject",
 )
-METHOD = "d3-code-rule-v2"
+METHOD = "d3-code-rule-v3"
 
 
 class RelevanceAnswer(BaseModel):
@@ -43,7 +45,7 @@ class RelevanceAnswer(BaseModel):
 
 
 class RelevanceResult(BaseModel):
-    """Code's decided scope, separate from the model's reference-only answer."""
+    """Code's decided scope; the model's answer can veto a close, never cause one."""
 
     is_relevant: bool
     confidence: float | None = None
@@ -291,7 +293,7 @@ def decide(
     reference: str | None = None,
     prompt_codes: list[str] | None = None,
 ) -> RelevanceResult:
-    """Only a complete set of measured probabilities can close the article."""
+    """Measured probabilities can close only when the written answers agree."""
     p_out = None
     confidence = None
     route = None
@@ -332,7 +334,23 @@ def decide(
         # The cutoff at its exact value, P(out) rounded toward the side it is on, so the
         # stored sentence never contradicts the comparison.
         shown_cutoff = repr(float(cutoff))  # round-trips exactly
-        if closed:
+        contradictions = [field for field in (
+            "exposes_powerful_party", "sensitive_subject", "is_relevant",
+        ) if getattr(answer, field)]
+        if closed and contradictions:
+            decision = "kept_contradiction"
+            confidence = None
+            reason = ("Not closed: the answers contradict each other ("
+                      + ", ".join(contradictions) + "), although "
+                      f"P(out) {math.ceil(p_out * 1000) / 1000:.3f} reaches "
+                      f"the {shown_cutoff} cutoff")
+        elif closed and not _is_none_exposure(answer.exposure):
+            decision = "kept_exposure_text"
+            confidence = None
+            reason = ('Not closed: only the exact word "none" can close, although '
+                      f"P(out) {math.ceil(p_out * 1000) / 1000:.3f} reaches "
+                      f"the {shown_cutoff} cutoff")
+        elif closed:
             reason = (f"Closed: P(out) {math.ceil(p_out * 1000) / 1000:.3f} is at or above "
                       f"the {shown_cutoff} cutoff")
         elif p_out >= cutoff:
