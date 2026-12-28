@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint, create_engine, event, func, inspect, literal_column, select, update,
 )
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, TimeoutError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, load_only, mapped_column
 from sqlalchemy.pool import QueuePool
@@ -32,6 +32,14 @@ from audit.config import database_backend
 from audit.domain import ALERT_VERDICTS, needs_human_check
 from audit.retries import retry_due, retry_state
 from audit.record import record_refusal
+
+
+def storage_unavailable(error) -> bool:
+    """Identify connection outages and read-only PostgreSQL failovers."""
+    return (isinstance(error, (OperationalError, InterfaceError, TimeoutError))
+            or isinstance(error, DBAPIError) and (
+                error.connection_invalidated
+                or getattr(error.orig, "sqlstate", None) == "25006"))
 
 
 def now() -> str:
@@ -884,6 +892,13 @@ class Store:
             result = session.execute(update(Run).where(
                 Run.id == run_id, Run.status.in_(statuses)).values(**values))
             return result.rowcount > 0
+
+    def unfinished_poll_runs(self) -> list[tuple[str, str]]:
+        """List automatic work eligible for recovery in submission order."""
+        with Session(self.engine) as session:
+            return list(session.execute(select(Run.id, Run.status).where(
+                Run.origin == "poll", Run.status.in_(("queued", "running"))
+            ).order_by(Run.created_at, Run.id)).tuples())
 
     def active_runs(self) -> dict[str, list[str]]:
         result = {"running": [], "queued": []}

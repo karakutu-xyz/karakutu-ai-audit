@@ -80,6 +80,8 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    their place; each cycle prunes departed candidates. Completed read turns
    survive exceptions and cancellation, and reset on process restart.
    Other incomplete runs also fail with `interrupted`; submit again to retry.
+   Every minute the service restarts active `poll` rows that a database outage left
+   without a task; that uses no automatic attempt.
    Poll runs wait queued for current workflow models and can re-queue up to three
    times per process after a failure during a model outage. Three distinct articles
    failing in a row (each counted once per streak) attempt to persistently disable
@@ -113,7 +115,7 @@ flowchart LR
 | 3 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
 | 4 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
 | 5 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
-| 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED` |
+| 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
 
 Step 3 closes scope only when measured P(out) reaches the configured cutoff;
 the model's own relevance answer is reference only. Closing scope does not stop the audit
@@ -135,7 +137,8 @@ Models find and describe evidence. They never pick the verdict. Code does:
   note for a partial copy below the floor. Key facts are not compared by
   a model on this path; a person should compare the pages.
 - `AuditEngine.run` in [`engine.py`](../backend/audit/engine.py) delegates the low-interest
-  response to the pipeline and handles failed execution (`AUDIT_FAILED`).
+  response to the pipeline and handles failed execution (`AUDIT_FAILED`), including an
+  `INCONCLUSIVE` result without a flag in a run whose model gave no usable answer.
 - Text overlap is measured, not judged. The thresholds are constants in
   [`textmatch.py`](../backend/audit/search/textmatch.py#L57): 0.99 containment for a move, 0.30
   for a partial match, below 0.20 both ways for a different article. Same-publisher pages are

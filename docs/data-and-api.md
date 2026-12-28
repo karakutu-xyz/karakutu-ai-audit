@@ -358,6 +358,21 @@ for this failure at most three times within a process; the next failure is
 recorded normally. These continuations resume the same run, so they do not create
 another automatic attempt.
 
+#### Runs lost in a database outage
+
+When a database call of a poll run fails because the database cannot be reached or
+used (a lost connection, a refused or timed-out statement, a full or locked database),
+its task ends and the row stays `queued` or `running`. This records no failure: it uses
+no automatic attempt and does not count toward the failure streak. Every 60 seconds the
+service looks for active poll rows that have no task and restarts them, whether or not
+polling or auto-audit is on. A lost run starts again from its saved input, with its
+partial steps cleared, under the same workflow and readiness rules as any queued poll
+run; a result that could not be saved is computed again. A run that still has a task is
+never started twice. A run found `running` is restarted at most three times within a
+process; after that it is recorded as failed and follows the normal retry schedule.
+Manual and benchmark runs are not restarted: one lost this way keeps its last status
+until a person stops it or the service restarts. Test mode never restarts demo rows.
+
 At three or more distinct articles failing in the current poll failure streak,
 the poller attempts to turn auto-audit off through a saved settings override.
 The same write saves the reason in the same row, and `auto_audit_pause_reason` then

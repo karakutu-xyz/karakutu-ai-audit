@@ -11,7 +11,8 @@ from audit.domain import Article, AuditRequest
 from audit.engine import AuditEngine
 from audit.search.base import SearchResult
 from audit.search.fetch import LivePage
-from audit.workflow import related_removals, similarity, source
+from audit.workflow import related_removals, relevance, similarity, source
+from relevance_helpers import decided
 from test_api import await_run_tasks, settings
 from test_model_profiles import client_for, completion
 from test_retries import article, at
@@ -24,7 +25,7 @@ PROSE = " ".join(
 REQUEST = AuditRequest(removed_article=Article(
     url="https://fabricated.invalid/story", title="Invented permit question",
     content=PROSE))
-FAILURE = "No call to the analysis model succeeded."
+FAILURE = "The analysis model gave no usable answer."
 
 
 def listing():
@@ -110,12 +111,9 @@ async def test_plain_text_reply_counts_only_when_the_step_used_it(monkeypatch, t
     """Related removals is the only plain-text call, so any text parses there."""
     async def related(article, agent, **kwargs):
         reply = await agent.run("Invented candidates")
-        try:
-            related_removals.parse_selection(str(reply.data), 1)
-        except Exception:
-            return related_removals.RelatedRemovalsEvidence(
-                available=True, model_failed=True, reason="Invented unusable reply")
-        return related_removals.RelatedRemovalsEvidence(available=True, reason="Invented absence")
+        return related_removals.RelatedRemovalsEvidence(
+            available=True, reason="Invented absence",
+            model_failed=related_removals.parse_selection(str(reply.data), 1) is None)
 
     monkeypatch.setattr(related_removals, "run", related)
 
@@ -131,6 +129,36 @@ async def test_plain_text_reply_counts_only_when_the_step_used_it(monkeypatch, t
     assert result["response"]["verdict"] == ("AUDIT_FAILED" if failed else "INCONCLUSIVE")
 
 
+async def test_a_confirmed_flag_is_never_hidden_by_a_failure(monkeypatch):
+    """A cut-off reply can still confirm a pattern although the step calls it unusable."""
+    async def related(article, agent, **kwargs):
+        with pytest.raises(Exception):
+            await agent.run("Invented candidates")
+        return related_removals.RelatedRemovalsEvidence(
+            available=True, flag=True, model_failed=True, reason="Invented cut-off pattern")
+
+    monkeypatch.setattr(related_removals, "run", related)
+    response = (await audit(refuse))["response"]
+    assert response["verdict"] == "INCONCLUSIVE"
+    assert response["flags"] == ["RELATED_REMOVALS"]
+    assert FAILURE not in response["findings"]
+    assert "This is a pointer for the reviewer" in response["findings"]
+
+
+async def test_run_that_never_called_the_model_keeps_the_inconclusive_rule(monkeypatch):
+    async def undecided(*args, **kwargs):
+        return decided(True)
+
+    async def unknown(*args, **kwargs):
+        return source.SourceEvidence(reasoning="Invented unknown source")
+
+    monkeypatch.setattr(relevance, "run", undecided)
+    monkeypatch.setattr(source, "run", unknown)
+    result = await audit(lambda body: pytest.fail("Unexpected model call"))
+    assert not any(step["model_calls"] for step in result["steps"])
+    assert result["response"]["verdict"] == "INCONCLUSIVE"
+
+
 async def test_answers_measured_without_the_model_stand(monkeypatch):
     async def moved(*args, **kwargs):
         copy = SearchResult(url="https://fabricated.invalid/new", title="Invented", snippet="",
@@ -140,7 +168,7 @@ async def test_answers_measured_without_the_model_stand(monkeypatch):
             reason="Invented measured copy")
 
     async def live(url, title=""):
-        return LivePage(url=url, title=title, text=PROSE)
+        return LivePage(url=url, final_url=url, status=200, title=title, text=PROSE)
 
     monkeypatch.setattr(source, "probe_removed_url", live)
     result = await audit(refuse)

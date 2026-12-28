@@ -12,8 +12,15 @@
 | 6. Web search | Search queries, archive/source leads, fetched page evidence and structured model outputs. | Prompts preserve the first budgeted live pages and append the best rewrite if absent. Models identify candidate matches; measured grounding first applies the existing relocation rule, promoting a demoted rewrite only if no other same-publisher match qualifies. The deterministic decision function selects the verdict. All failed model attempts mean `AUDIT_FAILED`. |
 
 `workflow/pipeline.py::_decide` maps substantive evidence to `NOT_REMOVED`, `MOVED`,
-`LIKELY_MOVED`, `FOUND_ONLINE`, `POSSIBLE_CENSORSHIP`, or `INCONCLUSIVE`. The pipeline
-also assembles the low-interest exit. First, the best live, measured same-publisher
+`LIKELY_MOVED`, `FOUND_ONLINE`, `POSSIBLE_CENSORSHIP`, or `INCONCLUSIVE`. When the
+evidence gives `INCONCLUSIVE` but the run called the model and got no usable answer,
+the engine ends the run as `AUDIT_FAILED` instead: nothing was analysed. This happens
+when the model server lists its model but answers no call and there is no page to
+compare. An answer is usable when it had the requested form, and for the plain-text
+related-removals call when that step could read it. Verdicts measured without the model
+(`MOVED`, `NOT_REMOVED`) stand, one usable answer keeps the ordinary rules, and a run
+with a confirmed flag keeps its result so that a person still sees the flag.
+The pipeline also assembles the low-interest exit. First, the best live, measured same-publisher
 partial copy from step 2 gives `LIKELY_MOVED` when it holds at least 50% of the
 removed article's text (`old_in_new`). This starting floor is to be set from the
 benchmark. Otherwise, a qualifying same-publisher rewrite gives `LIKELY_MOVED`.
@@ -273,7 +280,10 @@ After current models become ready, stale queued runs are withdrawn so the next
 cycle can capture the current workflow and fresh archive text; reviewed queued
 rows instead fail with `interrupted`. A poll run still running after a crash
 becomes failed with `interrupted` and counts as a failed automatic attempt in the
-retry schedule.
+retry schedule. A database outage is not a failed audit: an automatic run that loses
+its task to one keeps its row, and the service restarts it within about a minute of the
+database answering again. See
+[Runs lost in a database outage](data-and-api.md#runs-lost-in-a-database-outage).
 Other incomplete runs also fail with `interrupted`. Poll work waits queued while
 the current workflow models are unavailable, probing before it takes a slot,
 and re-queues up to three times per process when a failure coincides with the
