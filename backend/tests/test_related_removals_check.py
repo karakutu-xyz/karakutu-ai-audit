@@ -493,7 +493,7 @@ async def test_all_terms_dropped_keeps_article(monkeypatch, archive_client, n):
     client = await archive_client(archive_handler(rows=rows), contract='current')
     ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
     assert 'Karaçam Water' in ev['reason'] and 'KZB' in ev['reason']
-    assert "none shares this article's key terms" not in ev['reason']
+    assert "this article's key terms" not in ev['reason']
     assert 'remaining key terms' in ev['reason']
 
 
@@ -512,6 +512,7 @@ async def test_cut_candidates_keep_censored_newest(monkeypatch, archive_client, 
     assert [m['audit_id'] for m in ev['prefiltered']] == list(range(100, 114)) + [122]
     assert 'only 15 of the 23 removals' in ev['reason']
     assert terms[-1] in prompts[0]
+    assert '; 23 shared key terms; the model confirmed' in ev['reason']
     if select:
         assert ev['human_censored'] == [122]
     if fault and not select:
@@ -596,7 +597,8 @@ async def test_coverage_gap_survives_unavailable_model(
     ev = await rr.run(budget_article(), None if agent_mode == 'missing' else FailedAgent(),
                       client=client)
     assert ev.available is False and ev.model_failed
-    assert gap in ev.reason
+    assert gap in ev.reason and 'shown to the model' not in ev.reason
+    assert f'{23 if coverage == "cut" else 1} candidate(s) shared key terms' in ev.reason
 
 
 async def test_only_weak_terms_dropped_with_nothing_remaining(monkeypatch, archive_client):
@@ -605,7 +607,7 @@ async def test_only_weak_terms_dropped_with_nothing_remaining(monkeypatch, archi
     client = await archive_client(archive_handler(rows=rows), contract='current')
     ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
     assert 'left out (common)' in ev['reason']
-    assert 'none shares the remaining key terms' in ev['reason']
+    assert 'none shares enough of the remaining key terms' in ev['reason']
 
 
 async def test_gap_names_strong_terms_first_and_limits_names(monkeypatch, archive_client):
@@ -621,22 +623,59 @@ async def test_gap_names_strong_terms_first_and_limits_names(monkeypatch, archiv
 
 @pytest.mark.parametrize('decision,same,stays', [
     ('censored', 'title', True), ('censored', 'address', True),
-    ('relocated', 'title', False), ('censored', None, False),
+    ('relocated', 'title', False), ('censored', None, False), ('listed', 'address', False),
 ])
 async def test_a_censored_twin_behind_an_undecided_one_prevents_a_close(
         monkeypatch, archive_client, decision, same, stays):
     first, twin = neighbours(2)
-    article = {**twin['article'], 'title': 'Invented pottery exhibit', 'link':
+    listed = decision == 'listed'
+    title = twin['article']['title'] if listed else 'Invented pottery exhibit'
+    article = {**twin['article'], 'title': title, 'link':
                'https://news.example/invented-pottery'}
     if same:
         field = 'title' if same == 'title' else 'link'
         article[field] = first['article'][field]
-    twin = {**twin, 'decision': decision, 'created_at': first['created_at'] + 10,
-            'article': article}
+    twin = {**twin, 'decision': 'censored' if listed else decision,
+            'created_at': first['created_at'] + 10, 'article': article}
     client = await archive_client(archive_handler(rows=[first, twin]), contract='current')
     ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
-    assert [m['audit_id'] for m in ev['prefiltered']] == [20]
+    assert [m['audit_id'] for m in ev['prefiltered']] == ([20, 21] if listed else [20])
     assert ('same title or address' in ev['reason']) is stays
+
+
+@pytest.mark.parametrize('reply', ['NONE', '1'])
+async def test_a_decision_seen_only_in_a_later_tab_prevents_a_close(
+        monkeypatch, archive_client, reply):
+    """One audit moves from one tab to another while the list is being read."""
+    before = neighbours()[0]
+    after = {**before, 'decision': 'censored'}
+
+    def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(404)
+        if request.url.path != '/audits':
+            return archive_handler()(request)
+        rows = {'to_review': [before], 'closed': [after]}.get(request.url.params['tab'], [])
+        return listing_page(request, rows, workflow=CURRENT_TABS)
+
+    client = await archive_client(handle, contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, reply), available=False, stays=True)
+    assert [m['decision'] for m in ev['prefiltered']] == [None]
+    assert 'same title or address' in ev['reason']
+
+
+async def test_ignored_terms_are_counted_beside_other_gaps_and_in_a_flag(
+        monkeypatch, archive_client):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        {'kzb': 'KZB'}, {'common'}, {'kzb': 'acronym'}))
+    rows = term_rows(8, lambda i: ('KZB ' if i == 7 else '') + 'common', censored=True)
+    for reply in ('NONE', '1'):
+        client = await archive_client(archive_handler(rows=rows, fault='tab'), contract='current')
+        ev = assert_screen(await graph(monkeypatch, client, reply), available=reply == '1',
+                           listing='unreachable', flag=reply == '1', stays=True)
+        text = rr.describe(rr.RelatedRemovalsEvidence.model_validate(ev))
+        for told in (ev['reason'], text):
+            assert told.count('1 key term(s) ignored as too common') == 1
 
 
 async def test_a_censored_twin_never_replaces_the_evidence_that_flags(

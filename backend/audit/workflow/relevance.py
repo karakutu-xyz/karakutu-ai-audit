@@ -348,7 +348,8 @@ def decide(
         elif closed and answer.exposure != "none":
             decision = "kept_exposure_text"
             confidence = None
-            reason = ('Not closed: only the exact word "none" can close, although '
+            reason = ('Not closed: only the exact word "none" can close, not '
+                      f"{json.dumps(answer.exposure, ensure_ascii=False)}, although "
                       f"P(out) {math.ceil(p_out * 1000) / 1000:.3f} reaches "
                       f"the {shown_cutoff} cutoff")
         elif closed:

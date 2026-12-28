@@ -366,6 +366,8 @@ cases therefore do not let that forced answer hide the doubt:
   on the path needs a valid log probability; otherwise `q` cannot be read and the article stays
   in the audit (`kept_no_confidence`). A list whose listed mass rounds slightly above one is
   normalized first, which can only raise `q`.
+  For this measurement only, "none" is read without regard to case, outer spaces, and quotes and
+  periods around it.
 - party written `true` and any other exposure text: `route = P(party) x P(exposes)`. Doubt about
   that text is not measured, so this case can never close (next paragraph).
 
@@ -383,7 +385,7 @@ Reaching the cutoff is not enough. The written answers must also agree with a cl
 In both cases `p_out` is still stored, the confidence is empty and the stage is `INCONCLUSIVE`.
 The required tokens of a relevance prompt therefore include `exposure` and `"none"` (with the
 double quotes). The check only looks for the tokens anywhere in the text: a prompt that has them
-but asks for another word is accepted, and then closes nothing.
+but asks for another word is accepted. An answer that uses the other word keeps its article.
 
 Example: P(party) 0.45 but "false" written, exposure "none", P(exposes) 0.002, P(sensitive)
 0.05. Multiplying the conditional values would give P(out) 0.949 and a close; the bound gives
@@ -422,16 +424,17 @@ The check could not run when:
   listed for the model (those a person decided censored are chosen first, then the oldest; the
   list itself stays oldest first, and `matched` holds the number before the cut). Or a two-word name or acronym of the article matched more than
   6 removals and was dropped as too common. Or nothing was left to show the model and at least
-  one key term had been dropped that way. Or a removal that a person decided censored was left out
-  because an older one has the same title or address. The step's text names what was cut or dropped;
+  one key term had been dropped that way. Or a removal that a person decided censored was not
+  listed as such because another entry with the same title or address was. The step's text
+  names what was cut or dropped;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
   the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token
   limit is a model failure (`model_failed`) even when it says NONE.
 
 Dropping other common words while candidates still reach the model does not stop a close, because
-almost every article shares some with unrelated removals. The step's text and the findings then
-say how many key terms were ignored, and `generic_dropped` lists them. A related removal that
+almost every article shares some with unrelated removals. The step's text and the findings say how
+many key terms were ignored, and `generic_dropped` lists them. A related removal that
 shares only such words is not seen.
 
 What did arrive still counts towards a pattern: with an incomplete list, a failed record or
@@ -441,7 +444,7 @@ flag stands and the step says that more may be missing.
 
 Each run stores on the relevance step (`details`): the three answers with their P(true),
 `subject`, `exposure`, `model_is_relevant`, `exposure_not_none` (`q`, or null when exposure
-was not "none"), `exposure_route`, `p_out`, `cutoff`, `decision` (`closed`, `kept`,
+did not read as "none"), `exposure_route`, `p_out`, `cutoff`, `decision` (`closed`, `kept`,
 `kept_contradiction`, `kept_exposure_text`, `kept_no_confidence`, `kept_model_failed`,
 `kept_prompt_invalid`), `prompt_sha256` (matches the
 prompt version's SHA-256), `reference` and `method` (`d3-code-rule-v3`). The cutoff is also part of the run's workflow snapshot.

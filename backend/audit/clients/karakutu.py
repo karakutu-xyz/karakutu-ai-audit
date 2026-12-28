@@ -445,6 +445,13 @@ class KarakutuClient:
                     if contract == 'current' and isinstance(
                             audit_id, (str, int, float)):
                         if audit_id in seen_audits:
+                            # An audit can change tabs between two reads. The first
+                            # observation stays; a censored decision seen later is noted.
+                            if item.get('decision') == 'censored':
+                                for row in rows:
+                                    if (row['audit_id'] == audit_id
+                                            and row['decision'] != 'censored'):
+                                        row['censored_later'] = True
                             continue
                         seen_audits.add(audit_id)
                     item_status = audit_status_code(item.get('status'))

@@ -22,8 +22,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      entity PLUS a content stem, or ≥ 3 stems, or two RARE stems. A term that hits more than
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
      publisher-wide pruning wave. Dropped strong names, or any dropped terms when nothing
-     remains to show, leave the check incomplete. So does a human-censored removal that was
-     de-duplicated behind an undecided one with the same title or address.
+     remains to show, leave the check incomplete. So does a human-censored removal
+     that is not listed as such because another entry with the same title or address is.
   4. MODEL CONFIRMATION: the local model sees the article (title, gist, text head, publish date)
      and up to MAX_TO_MODEL numbered prefiltered headlines. When more match, human-censored
      candidates take priority, then the oldest; the chosen list stays oldest first. A cut
@@ -265,12 +265,16 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
 
 
 def hides_censored_twin(shown: List[RelatedRemoval], rows: List[dict], anchor_ts: int) -> bool:
-    """Whether a row a person decided censored was de-duplicated behind an undecided shown one."""
+    """Whether a removal a person decided censored is not listed as such, while one with the
+    same title or address is listed without that decision (de-duplicated, or the archive list
+    held the decision only in a later read of the same audit)."""
     lo, hi = anchor_ts - WINDOW_DAYS * 86400, anchor_ts + WINDOW_DAYS * 86400
-    undecided = [m for m in shown if m.decision != "censored"]
-    titles = {fold(m.title).strip() for m in undecided} - {""}
-    urls = {normalize_url(m.url) for m in undecided}
-    return any(c.get("decision") == "censored" and lo <= (c.get("created_at") or 0) <= hi
+    listed = {str(m.audit_id) for m in shown if m.decision == "censored"}
+    others = [m for m in shown if m.decision != "censored"]
+    titles = {fold(m.title).strip() for m in others} - {""}
+    urls = {normalize_url(m.url) for m in others}
+    return any((c.get("decision") == "censored" or c.get("censored_later"))
+               and lo <= (c.get("created_at") or 0) <= hi and str(c.get("audit_id")) not in listed
                and (fold(c.get("title") or "").strip() in titles
                     or normalize_url(c.get("url") or "") in urls) for c in rows)
 
@@ -361,7 +365,7 @@ def describe(ev: RelatedRemovalsEvidence) -> str:
     ignored = (f"; {len(ev.generic_dropped)} key term(s) ignored as too common"
                if ev.generic_dropped else "")
     if not ev.available:
-        return f"Related removals: not checked ({ev.reason}){ignored}."
+        return f"Related removals: not checked ({ev.reason})."
     if not ev.flag:
         n = len(ev.members)
         return (f"Related removals: no pattern — {n} other removal(s) in the archive within ±{ev.window_days} days "
@@ -417,7 +421,7 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
     if ev.listing_reason is not None:
         gaps.insert(0, "the archive's audit list was incomplete")
     ev = await _confirm(removed, agent, ev, rows, record, gist, gaps)
-    if ev.generic_dropped and not gaps:
+    if ev.generic_dropped:
         ev.reason += f"; {len(ev.generic_dropped)} key term(s) ignored as too common"
     if gaps:
         gap = " and ".join(gaps)
@@ -446,8 +450,8 @@ async def _confirm(
         gaps.append(f"only {MAX_TO_MODEL} of the {ev.matched} removals that share key terms "
                     "fit in the list for the model")
     if hides_censored_twin(picked, rows, ev.anchor_ts):
-        gaps.append("a removal that a person decided censored was left out because an older one "
-                    "has the same title or address")
+        gaps.append("a removal that a person decided censored was not listed as such, because "
+                    "another entry with the same title or address was listed")
     ev.entities, ev.generic_dropped, ev.prefiltered = list(ents.values()), generic, picked
     _, _, kinds = key_terms(removed.title, prose)
     strong = [term for term in generic if kinds.get(term) in ("bigram", "acronym")]
@@ -461,7 +465,7 @@ async def _confirm(
     if not ev.prefiltered:
         terms = "the remaining key terms" if generic else "this article's key terms"
         ev.reason = (f"{len(cands)} other removal(s) in the archive within ±{WINDOW_DAYS} days; "
-                     f"none shares {terms}")
+                     f"none shares enough of {terms}")
         return ev
     if agent is None:
         ev.model_failed = True

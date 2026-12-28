@@ -844,9 +844,10 @@ async def test_written_answers_can_only_veto_a_close(updates, decision):
             assert result.confidence is None
             assert "Not closed" in result.reasoning
         if decision == "kept_contradiction":
-            assert next(iter(updates)) in result.reasoning
+            assert f"contradict a close ({next(iter(updates))})" in result.reasoning
         if decision == "kept_exposure_text":
-            assert 'only the exact word "none"' in result.reasoning
+            assert f'only the exact word "none" can close, not "{updates["exposure"]}"' in (
+                result.reasoning)
 
 
 def test_prompt_requires_the_quoted_none_word():
