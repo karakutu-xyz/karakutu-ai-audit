@@ -789,13 +789,13 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         run = store.run(run_id)
         if run is None:
             return
-        snapshot = store.workflow(run["workflow_id"])
         try:
+            snapshot = store.workflow(run["workflow_id"])  # ValueError when it is no JSON.
             request = AuditRequest.model_validate(run["input"])
-            definition = (snapshot or {}).get("definition")
-            if definition is None:
-                raise ValueError("missing_workflow")
-        except (ValueError, TypeError, AttributeError):  # Also a snapshot that is no object.
+            definition = snapshot.get("definition") if isinstance(snapshot, dict) else None
+            if not isinstance(definition, dict):
+                raise ValueError("unusable_workflow")
+        except (ValueError, TypeError):
             store.fail_run(run_id, "interrupted")
             return
         schedule_run(run, request, definition)

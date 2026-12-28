@@ -1,5 +1,6 @@
 """Automatic runs left without a task by a database outage; all articles are invented."""
 import asyncio
+import json
 import os
 import types
 
@@ -195,10 +196,10 @@ async def test_a_waiting_run_is_restarted_without_a_growing_wait(service, monkey
 
 
 def test_only_an_unusable_database_counts_as_an_outage():
-    def server(sqlstate, kind=exc.OperationalError):
+    def server(sqlstate, kind=exc.OperationalError, **kwargs):
         error = Exception("fabricated")
         error.sqlstate = sqlstate
-        return kind("PRIVATE statement", {}, error)
+        return kind("PRIVATE statement", {}, error, **kwargs)
 
     database = create_engine("sqlite://")
     with pytest.raises(exc.OperationalError) as unknown_column, database.connect() as connection:
@@ -215,6 +216,8 @@ def test_only_an_unusable_database_counts_as_an_outage():
         exc.InternalError(*args), unknown_column.value,
         server("54001"), server("2F005"), server("28P01", exc.ProgrammingError),
         server("08P01"), server("40002", exc.IntegrityError),
+        server("08P01", connection_invalidated=True),
+        server("40002", exc.IntegrityError, connection_invalidated=True),
         ValueError("fabricated"), TimeoutError()]))
 
 
@@ -436,7 +439,8 @@ async def test_scan_during_a_stop_request_starts_nothing(service, monkeypatch):
 
 
 @pytest.mark.parametrize("snapshot", [
-    {"id": "wf_test"}, ["fabricated"], "fabricated"])
+    {"id": "wf_test"}, ["fabricated"], "fabricated", {"definition": ["fabricated"]},
+    json.JSONDecodeError("fabricated", "", 0)])
 async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch, snapshot):
     app = service(FakeEngine())
     async with app.router.lifespan_context(app):
@@ -446,12 +450,19 @@ async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch
         await drain(app)
         store = app.state.store
         real, damaged = store.workflow, [snapshot]
-        monkeypatch.setattr(store, "workflow",
-                            lambda key: damaged.pop() if damaged else real(key))
+
+        def read(key):
+            found = damaged.pop() if damaged else real(key)
+            if isinstance(found, Exception):  # The saved text is no JSON at all.
+                raise found
+            return found
+
+        monkeypatch.setattr(store, "workflow", read)
         await app.state.recover_poll_runs()
         await drain(app)
         assert statuses(app, [lost, other]) == ["failed", "succeeded"]
         assert store.run(lost)["error"]["code"] == "interrupted"
+        assert app.state.poller.consecutive_run_failures == 0
 
 
 async def test_failed_startup_does_not_hide_a_crash(

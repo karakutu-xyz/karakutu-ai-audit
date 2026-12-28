@@ -40,14 +40,15 @@ def storage_unavailable(error) -> bool:
         return True
     if not isinstance(error, DBAPIError):
         return False
+    sqlstate = getattr(error.orig, "sqlstate", None)
+    if sqlstate in {"08P01", "40002"}:
+        # A protocol violation or a broken constraint would only repeat itself.
+        return False
     if error.connection_invalidated:
         return True
-    sqlstate = getattr(error.orig, "sqlstate", None)
     if sqlstate:
         # Connection, rollback, resources, object in use, operator, system; read-only failover.
-        # A protocol violation or a broken constraint would only repeat itself.
-        return (sqlstate == "25006" or sqlstate not in {"08P01", "40002"}
-                and sqlstate[:2] in {"08", "40", "53", "55", "57", "58"})
+        return sqlstate[:2] in {"08", "40", "53", "55", "57", "58"} or sqlstate == "25006"
     # SQLite reports a wrong statement as operational too, with primary code 1.
     return (isinstance(error, (OperationalError, InterfaceError))
             and getattr(error.orig, "sqlite_errorcode", 0) & 0xFF != 1)

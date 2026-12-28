@@ -372,6 +372,10 @@ never started twice, and a scan that meets a stop request waits for the next one
 comes no sooner than 2 minutes after the last one, then 4, 8 and so on up to an hour, so
 it cannot keep the model busy. These waits live in memory. A graceful shutdown returns
 lost runs to `queued` when the database is usable.
+Two limits remain. If the database is still down at shutdown, nothing can be saved: the
+next start cannot tell a lost `running` run from a crash, records it as `interrupted`, and
+that uses one attempt. If the connection breaks after a result was committed but before
+the service hears so, the result stands but is not counted in the in-memory streak.
 A database error that would happen again on every try (for example an invalid or
 oversized statement) is an ordinary failed attempt instead. Manual and benchmark runs are
 not restarted: one hit by an outage is recorded as failed if the database answers again

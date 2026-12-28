@@ -13,7 +13,8 @@
 - Restart automatic audits that a database outage left `queued` or `running` with no
   task behind them. They no longer fill the automatic batch until the next service
   restart, and an outage uses no retry attempt and does not count toward the failure
-  streak.
+  streak. If the database is still down when the service stops, a run that was `running`
+  uses one attempt at the next start, as before.
 
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with
