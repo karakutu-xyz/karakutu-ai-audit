@@ -21,7 +21,7 @@ class Agent:
     def __init__(self, model, *, result_type, system_prompt):
         self.model, self.result_type, self.system_prompt = model, result_type, system_prompt
 
-    async def run(self, prompt, model_settings=None):
+    async def run(self, prompt, model_settings=None, *, system_prompt=None):
         mode = getattr(self.model, "response_format", "json_schema")
         fallback_models = getattr(self.model, "fallback_models", None)
         if fallback_models is None:
@@ -29,24 +29,27 @@ class Agent:
         if mode == "auto":
             mode = "json_object" if self.model.name in fallback_models else "json_schema"
         try:
-            return await self._attempt(prompt, model_settings, mode)
+            return await self._attempt(prompt, model_settings, mode, system_prompt)
         except (BadRequestError, UnprocessableEntityError) as exc:
             if (getattr(self.model, "response_format", "json_schema") != "auto"
                     or mode != "json_schema" or self.result_type is str
                     or exc.status_code not in {400, 422}):
                 raise
             fallback_models.add(self.model.name)
-            return await self._attempt(prompt, model_settings, "json_object")
+            return await self._attempt(prompt, model_settings, "json_object", system_prompt)
 
-    async def _attempt(self, prompt, model_settings, mode):
+    async def _attempt(self, prompt, model_settings, mode, system_prompt):
         settings = model_settings or {}
-        system = self.system_prompt
+        system = self.system_prompt if system_prompt is None else system_prompt
         if self.result_type is not str and mode == "json_object":
             system += JSON_SCHEMA_INSTRUCTION + json.dumps(self.result_type.model_json_schema(), sort_keys=True)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt}]
         params = {"model": self.model.name, "messages": messages,
                   "max_tokens": min(settings.get("max_tokens", self.model.max_tokens), self.model.max_tokens),
                   "temperature": settings.get("temperature", self.model.temperature)}
+        for key in ("logprobs", "top_logprobs"):
+            if key in settings:
+                params[key] = settings[key]
         if self.result_type is not str:
             params["response_format"] = ({"type": "json_object"} if mode == "json_object" else
                 {"type": "json_schema", "json_schema": {
@@ -65,7 +68,12 @@ class Agent:
             call = current[-1]
         try:
             response = await self.model.client.chat.completions.create(**params)
-            call["raw_completion"] = json_safe(response.model_dump(mode="json"))
+            envelope = response.model_dump(mode="json")
+            # Keep exact content and metadata, without retaining large per-token arrays.
+            for choice in envelope.get("choices", []):
+                if choice.get("logprobs") is not None:
+                    choice["logprobs"] = "omitted"
+            call["raw_completion"] = json_safe(envelope)
             call["response_model"] = response.model
             call["usage"] = json_safe(response.usage.model_dump(mode="json")) if response.usage else None
             raw = response.choices[0].message.content
@@ -76,7 +84,10 @@ class Agent:
             # Pydantic accepts NaN/Infinity for floats; these cannot cross the JSON API.
             json.dumps(parsed_output, allow_nan=False)
             call["parsed_output"] = parsed_output
-            return SimpleNamespace(data=parsed)
+            return SimpleNamespace(
+                data=parsed, logprobs=getattr(response.choices[0], "logprobs", None),
+                finish_reason=getattr(response.choices[0], "finish_reason", None),
+            )
         except Exception as exc:
             call["error_type"] = type(exc).__name__
             raise

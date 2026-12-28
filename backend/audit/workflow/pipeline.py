@@ -6,7 +6,7 @@
                           a measured republication ends the audit as MOVED (steps 3–6 skipped)
     3. relevance          out of scope? — may exit as LIKELY_LOW_PUBLIC_INTEREST or,
                           with a measured same-publisher partial copy holding ≥50% or a
-                          qualifying rewrite, LIKELY_MOVED …
+                          qualifying rewrite, LIKELY_MOVED; uncertainty or model failure keeps scope …
     4. related_removals   … unless other articles on the SAME subject vanished from the archive
                           within ±14 days: the RELATED_REMOVALS flag keeps the audit in scope
                           (operator's rule). Never fails the audit.
@@ -71,7 +71,7 @@ def _low_interest_response(
     """End an out-of-scope audit while retaining a partial relocation or rewrite."""
     candidate = _best_partial_relocation(sim)
     verdict = Verdict.LIKELY_LOW_PUBLIC_INTEREST
-    findings = f"Removed article judged not of public interest: {relevance.reasoning} "
+    findings = f"The relevance screen met the closing cutoff: {relevance.reasoning} "
     if candidate is not None and candidate.old_in_new >= LOW_INTEREST_RELOCATION_FLOOR:
         deciding_candidate = candidate
         rewrite = None
@@ -147,11 +147,13 @@ def _stage_failed(stage: StageName, reason: str = MODEL_FAILED) -> StageResult:
 
 def _audit_failed(reason: str, *, stages: List[StageResult],
                   classification: Optional[Classification]) -> AuditResponse:
-    """AUDIT_FAILED: the audit did NOT run. Not a result — the article must be re-run.
+    """AUDIT_FAILED: the audit did NOT complete. Not a result — the article still
+    needs an audit that completes: an automatic retry or a new run.
 
     Kept deliberately distinct from INCONCLUSIVE: a crashed audit filed as "we found nothing"
-    is a silent false negative. Any model-failure path (relevance or web-search) ends here
-    rather than as a 500 or a fabricated verdict.
+    is a silent false negative. A web-search model failure ends here rather than as a
+    500 or a fabricated verdict. Relevance model failure instead keeps the article
+    in scope and continues the audit.
     """
     return AuditResponse(
         verdict=Verdict.AUDIT_FAILED,
@@ -208,6 +210,7 @@ def _web_details(web) -> dict:
         "hits_searched": web.hits_searched, "live_pages_read": web.live_pages_read,
         "search_queries": web.search_queries,
         "search_queries_failed": web.search_queries_failed,
+        "search_disabled": web.search_disabled,
         "web_hits": web.web_hits,
         "archive_candidates": web.archive_candidates,
         "cited_source_leads": web.cited_source_leads,
@@ -246,7 +249,16 @@ def _decide(web) -> tuple[Verdict, str]:
             f"page(s) on the same topic measured as a DIFFERENT article, not a "
             f"republication of the removed one, and were set aside: {urls}."
         )
-    return verdict, search_failure_note(web) + findings
+    note = search_failure_note(web)
+    if note and verdict == Verdict.INCONCLUSIVE:
+        # Explain the search limitation without changing the evidence verdict.
+        if web.search_disabled:
+            note += ("With web search disabled, only archive and cited-source leads could be checked, so this "
+                     "inconclusive result does not mean the story is absent. ")
+        else:
+            note += ("With search degraded, this inconclusive result may only mean the story "
+                     "could not be fully checked, not that it is absent. ")
+    return verdict, note + findings
 
 
 def _decide_verdict(web) -> tuple[Verdict, str]:
@@ -408,12 +420,24 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
     #    measures the search's misses, not absence. Re-enable this on top of a real search API
     #    with measured recall, NOT before.
     if web.live_pages_read:
+        # With search disabled, the note before the findings already says only leads were read.
+        limitation = "" if web.search_disabled else (
+            "The search only covers the top results and its recall is known to be poor, so this "
+            "is not evidence the story is absent. "
+        )
         return (
             Verdict.INCONCLUSIVE,
             f"Read {web.live_pages_read} live page(s) from {candidate_counts(web)}, "
             "but none was confirmed to be the same story, and no copy was demonstrably gone. "
-            "The search only covers the top results and its recall is known to be poor, so this "
-            "is not evidence the story is absent. No inference of censorship.",
+            f"{limitation}No inference of censorship.",
+        )
+    if web.unreadable_count and web.search_disabled:
+        return (
+            Verdict.INCONCLUSIVE,
+            f"The candidate list contained {candidate_counts(web)}, but all {web.unreadable_count} "
+            "were non-article files (PDFs, sitemaps), bot-blocked, or unreachable — no readable "
+            "news page came back from the earlier leads. This is not evidence about the removed "
+            "article. No inference of censorship.",
         )
     if web.unreadable_count:
         return (

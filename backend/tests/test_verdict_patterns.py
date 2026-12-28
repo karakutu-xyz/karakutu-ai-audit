@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from audit.clients.karakutu import read_outcome
 from audit.clients.models import SimilarArticle
 from audit.domain import Article, AuditRequest
 from audit.engine import AuditEngine
@@ -17,6 +18,7 @@ from audit.search.fetch import FetchOutcome, LivePage, html_to_text, normalize_u
 from audit.search.rewrite import distinctive_words, word_overlap
 from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN, SIBLING_MAX, directional_containments
 from audit.search.urls import is_public_web_url
+from relevance_helpers import AnswerAgent, answer
 from audit.workflow import classification, pipeline, relevance, similarity, source, web_search
 
 
@@ -163,6 +165,7 @@ def shortened_budget():
 
 
 class FakeAgent:
+    system_prompt = relevance.PLACEHOLDER_RELEVANCE_PROMPT
     def __init__(self, data):
         self.data = data
 
@@ -171,7 +174,7 @@ class FakeAgent:
 
 
 class EmptySearch(BaseSearchProvider):
-    async def search(self, query, max_results=5, *, language=None):
+    async def search(self, query, max_results=5, *, language=None, since=None):
         return []
 
 
@@ -185,12 +188,15 @@ class FakeArchive:
         return self.similar[:limit]
 
     async def get_article_by_url(self, url):
+        outcome = read_outcome.get()
+        if outcome is not None:
+            outcome.update(state="ok", status=404)
         return None
 
     async def first_dead_check(self, article_id):
-        return None
+        return None, True
 
-    async def audits_created_between(self, start, end):
+    async def audits_created_between(self, start, end, **kwargs):
         return []
 
     async def close(self):
@@ -233,13 +239,8 @@ def run_offline_audit(monkeypatch):
                 coarse=FakeAgent(classification.CoarseClassification()),
                 fine=FakeAgent(classification.FineClassification()),
             ),
-            relevance=FakeAgent(
-                relevance.RelevanceResult(
-                    is_relevant=relevant,
-                    confidence=0.9,
-                    reasoning="Invented boundary",
-                )
-            ),
+            relevance=AnswerAgent(answer(relevant),
+                                  (0.99, 0.99, 0.01) if relevant else (0.01, 0.01, 0.01)),
             related_removals=FakeAgent("NONE"),
             source=FakeAgent(source_result or source.SourceResult()),
             web_search=web_agent or FakeAgent(
@@ -336,7 +337,7 @@ async def test_measured_copy_outlives_low_interest(run_offline_audit, record_pro
     assert "substantial but partial" in findings
     assert "floor" not in findings
     assert "public-interest screen judged the article out of scope" in findings
-    assert "Invented boundary" in findings
+    assert "P(out)" in findings and "cutoff" in findings
     assert "key-facts comparison of web search was not run" in findings
     assert "POSSIBLE_CENSORSHIP" not in findings
     assert [s["status"] for s in result["steps"][4:]] == ["skipped", "skipped"]
@@ -741,7 +742,7 @@ async def test_web_boilerplate_combines_prefetched_pages_and_new_hits(monkeypatc
     prefetched = FetchOutcome(live=[live_page(NEW_URL, footer_orchard() + FOOTER)])
 
     class SecondPageSearch(BaseSearchProvider):
-        async def search(self, query, max_results=5, *, language=None):
+        async def search(self, query, max_results=5, *, language=None, since=None):
             return [SearchResult(
                 url=SECOND_URL, title="Invented pottery exhibit", snippet="",
             )]

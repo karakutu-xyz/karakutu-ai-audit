@@ -98,10 +98,36 @@ class SafeErrorResponse(BaseModel):
 
 PollReason = ArchiveState | Literal[
     "archive_page_failed", "archive_page_malformed", "archive_page_cap",
-    "archive_error", "poll_error", "import_in_progress", "queue_paused"]
+    "archive_changed", "archive_tabs_changed", "archive_total_mismatch",
+    "archive_error", "poll_error", "import_in_progress", "queue_paused",
+    "model_disabled", "model_unavailable", "shutdown"]
 
 # Only saved history accepts the retired label and the fallback for unknown labels.
 PollHistoryReason = PollReason | Literal["archive_incomplete", "unknown_reason"]
+
+
+PollGapCause = Literal["lookback", "page_cap"]
+
+
+class PollCycleGap(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, serialize_by_alias=True)
+    from_: str = Field(alias="from", json_schema_extra={"format": "date-time"})
+    to: str = Field(json_schema_extra={"format": "date-time"})
+    causes: list[PollGapCause] = Field(min_length=1)
+
+
+class PollGap(PollCycleGap):
+    detected_at: str = Field(json_schema_extra={"format": "date-time"})
+
+
+class PollHistoryGap(PollCycleGap):
+    # A saved gap remains visible even if every saved cause has been retired.
+    causes: list[PollGapCause]
+
+    @field_validator("causes", mode="before")
+    @classmethod
+    def saved_causes(cls, value):
+        return [cause for cause in value if cause in ("lookback", "page_cap")]
 
 
 class PollCycle(BaseModel):
@@ -114,9 +140,11 @@ class PollCycle(BaseModel):
     queued: int = Field(ge=0)
     unreadable: int = Field(ge=0)
     history_error: bool = False
+    gap: PollCycleGap | None = None
 
 
 class PollHistoryCycle(PollCycle):
+    gap: PollHistoryGap | None = None
     updated: int = Field(ge=0)
     reason: PollHistoryReason | None = Field(description=(
         "Saved reason; archive_incomplete is legacy, unknown labels read as unknown_reason."))
@@ -188,10 +216,15 @@ class PollingStatus(BaseModel):
     source: dict[PollSettingName, Literal["env", "ui"]]
     interval_minutes: int = Field(ge=0, le=1440)
     auto_audit_enabled: bool
+    auto_audit_pause_reason: Literal["repeated_run_failures"] | None = Field(
+        default=None, description=(
+            "Why the service switched auto-audit off itself. Saved with that setting and "
+            "null again once a person changes or resets it."))
     auto_audit_max_per_poll: int = Field(ge=1, le=50)
     last: PollCycle | None
     lookback_days: int = Field(ge=1, le=30)
     history: list[PollHistoryCycle] = Field(max_length=20)
+    gaps: list[PollGap] = Field(max_length=20)
     last_success_at: str | None = Field(json_schema_extra={"format": "date-time"})
 
 
@@ -199,10 +232,11 @@ class ServiceStatus(BaseModel):
     service: str
     mode: RunMode
     model_enabled: bool
+    model_state: Literal["disabled", "ready", "unavailable"]
     model_name: str
     model_provider: Literal["lmstudio", "openai_compatible"]
     response_format: Literal["json_schema", "json_object", "auto"]
-    search_provider: Literal["disabled", "searxng"]
+    search_provider: Literal["disabled", "searxng", "brave", "mojeek", "staan"]
     search: SearchState
     archive: ArchiveState
     archive_reads_enabled: bool
@@ -254,6 +288,8 @@ class Reaction(BaseModel):
 
 
 class RunSummary(BaseModel):
+    needs_human_check: bool
+    needs_human_check_reasons: list[str]
     id: str
     workflow_id: str
     category: Literal["benchmark", "live"]
@@ -307,7 +343,17 @@ class RunStory(BaseModel):
 ArticleStatus = Literal["not_audited", "in_progress", "audited", "failed", "cancelled"]
 
 
+class ArticleRetry(BaseModel):
+    state: Literal["scheduled", "exhausted"]
+    attempts: int
+    max_attempts: int
+    next_retry_at: str | None
+    reason: Literal["retries_exhausted"] | None
+
+
 class ArticleSummary(BaseModel):
+    needs_human_check: bool
+    needs_human_check_reasons: list[str]
     ref: str
     title: str
     source: str | None
@@ -324,9 +370,11 @@ class ArticleSummary(BaseModel):
     latest_verdict: Verdict | None
     latest_run_at: str | None
     run_count: int
+    retry: ArticleRetry | None
 
 
 class ArticleList(BaseModel):
+    needs_human_check_count: int = Field(ge=0)
     items: list[ArticleSummary]
     total: int
     limit: int
@@ -378,6 +426,7 @@ class RunDetail(RunSummary):
 
 
 class RunList(BaseModel):
+    needs_human_check_count: int = Field(ge=0)
     items: list[RunSummary]
     total: int = Field(ge=0)
 

@@ -45,7 +45,8 @@ the previous ledger address in history state so its Back link restores filters.
 A directly opened run defaults to a Back to Runs link.
 
 The origin filter maps Benchmark/Live (all) to API `category` and API/Webhook/
-Article audit to API `origin`; All omits both. The Benchmarks page always forces
+Article audit/Live · Auto-audit to API `origin` (`poll` for automatic audits); All
+omits both. The Benchmarks page always forces
 `category=benchmark` and hides the origin filter. The API also handles status,
 verdict, workflow version, a 50-run limit and offset, so totals and navigation
 match every filter. Changing a filter resets the offset.
@@ -109,8 +110,10 @@ or Idle; its link opens the single control bar on Runs. Queue reads and open sto
 dialogs reset when the token or service epoch changes.
 
 Lists load immediately and poll every four seconds while the tab is visible.
-Queued/running article and run detail poll every 1.5 seconds while visible; polling stops when
-the run completes. Refresh reloads a completed run. Reads abort on unmount,
+Article and run detail poll every 1.5 seconds while the run is queued or running and the tab is
+visible; run detail stops when the run ends. An article with a retry state (scheduled or
+exhausted) keeps reading every 30 seconds, as does one whose first read failed; other articles
+stop. Refresh reloads a completed run. Reads abort on unmount,
 parameter changes, token changes and mode resets; polling prevents overlap.
 Manual refresh and polling retain data for the same resource path, token and
 service epoch and expose `refreshing`, shown quietly beside Refresh. Ledger
@@ -130,10 +133,16 @@ change between test/live, reads reload and review/benchmark drafts reset.
 The page stays mounted; its reads discard all data from the previous epoch.
 The mode pill stays in the sticky top bar. Service capabilities and
 the in-memory API token control live in Settings; 401 errors link there.
-Settings shows fixed search health labels (disabled, not checked, reachable,
-unreachable at SEARXNG_URL, or refused with a JSON-output hint) alongside archive
-state. Its Polling block loads effective settings through `api/hooks.ts` and
-supports persisted local overrides, per-field resets, pause/resume and a manual
+Settings shows fixed search health labels (disabled, not checked yet, reachable,
+down (not reachable), refused the request, monthly cap reached, or reachable but
+its search engines are not answering) alongside archive state. Its status rows
+add Polling (interval or off), Auto-audit (on with the
+per-poll limit, off, or off because it switched itself off; the sync notice on every
+page says the latter too, until a person changes or resets the setting), Sync lookback, Last poll (outcome, counts and a note when
+its history could not be saved) and, while one is open, Sync gap; recent cycles
+follow in a sync history table. Its Polling block loads effective settings through `api/hooks.ts` and
+supports persisted local overrides (marked “Set here”, or “Switched itself off” when
+the service turned auto-audit off), per-field resets, pause/resume and a manual
 one-off cycle. Number drafts reset on service/token changes; mutations are aborted
 and their feedback discarded on those changes. Status supplies scheduling and
 cycle availability independently of the editable values. The backend caches its

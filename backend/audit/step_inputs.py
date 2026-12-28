@@ -2,7 +2,7 @@
 import html
 import re
 
-from audit.evidence import bounded, summary, text_summary
+from audit.evidence import bounded, search_retains_results, summary, text_summary
 from audit.search.fetch import prose_of
 from audit.workflow import relevance as relevance_step, related_removals as related_step
 
@@ -37,7 +37,11 @@ def relevance(state, engine):
     article = state['request'].removed_article
     prose = prose_of(article.content or '') or article.content or ''
     return {'article': article_ref(article),
-            'prose_head_chars': len(prose[:relevance_step.MAX_RELEVANCE_CHARS])}
+            'prose_head_chars': len(prose[:relevance_step.MAX_RELEVANCE_CHARS]),
+            'cutoff': engine.public_config['relevance_close_cutoff'],
+            'reference': relevance_step.article_reference(article.url or ''),
+            'prompt_sha256': relevance_step.prompt_sha256(getattr(
+                state['agents'].relevance, 'system_prompt', relevance_step.PLACEHOLDER_RELEVANCE_PROMPT))}
 
 
 def related_removals(state, engine):
@@ -59,14 +63,19 @@ def source(state, engine):
 
 def web_search(state, engine):
     sim, src = state['similarity'], state['source']
-    leads = [*sim.hits]
+    leads = [{'url': hit.url, 'title': hit.title, 'source': hit.source}
+             for hit in sim.hits]
     if src.live_source:
-        leads.append(src.live_source)
-    leads.extend(src.extra_hits)
+        leads.append({'url': src.live_source.url, 'title': src.live_source.title,
+                      'source': 'cited'})
+    # Cited search leads are provider results, even if later discarded without a fetch.
+    for hit in src.extra_hits:
+        lead = {'url': hit.url, 'source': hit.source}
+        if search_retains_results.get():
+            lead['title'] = hit.title
+        leads.append(lead)
     return {'article': article_ref(state['request'].removed_article),
-            'leads': [{'url': hit.url, 'title': hit.title,
-                       'source': 'cited' if hit is src.live_source else hit.source}
-                      for hit in leads],
+            'leads': leads,
             'prefetched': {'live': len(sim.fetched.live) + bool(src.live_source),
                            'dead': len(sim.fetched.dead),
                            'unreadable': len(sim.fetched.unreadable),

@@ -2,6 +2,139 @@
 
 ## Unreleased
 
+- Say so when automatic audits switched themselves off after three failed audits in
+  a row: in the sync notice on every page and in Settings. The reason is saved with
+  the setting, so `auto_audit_pause_reason` survives a restart. It clears when a
+  person switches auto-audit on or off or resets it. An "off" saved by an earlier
+  version has no reason.
+
+- Mark every search API 4xx as refused and count it toward the breaker; reject
+  non-empty answers without usable URLs as malformed. Bound each API request by
+  a 20-second overall deadline and a 2 MiB response cap (gzip-decoded bodies too). Explain disabled web
+  search explicitly and include cited-outlet lookups in query and failure totals.
+- Show automatic retry times and attempt counts for failed audits, including
+  overdue retries and exhausted attempts. Explain paused retries and manual
+  re-runs, and label failed audits without a result as “No verdict”.
+
+- Surface succeeded audit results that need a person in article and run ledgers,
+  with reasons, filters and counts. Mark results as experimental, show sync
+  attention across pages, and report status timeouts and stale status reads.
+- Keep a flagged article marked “Needs a person” on Articles, with its reasons,
+  while a re-run waits or runs and after one fails or is stopped. Only a newer
+  succeeded audit replaces or clears the mark; filter and count follow the same rule.
+
+- When relevance decides whether to close an article, an unsure "no powerful
+  party" or an unsure exposure "none" can no longer force the exposure route to
+  zero. A close also needs the related-removals check to have run; when
+  it could not, the article gets the full audit. Activating or rolling back to a
+  prompt version without the current required tokens is refused, and an old
+  relevance prompt still active after an upgrade keeps every article.
+- The related-removals check counts as run only when it really ran. An incomplete
+  archive list, a failed read of the article's own archive record or its checks, and
+  an empty, unclear or cut-off model reply now keep a low-interest article in the
+  audit. A pattern found in the part that did arrive still raises its flag, and a
+  reply such as "1 (none of the rest)" now counts the number.
+- Retry failed automatic audits at +1 h, +24 h and +48 h from the first failure,
+  with at least one hour between failures and the next retry, then mark them
+  `retries_exhausted` locally. Due retries take priority within existing limits;
+  the failure breaker counts each article once per streak. Expose durable retry
+  state on articles and unaudited decision aggregates. Only succeeded audits can
+  become consumer records or lineage, and the record schema enforces alert rules
+  and real verdicts. Fresh intake and tried retries share one least-recently-tried
+  queue so a temporary text failure cannot strand older work behind continuous arrivals.
+  Agreement reports use persisted flags and one stable database snapshot for
+  succeeded and unaudited counts. Rejected verdicts and leftover errors have
+  no record identity or lineage, and polling reads skip historical run payloads.
+  A manual run still works at any time and ends the automatic schedule.
+- Preserve queued automatic audits across graceful restarts when their workflow
+  is still current; withdraw stale work for fresh intake. Wait through model
+  outages with bounded re-queues, and persistently pause auto-audit after three
+  consecutive failures, retrying failed pause writes and honoring enable resets.
+  Record shutdown cycles in polling history and retain sweep progress on early
+  exits, exceptions and cancellation.
+- Bind each database to its first synced archive address (storing only a hash),
+  and refuse polling, Import, article text reads and manual audits when that address
+  changes. Document separate projects
+  for other archives and address-move recovery. Detect changed archive tabs and
+  incomplete listings before advancing polling or filling Import gaps, including
+  repeated pages across chunk handoffs. At the current archive's page cap, retain
+  an uncovered gap for the final unverified chunk while returning its rows.
+- Refresh known non-censored archive decisions weekly alongside daily undecided
+  checks, reject legacy workflow views during listing fallback, retain every open
+  sync gap, and use the article body when its newest snapshot has blank text.
+
+- Polling no longer refreshes an article that already has a run, and an automatic
+  audit cannot start on an article that an Import just merged with an earlier run.
+  The archive listing stops overwriting a title once the article's text was read.
+  Polling decisions use each read's own outcome rather than the last read of any
+  caller. Shutdown waits for a manual Import's write before closing the database.
+
+- Support both legacy and current Karakutu archive reads. Detect and remember
+  the listing contract, scan all current tabs, and normalize nested articles,
+  similarity results and string statuses while preserving stored status codes.
+
+- Start the live API while automatic model discovery is unavailable and retry in
+  the background. Report model readiness in status and refuse audits with HTTP 503
+  until the model is available. Settings shows the model as not reachable and search
+  as down, and refused audits and benchmarks say why. Restart search automatically
+  with the live stack; document its permanent-checkout requirement.
+
+- Skip automatic audits while the model is disabled or unavailable, retaining
+  metadata imports. Keep sweep progress when batches fill, grow unreadable and
+  submit retry cooldowns from ten minutes to 24 hours, treat archive 404/410 reads
+  as article problems, and preserve saved text when refreshes return blank text.
+
+- Continue archive sync beyond 30-page chunks with a 300-page budget per status,
+  so large windows can advance. Record lookback and page-cap gaps in polling
+  status; successful manual imports clear or trim covered gaps. Settings shows
+  open gaps with the Import days that fill them, marks them in sync history and
+  explains that raising the lookback does not read older articles.
+
+- Keep the archive's own human decision for each article (censored, discard, historical
+  record, relocated or undecided) with a history of its changes. Polling fills it from the
+  listing and re-reads undecided audited articles at a slow, sequential pace (at most ten
+  reads a cycle, each article at most once a day). A private, read-only script
+  (`scripts/decision_agreement.py`) compares those decisions with our live results per week:
+  closes the archive later marked censored, with a 95% upper bound, and alerts it discarded.
+  Nothing is shown in the UI or written to the archive.
+
+- Every audit result now says it is experimental (`experimental: true`, with the workflow
+  ID that produced it) and whether a person must check the article (`needs_human_check`):
+  true for `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag, false otherwise. The result
+  schema moves to version 2.1; verdicts are unchanged.
+
+- Relevance results no longer depend on which article the local model server handled
+  before. The relevance call's system message now starts with a reference line derived from
+  the article's URL, so a server that reuses cached prompt prefixes (LM Studio does, even when
+  asked not to) evaluates every article fresh. The step stores the reference next to the
+  prompt's SHA-256. This is a verdict change: on the measured archive cases one fewer
+  iteration-set discard and one more unseen discard close as low interest, still with no
+  censored article closed, and each relevance call takes about 5 s longer locally.
+
+- Relevance now asks three small questions (powerful domestic party at the centre, exposes
+  it, restricted subject) at temperature 0 and decides in code from their token
+  probabilities. An article closes as low interest only when P(out) reaches
+  `RELEVANCE_CLOSE_CUTOFF` (default 0.90); everything else stays in the audit. Missing
+  probabilities or a failed relevance call now keep the article in the audit instead of
+  failing the run. Each run stores the three answers, P(out), the cutoff and the prompt's
+  SHA-256 on the step. The actor and subject lists sit in one reviewable block
+  (`workflow/relevance_lists.py`). This is a verdict change: more discards close as low
+  interest, and articles that used to fail on a relevance error now continue.
+
+- Enforce provider result-storage limits in fetch and step inputs, including
+  full-evidence runs, and remember all API query failures for the rest of an audit. Treat Mojeek
+  application errors as refusals. Share a three-query budget across cited-source
+  and web searches, dropping the address pass first when needed. API startup no
+  longer waits for optional SearXNG in Docker or Tilt. Gate the Docker search service
+  behind the `searxng` profile, selected automatically by `make live` for that
+  provider, so API-only deployments do not reserve the search port.
+
+- Add selectable Brave, Mojeek and trial Staan own-index search APIs with exact-phrase
+  passes, sequential pacing, a refusal breaker, per-run failure memory and durable
+  monthly quotas. API result storage follows provider limits; search stays disabled
+  by default and optional SearXNG now uses mwmbl only. Verdict rules are unchanged.
+
+- The poll cycle log line now also gives the unreadable count and why queueing ended (batch filled, batch still running, read limit, no more candidates, auto-audit off or the skip reason), so a cycle that queues nothing explains itself. When some search queries fail, the findings say plainly that web search was degraded, and an inconclusive result adds that it may only mean the story could not be fully checked. Verdicts do not change.
 - Preserve specific archive outage reasons and real sync outcomes when history cannot be saved. Retry waits never shorten the configured interval, successful listings reset outage backoff, and older sync history remains readable.
 
 - Keep polling settings usable during a slow Poll now request, including pause and auto-audit off. Explain the disabled schedule toggle when polling is unavailable, and disable Reset all when there are no saved UI overrides.
@@ -79,7 +212,7 @@
 - Add onboarding docs for new contributors: a shorter README with a test-mode quick start and screenshot, `docs/getting-started.md` (test and live mode, Docker, Tilt, settings, common problems), `docs/architecture.md` (component map with code links, steps, decision, data model, provenance, glossary) and `docs/contributing.md` (checks, tests, adding a step or prompt, changelog and data rules). The data-hygiene check allows the public repository URL only as the README's exact `git clone` line.
 
 - Add test and live run modes with one command each (`make test`, `make live`). Test mode runs an offline demo engine with no model, search, archive or karakutu calls, in its own Compose project, volume and `*-test.sqlite3` database seeded with the synthetic demo dataset; live mode uses `.env`. Settings fail closed when a mode would reach the other's database or test mode would enable an integration. `/health` and `/api/status` report `mode`; the UI shows the mode on every page.
-- Add an Articles API (`/api/articles`): list with status, verdict, category and Unicode-insensitive search filters; article detail with run history; `POST /api/articles/{ref}/audit` for a first audit or re-run (never overwrites a run, 409 while one is queued or running); read-only archive import and lazy content fill; and a deterministic plain-language `RunStory` per run built from stored records. Migration 4 adds the `articles` table and `runs.article_ref`, backfilling links in bounded batches without changing saved run inputs; archive identities are unique and archive reader links stay null. The OpenAPI contract is updated (the UI types follow with the UI card). Test mode lists every demo article, including three never-audited fictional ones, and audits them through the offline demo engine with deterministic scenarios; archive import and enrichment stay disabled there.
+- Add an Articles API (`/api/articles`): list with status, verdict, category and Unicode-insensitive search filters; article detail with run history; `POST /api/articles/{ref}/audit` for a first audit or re-run (never overwrites a run, 409 while one is queued or running); read-only archive import and lazy content fill; and a deterministic plain-language `RunStory` per run built from stored records. Migration 4 adds the `articles` table and `runs.article_ref`, backfilling links in bounded batches without changing saved run inputs; archive identities are unique and archive reader links stay null. The OpenAPI contract is updated (the UI types follow later). Test mode lists every demo article, including three never-audited fictional ones, and audits them through the offline demo engine with deterministic scenarios; archive import and enrichment stay disabled there.
 
 - Add non-root backend/web images and a runtime-configured Docker Compose stack with persistent data, health-gated startup and loopback defaults. Share the pinned search definition with Tilt while retaining local hot reload; fingerprint both Compose files. Add validated hosts/origins with mandatory authentication for non-loopback allowed hosts, and a default-deny Docker context that excludes private data, corpus formats and secrets.
 

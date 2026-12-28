@@ -1,5 +1,6 @@
+import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
-import { useApi, useRun, useWorkflow } from "../api/hooks";
+import { useApi, useArticle, useRun, useWorkflow } from "../api/hooks";
 import { request, errorMessage } from "../api/client";
 import { Link, useScrollRestoration } from "../router";
 import {
@@ -11,6 +12,7 @@ import {
   runDuration,
   runModel,
 } from "../format";
+import { RetryBanner, RetryState, RetryNote } from "../components/RetryState";
 import { VerdictChip, verdictLabel } from "../components/VerdictChip";
 import { StopRunButton } from "../components/StopRunButton";
 import { StatusChip } from "../components/StatusChip";
@@ -25,7 +27,7 @@ import { Review } from "../features/review/Review";
 import type { Run } from "../types";
 
 export function RunDetailPage({ id }: { id: string }) {
-  const { token, epoch } = useApi();
+  const { token, epoch, status } = useApi();
   const {
     data: run,
     loading,
@@ -34,6 +36,15 @@ export function RunDetailPage({ id }: { id: string }) {
     refresh,
     setData,
   } = useRun(id);
+  const retryArticleRef = run?.status === "failed" && run.origin === "poll"
+    ? run.article_ref : null;
+  const article = useArticle(retryArticleRef);
+  const retry = retryArticleRef && article.data?.latest_run_id === run?.id
+    ? article.data?.retry : null;
+  const retryScheduled = retry?.state === "scheduled";
+  // Without the article (loading or failed) a retry may be scheduled. While one is or
+  // may be, nothing on the page may ask for a new run: that would stop the schedule.
+  const retryOpen = retryScheduled || (!!retryArticleRef && !article.data);
   useScrollRestoration(!!run || !!error);
   const snapshot = useWorkflow(run?.workflow_id ?? null);
   const current = useWorkflow();
@@ -117,7 +128,9 @@ export function RunDetailPage({ id }: { id: string }) {
                   onStopped={refresh}
                 />
               )}
-              <button className="button secondary" onClick={refresh}>
+              <button className="button secondary" onClick={() => {
+                refresh(); article.refresh();
+              }}>
                 Refresh run
               </button>
               <button
@@ -130,17 +143,26 @@ export function RunDetailPage({ id }: { id: string }) {
             </div>
           </header>
           {exportError && <ErrorState message={exportError} />}
-          {run.error && run.status !== "cancelled" && (
+          {article.error && <ErrorState onRetry={article.refresh}
+            message={`The retry schedule could not be ${
+              article.data ? "refreshed" : "loaded"}. ${article.error}`} />}
+          {retryOpen && <RetryBanner code={run.error?.code}
+            status={retryScheduled && !article.failed ? status : null} />}
+          {run.error && run.status !== "cancelled" && !retryOpen && (
             <ErrorState
               message={
                 `${run.error.code}: ${run.error.message} ` +
-                "Inspect the step records for details or create a new " +
-                "benchmark to try again."
+                (retry ? "Inspect the step records for details."
+                  : "Inspect the step records for details or create a new " +
+                    "benchmark to try again.")
               }
             />
           )}
           <section className="verdict-overview" aria-label="Verdict">
-            {run.status !== "cancelled" && <VerdictChip verdict={run.verdict} />}
+            {run.output && !retry
+              && <ExperimentalResult workflowId={run.workflow_id} />}
+            {retry ? <RetryState retry={retry} /> : run.status !== "cancelled"
+              && <VerdictChip verdict={run.verdict} status={run.status} />}
             <h2 className="verdict-headline">
               {run.status === "cancelled"
                 ? run.summary?.verdict_label ?? "Stopped by a person"
@@ -150,6 +172,8 @@ export function RunDetailPage({ id }: { id: string }) {
                     ? "Audit in progress"
                     : "No verdict available"}
             </h2>
+            {retry && !retryScheduled && <RetryNote retry={retry} status={status} />}
+            {run.needs_human_check && <PersonCallout />}
             {run.status !== "cancelled" && (
               <p className="verdict-note">
                 {DISCLAIMER}
@@ -161,7 +185,13 @@ export function RunDetailPage({ id }: { id: string }) {
                   "A person stopped this audit before it finished. This is not a result."}
               </p>
             ) : typeof run.output?.findings === "string" ? (
-              <p className="findings">{run.output.findings}</p>
+              retryOpen ? (
+                // The stored text of a failed audit says that it must be re-run.
+                <details>
+                  <summary>Saved findings</summary>
+                  <p className="findings">{run.output.findings}</p>
+                </details>
+              ) : <p className="findings">{run.output.findings}</p>
             ) : run.output?.findings != null ? (
               <details>
                 <summary>Saved findings</summary>

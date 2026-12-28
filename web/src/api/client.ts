@@ -1,4 +1,4 @@
-import type { ArticleImported, AuditResult } from "../types";
+import type { ArticleImported, AuditResult, ServiceStatus } from "../types";
 
 export class ApiError extends Error {
   /** The server's safe error code (`{"error": {"code": ...}}`), when it sent one. */
@@ -9,7 +9,10 @@ export class ApiError extends Error {
     public runId: string | null = null,
   ) {
     super(
-      status === 401
+      code === "model_unavailable"
+        ? "The model is not reachable, so no audit was started. " +
+          "Try again once it answers (model_unavailable)."
+        : status === 401
         ? "Access requires an API token. Add it in Settings."
         : status === 422
           ? "The request could not be accepted. Check the required fields and try again."
@@ -94,6 +97,10 @@ export function auditArticle(ref: string, token: string, signal: AbortSignal) {
 
 export function articleAuditError(error: unknown) {
   if (error instanceof ApiError) {
+    if (error.code === "archive_changed") {
+      return "This database is bound to another archive address. Use a separate " +
+        "PROJECT (archive_changed).";
+    }
     if (error.status === 409) {
       return "An audit for this article is already running.";
     }
@@ -113,4 +120,30 @@ export function pollingError(error: unknown) {
     if (error.status === 422) return "Check the polling values and their allowed ranges.";
   }
   return errorMessage(error);
+}
+
+/** A timeout is a visible failure; caller cancellation stays a silent abort. */
+export async function requestStatus(token: string, signal: AbortSignal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 15_000);
+  try {
+    return await request<ServiceStatus>("/api/status", token, {
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (timedOut && !signal.aborted) {
+      throw new Error("Status request timed out. Please try again.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
 }

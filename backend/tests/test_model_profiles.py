@@ -1,5 +1,7 @@
 """Mock Chat Completions transport; all article inputs and model IDs are invented."""
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import httpx
 from openai import AsyncOpenAI, InternalServerError, AuthenticationError
@@ -104,23 +106,31 @@ async def test_other_transport_errors_never_fallback(status, error):
 
 
 @pytest.mark.parametrize("response_format", ["json_object", "auto"])
-async def test_invalid_json_object_relevance_is_a_failed_audit(response_format):
+async def test_invalid_json_object_relevance_keeps_audit_going(response_format, monkeypatch):
     def handler(request):
         body = json.loads(request.content)
         if body["response_format"]["type"] == "json_schema":
             return httpx.Response(400, json={"error": {"message": "unsupported"}})
         return completion(body, {"is_relevant": "invalid"})
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(reasoning="Fictional source unavailable")
+    async def web(*args, **kwargs):
+        return web_search.WebSearchEvidence(reasoning="No fictional match")
+    monkeypatch.setattr(source, "run", src)
+    monkeypatch.setattr(web_search, "run", web)
     engine = AuditEngine(Settings(model_enabled=True, model_name="fabricated", model_provider="openai_compatible",
         response_format=response_format).engine_config(), client=client_for(handler))
     await engine.start()
     try:
         result = await engine.run(AuditRequest(removed_article=Article(url="https://fabricated.invalid/story", title="Invented", content="Fictional text")))
-        assert result["response"]["verdict"] == "AUDIT_FAILED"
+        assert result["response"]["verdict"] == "INCONCLUSIVE"
         steps = result["steps"]
-        assert steps[2]["status"] == "failed" and steps[2]["model"] == "fabricated"
+        assert steps[2]["status"] == "completed" and steps[2]["model"] == "fabricated"
+        assert steps[2]["output"]["outcome"] == "inconclusive"
+        assert steps[2]["output"]["details"]["decision"] == "kept_model_failed"
         assert steps[2]["model_calls"][-1]["error_type"] == "ValidationError"
         assert steps[1]["model"] is None
-        assert all(step["model"] is None for step in steps[3:])
+        assert all(step["status"] == "completed" for step in steps[3:])
     finally:
         await engine.close()
 
@@ -131,7 +141,8 @@ async def test_step_model_mapping_is_used_for_requests_and_records(monkeypatch, 
     def handler(request):
         body = json.loads(request.content)
         bodies.append(body)
-        return completion(body, {"is_relevant": True, "confidence": .8, "reasoning": "Invented scope"}
+        return completion(body, {"subject": "Fictional spending", "domestic_powerful_party": True, "exposure": "none",
+                                 "exposes_powerful_party": False, "sensitive_subject": False, "is_relevant": False}
             if body["model"].endswith("relevance") else {"answer": True})
 
     async def exercise(agent):
@@ -192,14 +203,66 @@ async def test_model_discovery_errors_are_safe_and_disabled_mode_does_not_call_p
     engine = AuditEngine(Settings(model_enabled=True, model_name="fabricated").engine_config(), client=client_for(handler))
     await engine.start()
     try:
+        assert not engine.model_pending and await engine.discover() is True
         assert await engine.available_models() == ([], 'models_unavailable')
         assert len(requests) == 1
     finally:
         await engine.close()
+
     engine = AuditEngine(Settings().engine_config(), client=client_for(handler))
     await engine.start()
     try:
+        assert not engine.model_pending and await engine.discover() is True
         assert await engine.available_models() == ([], None)
         assert len(requests) == 1
+    finally:
+        await engine.close()
+
+
+@pytest.mark.parametrize("failure", ["error", "empty", "embedding_only"])
+async def test_auto_discovery_can_recover_after_startup(failure):
+    ready = False
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        assert set(request.extensions["timeout"].values()) == {10}
+        if not ready and failure == "error":
+            raise httpx.ConnectError("PRIVATE provider error", request=request)
+        names = (["fabricated-chat"] if ready else
+                 ["embed-fabricated", "rerank-fabricated"] if failure == "embedding_only"
+                 else [])
+        return httpx.Response(200, json={"data": [{"id": name} for name in names]})
+
+    engine = AuditEngine(Settings(model_enabled=True).engine_config(), client=client_for(handler))
+    try:
+        await engine.start()
+        assert engine.model_pending
+        assert engine.model is None and engine.public_config["model_name"] == "auto"
+        assert await engine.discover() is False
+        ready = True
+        assert await engine.discover() is True
+        assert not engine.model_pending
+        assert engine.model.name == engine.public_config["model_name"] == "fabricated-chat"
+        assert {model.name for model in engine.models.values()} == {"fabricated-chat"}
+        assert engine.agents.relevance.model.name == "fabricated-chat"
+        assert len(calls) == 3
+    finally:
+        await engine.close()
+
+
+async def test_pending_model_does_not_skip_archive_concept_startup():
+    engine = AuditEngine(Settings(model_enabled=True).engine_config(), client=client_for(
+        lambda request: httpx.Response(200, json={"data": []})))
+    archive = SimpleNamespace(enabled=True, close=AsyncMock(), list_concepts=AsyncMock(
+        side_effect=[[SimpleNamespace(notation="medtop:fiction", parent_notation=None)],
+                     [SimpleNamespace(notation="genre:fiction")]]))
+    await engine.archive.close()
+    engine.archive = archive
+    try:
+        await engine.start()
+        assert engine.model_pending
+        assert engine.catalog.topic_count == engine.catalog.genre_count == 1
+        assert archive.list_concepts.await_args_list == [call("iptc_mediatopic"), call("iptc_genre")]
     finally:
         await engine.close()

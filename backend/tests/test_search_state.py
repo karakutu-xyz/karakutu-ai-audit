@@ -16,6 +16,7 @@ from test_api import FakeEngine, settings
     ('ok', 'ok'), ('connect', 'unreachable'), ('timeout', 'unreachable'),
     ('transport', 'unreachable'), ('forbidden', 'rejected'), ('server', 'rejected'),
     ('invalid_json', 'rejected'), ('error_object', 'rejected'), ('results_not_list', 'rejected'),
+    ('no_usable_url', 'rejected'),
 ])
 async def test_search_checked_outcomes_and_recovery(outcome, expected):
     current = outcome
@@ -29,6 +30,9 @@ async def test_search_checked_outcomes_and_recovery(outcome, expected):
             return httpx.Response(200, text='fabricated private upstream text')
         if current == 'error_object':  # a 200 without a results list is a failed query
             return httpx.Response(200, json={'error': 'fabricated private upstream text'})
+        if current == 'no_usable_url':  # hits, but none a fetch could request
+            return httpx.Response(200, json={'results': [{'url': '/fictional/relative'},
+                                                         {'url': 'https://'}]})
         if current == 'results_not_list':
             return httpx.Response(200, json={'results': 'fabricated private upstream text'})
         return httpx.Response({'forbidden': 403, 'server': 503}.get(current, 200),
@@ -199,7 +203,7 @@ async def test_degraded_answer_clears_remembered_rejection():
 def test_status_probe_is_cached_and_safe(tmp_path, monkeypatch, answer, expected):
     calls = []
     now = [0.0]
-    monkeypatch.setattr('audit.engine.time', SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr('audit.search.searxng.time', SimpleNamespace(monotonic=lambda: now[0]))
 
     def route(request):
         calls.append(request)

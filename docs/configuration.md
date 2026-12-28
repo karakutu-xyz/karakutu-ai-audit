@@ -10,7 +10,7 @@ and both test and live, never values. Use `python3 scripts/setup.py --dir <direc
 
 The defaults below describe **unset** variables, which can differ from the local
 example: the API defaults to live with model/search disabled; the example retains
-live with LM Studio and SearXNG enabled. `make test` selects offline mode regardless
+live with LM Studio enabled and search disabled until deliberately selected. `make test` selects offline mode regardless
 of the file. For a local demo use `RUN_MODE=test make dev`; a file with no RUN_MODE
 makes the local runner default to test. Production means live behind a TLS proxy.
 Test ignores model/search/archive settings. Optional integrations are
@@ -19,7 +19,8 @@ not prerequisites for a benchmark; disabling the model yields `AUDIT_FAILED`.
 Tooling settings are marked in the purpose column. Make-specific variables are
 normally passed as command arguments or exported by the caller; Make does not
 source `.env` into the shell. The live-start wrapper reads its literal assignments
-only to select and preflight the optional wallet secret. Changing PROJECT also requires matching TEST_PROJECT, VOLUME and
+to select the search profile and preflight the optional wallet secret.
+Changing PROJECT also requires matching TEST_PROJECT, VOLUME and
 API_IMAGE if exporting the example's explicit values. The smoke suite reads its
 SMOKE_* controls from the caller, creates its own temporary clone and assigns its
 internal image/directory/token values. It does not source this checkout's `.env`.
@@ -44,6 +45,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `MODEL_TIMEOUT` | Model request timeout in seconds (1 to 600). | 90 | test: ignored; live/production: optional | no | Operator latency budget |
 | `MODEL_MAX_TOKENS` | Maximum model output tokens (128 to 16384); a limit, not a credential. | 2048 | test: ignored; live/production: optional | no | Operator output budget |
 | `MODEL_TEMPERATURE` | Model sampling temperature. | 1.0 | test: ignored; live/production: optional | no | Provider sampling guidance |
+| `RELEVANCE_CLOSE_CUTOFF` | Close only when measured P(out) reaches this cutoff (0.5 < x <= 1.0); missing confidence, relevance model failure, an active prompt without the required tokens, or a related-removals check that could not run keeps the article in the audit. Relevance always requests temperature 0 and token logprobs. | 0.90 | test: ignored; live/production: optional | no | Operator closing threshold; re-measure changes |
 | `MODEL_THINKING_CONTROL` | Thinking extension: lmstudio, reasoning_effort or none; set none for hosted. | lmstudio profile: lmstudio; openai_compatible: none | test: ignored; live/production: optional; omit rather than set empty | no | Provider capability; hosted usually none |
 | `MODEL_RESPONSE_FORMAT` | JSON mode: json_schema, json_object or auto; hosted usually auto. | lmstudio: json_schema; openai_compatible: auto | test: ignored; live/production: optional; omit rather than set empty | no | Provider capability; hosted usually auto |
 | `MODEL_NAME_CLASSIFICATION` | Optional classification model; latest API assignment wins. | inherit MODEL_NAME | test: ignored; live/production: optional | no | LM Studio model list or provider catalog |
@@ -51,13 +53,21 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `MODEL_NAME_RELATED_REMOVALS` | Optional related removals model; latest API assignment wins. | inherit MODEL_NAME | test: ignored; live/production: optional | no | LM Studio model list or provider catalog |
 | `MODEL_NAME_SOURCE` | Optional source model; latest API assignment wins. | inherit MODEL_NAME | test: ignored; live/production: optional | no | LM Studio model list or provider catalog |
 | `MODEL_NAME_WEB_SEARCH` | Optional web search model; latest API assignment wins. | inherit MODEL_NAME | test: ignored; live/production: optional | no | LM Studio model list or provider catalog |
-| `SEARCH_PROVIDER` | Search backend: searxng or disabled. | disabled (example uses searxng) | test: ignored; live/production: optional search | no | Choose provider |
+| `SEARCH_PROVIDER` | One backend: disabled, brave, mojeek, staan or optional mwmbl-only searxng. | disabled | test: ignored; live/production: optional search | no | Choose one provider |
+| `BRAVE_SEARCH_API_KEY` | Brave account credential; required only for brave. | empty | test: ignored; live/production: only when brave | yes | Set in protected runtime configuration |
+| `MOJEEK_API_KEY` | Mojeek account credential; sent in query params, never recorded. | empty | test: ignored; live/production: only when mojeek | yes | Set in protected runtime configuration |
+| `STAAN_API_KEY` | Staan account credential; UNCONFIRMED trial contract. | empty | test: ignored; live/production: only when staan | yes | Set in protected runtime configuration |
+| `STAAN_API_URL` | Staan HTTPS endpoint without credentials/query; UNCONFIRMED trial contract. | empty | test: ignored; live/production: required when staan | no | Set in protected runtime configuration |
+| `SEARCH_MIN_INTERVAL_SECONDS` | Minimum seconds between API request starts; sequential, finite and at least 0. | 1.1 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
+| `SEARCH_BREAKER_THRESHOLD` | Consecutive API refusals (any HTTP 4xx or a Mojeek error status) before cooldown; at least 1. | 3 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
+| `SEARCH_BREAKER_COOLDOWN_SECONDS` | API breaker cooldown seconds; finite, at least 0; Retry-After can extend to 24 h. | 900 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
+| `SEARCH_MONTHLY_CAP` | Requests per provider per UTC month; persisted; at least 0, with 0 forbidding searches. | 1000 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARXNG_URL` | Local/Tilt search endpoint; Compose overrides to internal service. | http://127.0.0.1:2202 | test: ignored; live/production: required when searxng | no | Bundled search; local runner derives an empty URL from KARAKUTU_SEARCH_PORT and rejects loopback port mismatches |
 | `SEARXNG_SECRET` | SearXNG signing secret. Tooling only, not read by the API. | empty | test: unused; live/production: required for bundled search | yes | Generated by make env |
-| `ARCHIVE_BASE_URL` | Trusted read-only archive API; empty disables archive reads. | empty (disabled) | test: ignored; live/production: optional | no | Your archive operator, e.g. https://archive.example |
+| `ARCHIVE_BASE_URL` | Trusted read-only archive API; empty disables archive reads. With `make live` the calling shell's value wins over `.env`, even when empty. The first poll, Import, archive article text read (such as opening an article without saved text) or manual audit binds the database to this address (hash only); use `ARCHIVE_BASE_URL=<url> PROJECT=<name> make live` for another archive and return with the original project. Backup/restore restart the API and need the same two shell settings. | empty (disabled) | test: ignored; live/production: optional | no | Your archive operator, e.g. https://archive.example |
 | `POLL_INTERVAL_MINUTES` | Default archive metadata polling interval, integer 0–1440; 0 pauses it by default. Requires enabled archive reads; never runs in test mode. | 5 | test: ignored; live/production: optional | no | Choose intake frequency |
 | `POLL_LOOKBACK_DAYS` | Default integer 1–30; first sync window and oldest date any poll reaches. Resumes from the saved sync position with overlap. Manual Import keeps its own window. | 7 | test: ignored; live/production: optional | no | Choose archive sync coverage |
-| `AUTO_AUDIT_ENABLED` | Default automatic auditing for live archive articles with no run of any origin/status; uses real model/search calls when configured. | false | test: ignored; live/production: explicit opt-in | no | Choose whether intake queues work |
+| `AUTO_AUDIT_ENABLED` | Queue first live archive audits and retry failed automatic audits at +1 h, +24 h and +48 h from the first failure, then leave them failed locally. A manual run is always possible and ends the automatic schedule; uses real model/search calls when configured. | false | test: ignored; live/production: explicit opt-in | no | Choose whether intake queues work |
 | `AUTO_AUDIT_MAX_PER_POLL` | Default integer 1–50; maximum new auto-audits per cycle minus queued/running poll runs, keeping that backlog at most N. | 5 | test: ignored; live/production: optional | no | Choose model/search budget |
 | `ARCHIVE_WALLET_PATH` | Host path to your read-auth keyfile outside the repo, for local and Docker use; Docker always uses /run/secrets/archive_wallet inside the API. | empty | test: ignored; live/production: only when archive requires auth | yes | Your own protected keyfile outside the repo |
 | `ARCHIVE_WALLET_JSON` | Inline read-auth wallet JSON; prefer a keyfile path; quote JSON in shell. | empty | test: ignored; live/production: alternative to wallet path | yes | Your own wallet; host secret store |
@@ -65,6 +75,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `ALLOWED_HOSTS` | Extra comma-separated hosts without schemes/ports; remote hosts need token. | localhost,127.0.0.1,testserver | test/live: remote access; production: public proxy hostname | no | Your hostname, e.g. audit.example |
 | `ALLOWED_ORIGINS` | Extra comma-separated browser origins, no trailing slash. | http://localhost and http://127.0.0.1 on 2200/2201 | test/live: non-default origins; production: public TLS origin | no | Your browser origin, e.g. https://audit.example |
 | `CONTAINER_MODEL_BASE_URL` | Container-visible model URL; overrides MODEL_BASE_URL. Tooling only. | http://host.docker.internal:1234/v1 | test: ignored; live/production: reachable model endpoint | no | Docker host LM Studio or Scaleway console endpoint |
+| `COMPOSE_PROFILES` | Extra comma-separated Compose profiles. Tooling only; make live preserves these when adding searxng for that search provider. Explicit profiles still apply. | empty (no extra profiles) | test/live/production: optional Compose override | no | Optional Compose profile names |
 | `KARAKUTU_BIND_ADDRESS` | Compose API/UI publish address; API validates it; local runner stays loopback. | Compose: 127.0.0.1; API: empty | test/live/production: loopback recommended; remote requires token | no | Keep loopback behind TLS proxy |
 | `KARAKUTU_API_PORT` | Published API/local runner port. Tooling only, not read by API. | 2200 | test/live/production: optional | no | Free local port |
 | `KARAKUTU_WEB_PORT` | Published UI/local runner port; API adds matching loopback origins. | Compose/runner: 2201; API: unset | test/live/production: optional | no | Free local port |
@@ -109,7 +120,8 @@ available only when at least one setting has a saved UI override.
 
 ## Secrets
 
-MODEL_API_KEY, SEARXNG_SECRET, API_AUTH_TOKEN, ARCHIVE_WALLET_JSON,
+MODEL_API_KEY, BRAVE_SEARCH_API_KEY, MOJEEK_API_KEY, STAAN_API_KEY,
+SEARXNG_SECRET, API_AUTH_TOKEN, ARCHIVE_WALLET_JSON,
 ARCHIVE_WALLET_PATH, POSTGRES_PASSWORD, TEST_POSTGRES_URL and password-bearing
 DATABASE_URL are secret settings. The wallet path is sensitive metadata and
 points to your own keyfile outside the repository; never put a wallet in an image.
@@ -151,12 +163,18 @@ after restart. `make env API_TOKEN=1` never rotates an existing file.
   and lets the caller's `ARCHIVE_WALLET_PATH` win, even when empty. A non-empty
   wallet path selects `-f compose.wallet.yaml` after `LIVE_FILES`; the source file
   must exist before live startup. The wrapper never reads or prints its content.
+  The effective `SEARCH_PROVIDER=searxng` also adds `--profile searxng`, keeping
+  effective `COMPOSE_PROFILES` (caller overrides `.env`); API-only providers leave
+  bundled search off unless its profile is explicitly enabled.
+  Manual Compose starts need that profile to start SearXNG. Test mode clears the
+  search dependency and starts only API/UI.
   It requires Python 3, without third-party packages; test mode still needs only
   Docker and Make.
 - **Tilt:** Compose loads `.env` for the search service. The local API calls
   `load_dotenv(override=False)`, so real environment variables win. Tilt restarts
   the API after `.env` changes. Its API/UI ports remain fixed at 2200/2201; use
-  `make dev` for configurable local ports. Tilt always runs bundled search.
+  `make dev` for configurable local ports. Tilt explicitly enables the `searxng`
+  profile and always runs bundled search.
 - **`make dev` / `scripts/run-local.sh`:** parses `./.env` as literal assignments
   and exports NUL-separated records without shell evaluation. It requires the file
   and accepts only the setting names documented in `.env.example` (upper-case;
@@ -218,17 +236,24 @@ exported environment without printing them.
   `START`, `TEST_PROJECT`, `VOLUME` → Makefile.
 - `KARAKUTU_WEB_PORT` → Makefile, backend/audit/config.py, compose.yaml,
   scripts/run-local.sh.
-- `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `ARCHIVE_BASE_URL`, `ARCHIVE_WALLET_JSON`,
+- `ARCHIVE_BASE_URL` → backend/audit/config.py, compose.yaml.
+- `ALLOWED_HOSTS`, `ALLOWED_ORIGINS`, `ARCHIVE_WALLET_JSON`,
   `ARCHIVE_WALLET_PATH`, `DATABASE_URL`, `DATA_DIR`,
   `RECORD_FULL_EVIDENCE`, `MAX_CONCURRENT_RUNS`, `MODEL_API_KEY`, `MODEL_BASE_URL`, `MODEL_ENABLED`,
   `MODEL_MAX_TOKENS`, `MODEL_NAME`, `MODEL_NAME_CLASSIFICATION`,
   `MODEL_NAME_RELATED_REMOVALS`, `MODEL_NAME_RELEVANCE`, `MODEL_NAME_SOURCE`,
   `MODEL_NAME_WEB_SEARCH`, `MODEL_PROVIDER`, `MODEL_RESPONSE_FORMAT`,
-  `MODEL_TEMPERATURE`, `MODEL_THINKING_CONTROL`, `MODEL_TIMEOUT`, `SEARXNG_URL`
-  → backend/audit/config.py.
+  `MODEL_TEMPERATURE`, `MODEL_THINKING_CONTROL`, `MODEL_TIMEOUT`, `SEARXNG_URL`,
+  `POLL_INTERVAL_MINUTES`, `POLL_LOOKBACK_DAYS`, `AUTO_AUDIT_ENABLED`,
+  `AUTO_AUDIT_MAX_PER_POLL` → backend/audit/config.py.
 - `KARAKUTU_BIND_ADDRESS` → backend/audit/config.py, compose.yaml.
 - `API_AUTH_TOKEN` → backend/audit/config.py, scripts/benchmark.py.
 - `RUN_MODE`, `SEARCH_PROVIDER` → backend/audit/config.py, scripts/run-local.sh.
+- `SEARCH_PROVIDER`, `COMPOSE_PROFILES` → scripts/compose_live.py.
+- `BRAVE_SEARCH_API_KEY`, `MOJEEK_API_KEY`, `STAAN_API_KEY`, `STAAN_API_URL`,
+  `SEARCH_MIN_INTERVAL_SECONDS`, `SEARCH_BREAKER_THRESHOLD`,
+  `SEARCH_BREAKER_COOLDOWN_SECONDS`, `SEARCH_MONTHLY_CAP`
+  → backend/audit/config.py and backend/audit/search/.
 - `KARAKUTU_SEARCH_PORT`, `SEARXNG_SECRET` → compose.search.yaml.
 - `DATABASE_URL` → compose.yaml and backend/audit/config.py.
 - `ARCHIVE_WALLET_PATH` → scripts/compose_live.py and compose.wallet.yaml;
@@ -302,14 +327,38 @@ of `disabled`, retaining HTTP 409 and the `archive_unavailable` code.
 
 ### Search reachability
 
-`GET /api/status` keeps `search_provider` and adds `search`: `disabled`,
-`unchecked`, `ok`, `degraded`, `unreachable`, or `rejected`. Settings renders these
-as plain words. Test mode and disabled search make no network calls. Live status uses a
-GET to the configured search base plus `/healthz`, bounded to two seconds and
-cached for 30 seconds; concurrent polls share the probe. Any HTTP answer proves
-reachability, even when `/healthz` is unavailable. A health answer never clears
-`degraded` or `rejected` learned from an actual query. A valid search answer clears
-rejection; a successful query clears degradation. Connect,
-timeout and transport failures mean `unreachable`; HTTP search errors or invalid
-search responses mean `rejected`. Status includes no upstream text or URLs.
-`degraded` means SearXNG answered but a query had no usable hits and reported blocked or unresponsive engines.
+`GET /api/status` returns the selected `search_provider` and remembered `search`
+state: `disabled`, `unchecked`, `ok`, `degraded`, `unreachable`, `rejected` or
+`capped`. API-provider probes never send paid searches: `unchecked` lasts until
+an actual query. Success is `ok`, transport failures are `unreachable`, and
+refusals, an open breaker or malformed successful responses are `rejected`.
+`capped` means the provider exhausted `SEARCH_MONTHLY_CAP` for the UTC month.
+A new month's first permitted query can restore `ok`; an already failed run
+keeps skipping searches. Settings uses provider-neutral Search labels.
+
+Only SearXNG probes `/healthz`, bounded to two seconds, coalesced and cached for
+30 seconds. Any HTTP answer proves reachability, without clearing query failures.
+`degraded` means it returned no usable hits and reported unresponsive engines.
+Test mode and disabled search never make network calls. Status carries no
+upstream text, endpoints, queries or credentials.
+
+API requests are serialized per provider instance, starting at least
+`SEARCH_MIN_INTERVAL_SECONDS` apart. Three consecutive refusals by default open
+the breaker for 900 seconds, extended by numeric 429 `Retry-After` up to 24 hours.
+Any HTTP 4xx or a Mojeek error status is a refusal. No refused request is retried.
+A 4xx other than 401, 403 or 429 rejects only that query, but still counts toward
+the breaker. Every other failure, including an open breaker or a reached cap, stops
+all later queries in that audit; the cited-outlet lookup shares this memory. Monthly quota
+reserves each actual attempt (including failures) before sending. Migration 8
+adds plain provider/month/count columns on SQLite and PostgreSQL; API engines use
+this durable store, standalone/test engines use memory. An unavailable quota
+store fails the query closed before sending. Counts survive restart and provider
+switches; lowering a cap never removes past usage. Use one API process.
+
+Staan requires an explicit HTTPS `STAAN_API_URL`, without embedded credentials,
+query or fragment. Its GET `q`/`lang`, bearer authentication and `results` list
+shape are **UNCONFIRMED** placeholders until a trial account
+confirms them. No endpoint is guessed.
+Mojeek receives exact-phrase quotes unchanged, although their semantics are
+undocumented and must be checked in the trial. See the [provider privacy and
+storage limits](workflow.md#web-search-engines) before selecting a provider.

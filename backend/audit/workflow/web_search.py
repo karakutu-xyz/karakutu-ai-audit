@@ -1,7 +1,8 @@
 """Step 5 — the web-evidence stage.
 
-Search the web for the removed story, fetch the leads, and report what each fetched
-page is. Earlier steps hand over what they already found and fetched (archive similarity
+Search exact phrases (removed-address, headline, key sentence) within the audit's
+shared three-query budget, fetch
+the leads, and report what each fetched page is. Earlier steps hand over what they already found and fetched (archive similarity
 candidates from step 2, cited-source leads from step 4): those leads head the candidate
 list and nothing already fetched is fetched again. This module NEVER decides a verdict —
 it reports evidence and `pipeline._decide` alone turns that into a verdict. Reading order
@@ -9,6 +10,9 @@ below: models → agent builder → run orchestration → prompt/grounding helpe
 """
 
 from typing import List, Optional
+from datetime import timedelta
+import re
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field
 from audit.model import Agent
@@ -31,7 +35,9 @@ from audit.search.fetch import (
     prose_of,
     same_publisher,
 )
+from audit.search._common import bounded_phrase
 from audit.search.rewrite import RewriteSignal
+from audit.search.pacing import consume_search_query, remaining_search_queries
 from audit.search.textmatch import SIBLING_MAX, distinctive_phrase
 from audit.workflow import prompts
 from audit.workflow.similarity import SimilarCandidate
@@ -67,10 +73,10 @@ WEB_SEARCH_MAX_TOKENS = 700
 # --- exceptions --------------------------------------------------------------
 
 class WebSearchModelFailure(RuntimeError):
-    """The analysis model failed on every attempt — the audit did not run.
+    """The analysis model failed on every attempt — the audit did not complete.
 
     Distinct from "found nothing": the pipeline turns this into AUDIT_FAILED, never into
-    INCONCLUSIVE. A crashed audit must be re-run, not filed as a clean result.
+    INCONCLUSIVE. A crashed audit is never filed as a clean result.
     `evidence` keeps the search diagnostics (query counts, candidate sources) so a failed
     step still says whether web search ran.
     """
@@ -143,6 +149,7 @@ class WebSearchEvidence(BaseModel):
     hits_searched: int = 0
     search_queries: int = 0
     search_queries_failed: int = 0
+    search_disabled: bool = False
     web_hits: int = 0
     archive_candidates: int = 0
     cited_source_leads: int = 0
@@ -176,6 +183,12 @@ def candidate_counts(web: WebSearchEvidence) -> str:
 
 def search_failure_note(web: WebSearchEvidence) -> str:
     """Shared prefix for the step explanation and every evidence verdict."""
+    if web.search_disabled:
+        return (
+            "Web search is disabled, so the web was not searched. "
+            f"Only archive candidates ({web.archive_candidates}) and cited-source "
+            f"leads ({web.cited_source_leads}) were available. "
+        )
     if not web.search_queries_failed:
         return ""
     if web.search_queries_failed == web.search_queries:
@@ -185,7 +198,8 @@ def search_failure_note(web: WebSearchEvidence) -> str:
             f"Only archive candidates ({web.archive_candidates}) and cited-source "
             f"leads ({web.cited_source_leads}) were available. "
         )
-    return f"{web.search_queries_failed} of {web.search_queries} search queries failed. "
+    return (f"Web search was degraded: {web.search_queries_failed} of {web.search_queries} "
+            "search queries failed, so part of the web was not searched. ")
 
 
 # --- agent builder -----------------------------------------------------------
@@ -201,6 +215,7 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
               agent: Agent[None, WebSearchResult], *,
               prefetched: Optional[FetchOutcome] = None,
               extra_hits: Optional[List[SearchResult]] = None,
+              prior_queries: tuple[int, int] = (0, 0),
               rewrites: Optional[dict[str, SimilarCandidate]] = None) -> WebSearchEvidence:
     """Search, fetch, and judge — returning grounded evidence about the removed story.
 
@@ -210,12 +225,14 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
     archive-sourced dead candidates are upgraded to `source="web"` when a web pass here
     independently returns the same URL (their 404 then keeps full evidentiary standing).
     `rewrites` contains only similarity's best rewrite, keyed by normalized URL.
+    `prior_queries` adds the source step's attempted and failed cited-outlet lookups.
     """
-    hits, queries, failed = await _gather_hits(
+    hits, queries, failed, disabled = await _gather_hits(
         removed, search_provider, leads=list(extra_hits or []),
     )
     counts = dict(
-        search_queries=queries, search_queries_failed=failed,
+        search_queries=queries + prior_queries[0],
+        search_queries_failed=failed + prior_queries[1], search_disabled=disabled,
         web_hits=sum(h.source not in {"archive", "cited"} for h in hits),
         archive_candidates=sum(h.source == "archive" for h in hits),
         cited_source_leads=sum(h.source == "cited" for h in hits),
@@ -248,7 +265,9 @@ async def run(removed: Article, search_provider: BaseSearchProvider,
             f"Nothing could be established: {len(hits)} candidate link(s), of which "
             f"{len(fetched.unreadable)} were non-article files, blocked, or unreachable — "
             "so no readable news page was returned, and nothing was demonstrably removed. "
-            "This is a search-quality problem, not evidence about the removed article."
+            + ("Web search is disabled, so only earlier leads were tried; this is not evidence "
+               "about the removed article." if disabled else
+               "This is a search-quality problem, not evidence about the removed article.")
         )
         archive_dead = len(fetched.dead) - len(web_dead)
         if archive_dead:
@@ -294,27 +313,15 @@ _MAX_HITS = 10
 
 
 async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
-                       leads: List[SearchResult]) -> tuple[List[SearchResult], int, int]:
-    """Search passes, relocation-first, merged and de-duplicated.
+                       leads: List[SearchResult]) -> tuple[List[SearchResult], int, int, bool]:
+    """Up to three exact-phrase passes: removed-address, headline, key sentence.
 
-    Candidate order: the LEADS earlier steps handed over first (the archive's similarity
-    candidates from step 2 — it indexes these outlets continuously and usually ranks a
-    relocation's new URL near the top — and cited-source leads from step 4), then the web passes below.
-
-    The single most common case is a RELOCATION: the same publisher republishes the story at
-    a new URL on its own domain (a section move /gundem/→/haber/, a new row id
-    /yazi/12345→/yazi/12346). A plain title search competes against the whole web and can
-    bury that copy entirely. So look on the publisher's own domain
-    FIRST with a `site:` query, then do the general search for other-outlet copies and dead
-    links. The domain-scoped hits lead so `same_publisher` gets its best shot at the
-    relocation; the general pass fills in the rest. A third web pass searches ONE
-    distinctive quoted phrase from the article's prose: a copy can be live on a major outlet
-    while the bare-title search never surfaces it — near-identical sibling headlines drown the story, and an
-    exact-phrase query cuts through the title collision.
-
-    Every pass degrades to `[]` independently (a provider never raises).
-    search_checked also reports failure, distinguishing an outage from zero hits.
-    Return merged candidates, web queries attempted, and web queries failed.
+    Earlier archive/cited leads stay first, then publisher-scoped slug words
+    (or headline when fewer than three words), quoted headline, quoted prose.
+    Empty/duplicate strings are skipped before dropping front passes to fit the
+    audit's remaining query budget. Publication date minus two days is a
+    provider hint; candidate merging and evidence selection are unchanged.
+    Return merged candidates, queries attempted, queries failed, and whether search is disabled.
     """
     passes: List[List[SearchResult]] = []
 
@@ -333,25 +340,40 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
 
     web_passes: List[List[SearchResult]] = []
     queries = failed = 0
+    since = removed.published_at.date() - timedelta(days=2) if removed.published_at else None
 
     async def query(text):
         nonlocal queries, failed
-        if not search_provider.enabled:
+        if not search_provider.enabled or not consume_search_query():
             return
         queries += 1
         results, query_failed = await search_provider.search_checked(
-            text, max_results=_HITS_PER_PASS, language=language,
+            text, max_results=_HITS_PER_PASS, language=language, since=since,
         )
         failed += int(query_failed)
         web_passes.append(results)
 
+    def quoted(phrase):
+        clean = bounded_phrase(phrase.replace('"', ''))
+        return f'"{clean}"' if clean else ''
+
     host = host_of(removed.url)
+    plan = []
     if host:
-        await query(f"site:{host} {removed.title}")
-    await query(removed.title)
-    phrase = distinctive_phrase(prose_of(removed.content))
-    if phrase:
-        await query(f'"{phrase}"')
+        segment = unquote(urlsplit(removed.url).path.rstrip('/').rsplit('/', 1)[-1])
+        segment = segment.replace('"', '')
+        segment = re.sub(r'\.[a-zA-Z][a-zA-Z0-9]*$', '', segment)
+        words = [word for word in re.split(r'[-_\s]+', segment) if word and not word.isdecimal()]
+        phrase = quoted(' '.join(words) if len(words) >= 3 else removed.title)
+        if phrase:
+            plan.append(f'site:{host} {phrase}')
+    plan.extend([quoted(removed.title), quoted(distinctive_phrase(prose_of(removed.content)))])
+    plan = list(dict.fromkeys(text for text in plan if text))
+    remaining = remaining_search_queries()
+    if remaining is not None:
+        plan = plan[max(0, len(plan) - remaining):]
+    for text in plan:
+        await query(text)
 
     passes.extend(web_passes)
 
@@ -376,7 +398,7 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
         merged.append(hit)
         if len(merged) >= _MAX_HITS:
             break
-    return merged, queries, failed
+    return merged, queries, failed, not search_provider.enabled
 
 
 async def _fetch_new(hits: List[SearchResult], prefetched: FetchOutcome, exclude_url: str) -> FetchOutcome:

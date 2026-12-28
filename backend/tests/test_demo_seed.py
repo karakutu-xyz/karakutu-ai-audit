@@ -50,7 +50,7 @@ def test_counts_and_domain_contracts(seeded):
     _, store, summary = seeded
     rows = _details(store)
     assert summary["tables"] == TABLE_COUNTS
-    assert summary["statuses"] == {"cancelled": 1, "failed": 4, "queued": 1, "running": 1, "succeeded": 21}
+    assert summary["statuses"] == {"cancelled": 1, "failed": 3, "queued": 1, "running": 1, "succeeded": 22}
     assert summary["statuses"] == dict(Counter(r["status"] for r in rows.values()))
     assert summary["verdicts"] == dict(Counter(r["verdict"] or "pending" for r in rows.values()))
     assert {r["verdict"] for r in rows.values() if r["verdict"]} == {v.value for v in Verdict}
@@ -112,12 +112,20 @@ def test_scenario_evidence_and_failure_shapes(seeded):
     assert store.run("run_demo_live_webhook")["output"]["flags"] == [AuditFlag.SOURCE_DEAD.value]
     assert [(store.run(i)["category"], store.run(i)["origin"]) for i in ("run_demo_live_api", "run_demo_live_webhook")] == [("live", "api"), ("live", "webhook")]
     failure = store.run("run_demo_relevance_failure")
-    assert [s["status"] for s in failure["steps"]] == ["skipped", "completed", "failed", "skipped", "skipped", "skipped"]
+    assert [s["status"] for s in failure["steps"]] == ["skipped", "completed", "completed", "completed", "completed", "completed"]
+    assert failure["verdict"] != "AUDIT_FAILED"
+    assert failure["steps"][2]["output"]["details"]["decision"] == "kept_model_failed"
     call = failure["steps"][2]["model_calls"][0]
     assert call["error_type"] == "ValidationError" and call["parsed_output"] is None
     assert call["raw_completion"]["choices"][0]["message"]["content"] == "{invalid demo JSON"
-    assert bool(call["request"]["messages"][0]["content"] ==
-                store.prompt_version("relevance", 3)["text"])
+    reference = failure["steps"][2]["input"]["reference"]
+    assert failure["steps"][2]["output"]["details"]["reference"] == reference
+    assert call["request"]["messages"][0]["content"] == (
+        f"Reference: {reference}\n\n" + store.prompt_version("relevance", 3)["text"])
+    low_relevance = low["steps"][2]
+    assert low_relevance["output"]["details"]["reference"] == low_relevance["input"]["reference"]
+    assert low_relevance["model_calls"][0]["request"]["messages"][0]["content"].startswith(
+        f"Reference: {low_relevance['input']['reference']}\n\n")
     web_calls = store.run("run_demo_web_failure")["steps"][-1]["model_calls"]
     assert len(web_calls) == 3 and all(c["error_type"] for c in web_calls)
     assert len({c["request"]["messages"][1]["content"] for c in web_calls}) == 3
@@ -197,7 +205,10 @@ def test_prompt_history_and_exact_workflow_records(seeded):
                     model = expected_models[step["name"]]
                     assert call["request"]["model"] == call["response_model"] == call["raw_completion"]["model"] == model
                     name = ("classification_coarse" if index == 0 else "classification_fine") if step["name"] == "classification" else step["name"]
-                    assert bool(call["request"]["messages"][0]["content"] == expected_prompts[name])
+                    expected = expected_prompts[name]
+                    if name == "relevance":
+                        expected = f"Reference: {step['input']['reference']}\n\n{expected}"
+                    assert bool(call["request"]["messages"][0]["content"] == expected)
     before = _prompt_rows(store)
     assert seed(url) == counts
     assert _prompt_rows(store) == before
@@ -534,3 +545,17 @@ def test_operator_activation_of_a_demo_version_survives_reseed(tmp_path):
         assert store.active_prompts()["relevance"]["version_id"] == "pv_demo_relevance_v3"
     finally:
         store.close()
+
+
+def test_demo_runs_carry_the_review_alert(seeded):
+    """Seeded rows bypass complete_run, so they must store the same alert it would."""
+    from audit.domain import needs_human_check
+    _, store, _ = seeded
+    listed = store.runs(limit=100)
+    for run_id, run in _details(store).items():
+        output = run.get("output") or {}
+        expected = run["status"] == "succeeded" and needs_human_check(
+            output.get("verdict"), output.get("flags") or [])
+        row = next(item for item in listed["items"] if item["id"] == run_id)
+        assert row["needs_human_check"] is expected, run_id
+    assert listed["needs_human_check_count"] > 0

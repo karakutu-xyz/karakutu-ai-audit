@@ -1,8 +1,10 @@
+import { NeedsPerson, NeedsPersonFilter } from "../components/NeedsPerson";
 import { useLayoutEffect, type MouseEvent } from "react";
 import { useApi, useArticles, useArticleInventory } from "../api/hooks";
 import { Link, navigate, useRoute, useScrollRestoration } from "../router";
 import { VERDICTS, type ArticleStatus, type ArticleSummary } from "../types";
 import { articleDate, date } from "../format";
+import { RetryState } from "../components/RetryState";
 import { VerdictChip, verdictLabel } from "../components/VerdictChip";
 import {
   ArticleStatusChip, articleStatuses,
@@ -33,9 +35,14 @@ function ArticleRow({ article, back }: { article: ArticleSummary; back: string }
       <td>{article.removed_at === null && !article.removal_checked
         ? <span className="help">Not checked yet</span>
         : articleDate(article.removed_at)}</td>
-      <td><ArticleStatusChip status={article.status} /></td>
+      <td><ArticleStatusChip status={article.status}
+        retrying={article.retry?.state === "scheduled"} /></td>
       <td>
-        {article.latest_verdict && <VerdictChip verdict={article.latest_verdict} />}
+        {article.retry ? <RetryState retry={article.retry} />
+          : article.latest_verdict || article.status === "failed"
+            ? <VerdictChip verdict={article.latest_verdict} status={article.status} />
+            : null}
+        <NeedsPerson item={article} />
       </td>
       <td>{article.run_count}</td>
       <td>{articleDate(article.latest_run_at)}</td>
@@ -58,6 +65,8 @@ export function ArticlesPage() {
     ? query.get("verdict")! : "";
   const category = ["live", "benchmark", "all"].includes(query.get("category") ?? "")
     ? query.get("category")! : "all";
+  const needsPerson = ["true", "false"].includes(query.get("needs_human_check") ?? "")
+    ? query.get("needs_human_check")! : "";
   const parsedOffset = Number(query.get("offset") ?? 0);
   const offset =
     !epochChanged && Number.isSafeInteger(parsedOffset) && parsedOffset > 0
@@ -66,6 +75,7 @@ export function ArticlesPage() {
   if (q) server.set("q", q);
   if (status) server.set("status", status);
   if (verdict) server.set("verdict", verdict);
+  if (needsPerson) server.set("needs_human_check", needsPerson);
   if (category !== "all") server.set("category", category);
   const { data, loading, refreshing, error, refresh, fresh } = useArticles(
     server.toString(),
@@ -147,6 +157,9 @@ export function ArticlesPage() {
             {VERDICTS.map((v) => <option key={v} value={v}>{verdictLabel(v)}</option>)}
           </select>
         </label>
+        <NeedsPersonFilter value={needsPerson}
+          count={data?.needs_human_check_count ?? 0}
+          onChange={(value) => update("needs_human_check", value)} />
         <label>
           Category
           <select value={category}

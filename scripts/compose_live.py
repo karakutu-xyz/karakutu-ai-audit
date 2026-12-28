@@ -1,7 +1,7 @@
-"""Select the optional wallet secret without exposing host metadata to the API.
+"""Select optional search and wallet configuration without exposing host metadata.
 
 Compose still loads runtime settings itself. Use the same literal .env grammar as
-local tooling solely to select the override; caller environment wins, even empty.
+local tooling to select the profile/override; caller environment wins, even empty.
 """
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ def main():
     try:
         values = read_settings(Path('.env')) if Path('.env').is_file() else {}
         wallet = os.environ.get('ARCHIVE_WALLET_PATH', values.get('ARCHIVE_WALLET_PATH', ''))
+        search = os.environ.get('SEARCH_PROVIDER', values.get('SEARCH_PROVIDER', 'disabled'))
         args = sys.argv[1:]
         check = args[-1:] == ['--check']
         if wallet and (check or 'up' in args or 'run' in args):
@@ -36,8 +37,15 @@ def main():
     # Make places a separator between Compose options and the service command.
     split = args.index('--')
     files = ['-f', 'compose.wallet.yaml'] if wallet else []
+    # CLI profiles replace COMPOSE_PROFILES, so carry its effective entries forward.
+    profiles = []
+    if search == 'searxng':
+        configured = os.environ.get('COMPOSE_PROFILES', values.get('COMPOSE_PROFILES', ''))
+        selected = [profile.strip() for profile in configured.split(',') if profile.strip()]
+        for profile in dict.fromkeys([*selected, 'searxng']):
+            profiles.extend(['--profile', profile])
     raise SystemExit(subprocess.call(
-        ['docker', 'compose', *args[:split], *files, *args[split + 1:]]))
+        ['docker', 'compose', *args[:split], *files, *profiles, *args[split + 1:]]))
 
 
 if __name__ == '__main__':

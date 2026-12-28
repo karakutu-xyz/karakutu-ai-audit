@@ -1,3 +1,4 @@
+import { NeedsPerson, NeedsPersonFilter } from "../components/NeedsPerson";
 import { useLayoutEffect, type MouseEvent } from "react";
 import { useApi, useQueue, useRuns } from "../api/hooks";
 import { Link, navigate, useRoute, useScrollRestoration } from "../router";
@@ -67,7 +68,9 @@ function RunRow({ run, back, onStopped }: {
       </td>
       <td>{originLabel(run)}</td>
       <td>
-        {run.status === "cancelled" ? "—" : <VerdictChip verdict={run.verdict} />}
+        {run.status === "cancelled" ? "—"
+          : <VerdictChip verdict={run.verdict} status={run.status} />}
+        <NeedsPerson item={run} />
       </td>
       <td>
         <div className="run-row-controls">
@@ -111,7 +114,10 @@ export function RunsPage({
     ? query.get("status")!
     : "";
   const workflow = query.get("workflow_id") ?? "";
-  const filtered = !!((!benchmark && origin) || verdict || status || workflow);
+  const filtered = !!((!benchmark && origin) || verdict || status || workflow
+    || query.has("needs_human_check"));
+  const needsPerson = ["true", "false"].includes(query.get("needs_human_check") ?? "")
+    ? query.get("needs_human_check")! : "";
   const parsedOffset = Number(query.get("offset") ?? 0);
   const offset =
     !epochChanged && Number.isSafeInteger(parsedOffset) && parsedOffset > 0
@@ -125,6 +131,7 @@ export function RunsPage({
   }
   if (status) server.set("status", status);
   if (verdict) server.set("verdict", verdict);
+  if (needsPerson) server.set("needs_human_check", needsPerson);
   if (workflow) server.set("workflow_id", workflow);
 
   const { data, loading, refreshing, error, refresh, fresh } = useRuns(
@@ -237,6 +244,9 @@ export function RunsPage({
             ))}
           </select>
         </label>
+        <NeedsPersonFilter value={needsPerson}
+          count={data?.needs_human_check_count ?? 0}
+          onChange={(value) => update("needs_human_check", value)} />
         <label>
           Status
           <select

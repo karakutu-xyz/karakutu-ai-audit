@@ -195,7 +195,7 @@ def test_demo_list_filters_detail_and_sql_projection(tmp_path):
         event.listen(client.app.state.store.engine, "before_cursor_execute", capture)
         client.get("/api/articles")
         event.remove(client.app.state.store.engine, "before_cursor_execute", capture)
-        assert len(statements) == 2
+        assert len(statements) == 4  # Alert count, total, rows, retry metadata.
         assert not any("runs.input" in s or "runs.output" in s or "runs.steps" in s for s in statements)
         assert any("row_number() OVER" in s for s in statements)
 
@@ -379,6 +379,88 @@ def test_store_checks_in_progress_without_api_lock(tmp_path, database_url):
     store.close()
 
 
+@pytest.mark.parametrize("status", ["queued", "running", "succeeded", "failed", "cancelled"])
+def test_refresh_with_existing_run_preserves_article(database_url, status):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        url = "https://paper.example/fiction-1"
+        store.import_articles([{"article_id": 1, "url": url, "title": "Invented listing"}])
+        identity = {"expected_url": url, "expected_archive_id": "1"}
+        record = ArticleRecord(id=1, url=url, title="Invented saved title",
+                               news_text="Invented saved prose.")
+        assert store.fill_article("ka-1", record, refresh=True, **identity)
+        run = store.create_run(workflow_id="wf_test", category="live", origin="article",
+                               input={}, article_ref="ka-1")
+        store._update(run["id"], status=status)
+        before = store.article("ka-1")
+        with Session(store.engine) as session:
+            saved_at = session.get(ArticleRow, "ka-1").updated_at
+        record = ArticleRecord(id=1, url=url, language_code="tr", versions=[{
+            "title": "Invented newer title", "news_text": "Invented newer prose.",
+            "check_date": 2, "content_hash": "fiction-2"}],
+            checks={"entries": [{"status": 404, "check_date": 2}]})
+        assert store.fill_article("ka-1", record, refresh=True, **identity) is True
+        assert store.article("ka-1") == before
+        assert store.run(run["id"])["input"] == run["input"]
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, "ka-1").updated_at == saved_at
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "cancelled"])
+@pytest.mark.parametrize("origin", ["article", "api", "webhook", "poll"])
+def test_poll_submission_rejects_previous_run(database_url, status, origin):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        ref = add_article(store, url="https://paper.example/fiction-1", category="live")
+        run = store.create_run(workflow_id="wf_test", category="live", origin=origin,
+                               input={}, article_ref=ref)
+        store._update(run["id"], status=status)
+        with pytest.raises(ArticleStoreError) as caught:
+            store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                             input={}, article_ref=ref)
+        assert caught.value.code == "article_has_run"
+        assert store.article(ref)["run_count"] == 1
+        manual = store.create_run(workflow_id="wf_test", category="live", origin="article",
+                                  input={}, article_ref=ref)
+        assert manual["origin"] == "article" and store.article(ref)["run_count"] == 2
+    finally:
+        store.close()
+
+
+def test_import_keeps_snapshot_title_until_url_changes(database_url, monkeypatch):
+    store = Store(database_url)
+    try:
+        url = "https://paper.example/fiction-1"
+        item = {"article_id": 1, "url": url, "title": "Invented listing title"}
+        store.import_articles([item])
+        record = ArticleRecord(id=1, url=url, versions=[{
+            "title": "Invented version title", "news_text": "Invented version prose.",
+            "check_date": 1, "content_hash": "fiction-1"}])
+        assert store.fill_article("ka-1", record, expected_url=url,
+                                  expected_archive_id="1", refresh=True)
+        before = store.article("ka-1")
+        with Session(store.engine) as session:
+            saved_at = session.get(ArticleRow, "ka-1").updated_at
+        monkeypatch.setattr("audit.db.now", lambda: "2030-01-01T00:00:00+00:00")
+        counts = store.import_articles([item])
+        assert counts["skipped"] == 1 and counts["updated"] == 0
+        assert store.article("ka-1") == before
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, "ka-1").updated_at == saved_at
+        moved = {**item, "url": "https://paper.example/fiction-2"}
+        assert store.import_articles([moved])["updated"] == 1
+        article = store.article("ka-1")
+        assert article["title"] == item["title"] and article["snapshot"] is None
+        with Session(store.engine) as session:
+            assert session.get(ArticleRow, "ka-1").updated_at != saved_at
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("path", ["/api/articles/import", "/api/articles/missing/audit"])
 def test_article_writes_auth_and_origin_guards(tmp_path, path, database_url):
     with TestClient(create_app(settings(tmp_path, database_url=database_url, api_auth_token=TOKEN), FakeEngine())) as client:
@@ -398,7 +480,7 @@ class FakeArchive:
     def __init__(self, fail=False):
         self.fail, self.calls = fail, []
 
-    async def audits_created_between(self, start, end):
+    async def audits_created_between(self, start, end, **kwargs):
         self.calls.append(("list", start, end))
         item = {"article_id": 42, "url": "https://paper.example/archived", "title": "Fictional archive story",
                 "newspaper": {"display_name": "Fictional Wire"}, "publish_date": "2026-11-03T00:00:00Z"}
@@ -632,7 +714,8 @@ def test_import_updates_metadata_and_keeps_existing_run_identity(tmp_path, datab
     run = store.create_run(workflow_id="wf_test", category="benchmark", origin="benchmark", input=BODY)
     original = store.article(run["article_ref"])
     items = [{"article_id": 52, "url": BODY["removed_article"]["url"], "title": "Fictional archive title", "newspaper": "Fictional Wire"}]
-    assert store.import_articles(items) == {"imported": 0, "updated": 1, "skipped": 0}
+    assert store.import_articles(items) == {
+        "imported": 0, "updated": 1, "skipped": 0, "decisions_changed": 0}
     article = store.article(run["article_ref"])
     assert article["ref"] == original["ref"] and article["category"] == "benchmark"
     assert article["content"] == original["content"] and article["title"] == original["title"]
@@ -690,7 +773,7 @@ def test_migration_batches_metadata_and_links_for_two_thousand_runs(tmp_path):
             MIGRATIONS[3][1](connection)
         finally:
             event.remove(connection, "before_cursor_execute", capture)
-    store = Store(f"sqlite:///{path}", migrations=[*MIGRATIONS[:3], (4, migrate)])
+    store = Store(f"sqlite:///{path}", migrations=[*MIGRATIONS[:3], (4, migrate), *MIGRATIONS[4:]])
     try:
         assert len(statements) < 100  # Batch statements, well below two per run.
         content_reads = [params for sql, params, _many in statements
@@ -722,7 +805,8 @@ def test_migration_batches_metadata_and_links_for_two_thousand_runs(tmp_path):
 def test_archive_identity_merges_url_article_and_refills_after_url_change(tmp_path, database_url):
     engine = FakeEngine()
     engine.archive = FakeArchive()
-    with TestClient(create_app(settings(tmp_path, database_url=database_url), engine)) as client:
+    with TestClient(create_app(settings(
+            tmp_path, database_url=database_url, poll_interval_minutes=0), engine)) as client:
         store = client.app.state.store
         workflow(store)
         assert client.post("/api/articles/import").json()["imported"] == 1
@@ -736,7 +820,7 @@ def test_archive_identity_merges_url_article_and_refills_after_url_change(tmp_pa
         old_input = store.run(archived_run["id"])["input"]
         assert store.import_articles([{"article_id": 42, "url": new_url,
             "title": "Fictional refreshed title", "newspaper": "Fictional Wire"}]) == {
-                "imported": 0, "updated": 1, "skipped": 0}
+                "imported": 0, "updated": 1, "skipped": 0, "decisions_changed": 0}
         article = store.article("ka-42")
         assert article["url"] == new_url and article["run_count"] == 2
         assert article["content"] == "" and article["snapshot"] is None
@@ -926,6 +1010,40 @@ def test_stale_archive_fill_after_concurrent_url_change_is_dropped(tmp_path, dat
         assert client.get("/api/articles/ka-42").json()["content"] == FICTION
 
 
+@pytest.mark.parametrize("text", ["", " \t\n", "Invented updated prose."])
+@pytest.mark.parametrize("versions", [False, True])
+@pytest.mark.parametrize("record_text", ["", "Invented record prose."])
+def test_refresh_preserves_saved_text_when_newest_is_blank(
+        database_url, text, versions, record_text):
+    store = Store(database_url)
+    try:
+        url = "https://paper.example/fictional-refresh"
+        store.import_articles([{"article_id": 42, "url": url}])
+        identity = {"expected_url": url, "expected_archive_id": "42"}
+        record = ArticleRecord(id=42, url=url, news_text="Invented saved prose.")
+        assert store.fill_article("ka-42", record, **identity)
+        newest = {"title": "Invented newest title", "news_text": text, "check_date": 2}
+        record = ArticleRecord(id=42, url=url, title=newest["title"],
+            news_text=record_text if versions else text,
+            versions=[{"news_text": "Ignored older prose.", "check_date": 1}, newest]
+            if versions else [], checks={"entries": [{"status": 404, "check_date": 2}]})
+        assert store.fill_article("ka-42", record, refresh=True, **identity)
+        refreshed = store.article("ka-42")
+        expected = record_text if versions and not text.strip() else text
+        assert refreshed["content"] == (expected if expected.strip() else "Invented saved prose.")
+        assert refreshed["title"] == "Invented newest title"
+        assert refreshed["removed_at"] == "1970-01-01T00:00:02+00:00"
+        assert len(refreshed["snapshot"]["versions"]) == (2 if versions else 0)
+        # A first fill also falls back to the record body when the newest is blank.
+        store.import_articles([{"article_id": 43, "url": url + "-first"}])
+        record.id = 43
+        assert store.fill_article("ka-43", record, expected_url=url + "-first",
+                                  expected_archive_id="43")
+        assert store.article("ka-43")["content"] == expected
+    finally:
+        store.close()
+
+
 def test_fill_article_rejects_a_different_archive_record(tmp_path, database_url):
     store = Store(database_url)
     try:
@@ -944,7 +1062,7 @@ def test_archive_nul_characters_are_dropped_before_any_write(tmp_path, database_
     # PostgreSQL rejects NUL in text and JSON; one bad archive item must not roll back the
     # whole import or leave an article without text. Both backends store the same values.
     class NulArchive(FakeArchive):
-        async def audits_created_between(self, start, end):
+        async def audits_created_between(self, start, end, **kwargs):
             item = {"article_id": 42, "url": "https://paper.example/archived",
                     "title": "Fictional\x00 archive story", "newspaper": {"display_name": "Fictional\x00 Wire"},
                     "publish_date": "2026-11-03T00:00:00Z"}
@@ -1063,7 +1181,7 @@ def test_only_one_archive_import_runs_at_a_time(tmp_path, database_url):
     started, release = threading.Event(), threading.Event()
 
     class SlowArchive(FakeArchive):
-        async def audits_created_between(self, start, end):
+        async def audits_created_between(self, start, end, **kwargs):
             started.set()
             while not release.is_set():
                 await asyncio.sleep(0.01)
@@ -1114,3 +1232,33 @@ def test_model_failures_keep_their_wording():
     step = summarize_run({"status": "failed", "verdict": None, "steps": [failed]})["steps"][2]
     assert step["line"] == "Stage did not complete: the analysis model failed."
     assert step["outcome"] == "inconclusive"
+
+
+def test_polling_projection_never_loads_run_payloads(tmp_path):
+    store = Store(f"sqlite:///{tmp_path}/projection.sqlite3")
+    try:
+        workflow(store)
+        add_article(store, ref="ka-1", archive_id="1", category="live")
+        run = store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                               input={}, article_ref="ka-1")
+        store.fail_run(run["id"], "audit_failed")
+        statements = []
+
+        def capture(conn, cursor, statement, params, context, many):
+            statements.append(statement)
+
+        event.listen(store.engine, "before_cursor_execute", capture)
+        article = store.article_for_polling("ka-1")
+        assert len(statements) == 1 and "runs" not in statements[0]
+        assert set(article) == {"ref", "url", "category", "archive_id", "content"}
+        statements.clear()
+        store.automatic_attempt_allowed("ka-1")
+        assert statements
+        assert all(f"runs.{column}" not in sql for sql in statements
+                   for column in ("input", "output", "steps", "error"))
+        assert all(f"articles.{column}" not in sql for sql in statements
+                   for column in ("content", "snapshot"))
+        event.remove(store.engine, "before_cursor_execute", capture)
+        assert store.article_for_polling("ka-missing") is None
+    finally:
+        store.close()

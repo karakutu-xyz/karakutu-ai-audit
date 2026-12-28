@@ -11,7 +11,7 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
 | --- | --- |
 | Test mode in Docker | Docker with Compose 2.24 or newer and `make` |
 | Live mode in Docker | The same, Python 3 and a reachable OpenAI-compatible chat model |
-| Local development | Python 3.11, uv and Node 22+; Docker Compose for live search |
+| Local development | Python 3.11, uv and Node 22+; Docker Compose only for optional SearXNG |
 | Tilt hot reload | The local tools above, Docker Compose and Tilt |
 
 ## From test mode to a real audit
@@ -49,10 +49,12 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    `make dev` instead uses `MODEL_BASE_URL`, which defaults to
    `http://127.0.0.1:1234/v1`. For another OpenAI-compatible server use
    `MODEL_PROVIDER=openai_compatible`; see [Hosted model providers](#hosted-model-providers).
-   After startup, `GET /api/status` reports `model_enabled` and `model_name`;
-   this reports configuration, not ongoing model reachability.
+   After startup, `GET /api/status` reports `model_enabled`, `model_name` and
+   current readiness in `model_state` (see [Data and API](data-and-api.md#api)).
 
-3. **Configure and start live mode.** Create settings if needed:
+3. **Configure and start live mode.** Build the live stack from a permanent
+   checkout, never a temporary folder: search reads `./searxng` at run time, so
+   cleaning that folder breaks it after a restart. Create settings if needed:
 
    ```sh
    make env
@@ -76,7 +78,10 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    ```
 
    Open http://localhost:2201. **Live** appears in the top bar. The API is at
-   http://localhost:2200; SearXNG is at http://localhost:2202. All bind to
+   http://localhost:2200. With `SEARCH_PROVIDER=searxng`, `make live` enables the
+   `searxng` Compose profile and starts search at http://localhost:2202; API-only
+   providers leave it off. Manual Compose starts need `--profile searxng` to
+   enable search. All bind to
    loopback by default. `make live` rebuilds the images and recreates containers
    with changed `.env` values; `docker compose restart` does not reload them.
    `make logs` follows API logs and `make down` stops the stack.
@@ -107,6 +112,21 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    must be able to read the wallet; do not make it world-readable. See
    [archive configuration](configuration.md#archive-read-state).
 
+   To point the stack at another archive for a while, such as a development
+   server, pass the address when starting instead of editing `.env`:
+   `ARCHIVE_BASE_URL=https://archive.example/api PROJECT=archive-dev make live`.
+   Use a separate project so it has its own data volume; each database binds to
+   the first archive address it syncs. The calling shell's value wins over `.env`.
+   Both projects publish the same ports, so stop the running one first with
+   `make down` (add its `PROJECT=` when it is not the default). To go back, run
+   `PROJECT=archive-dev make down`, then `make live` with the original project
+   (the default if omitted).
+   `make backup` and `make restore` restart the API, so keep the same
+   `ARCHIVE_BASE_URL` and `PROJECT` settings in their calling shell too.
+   The client
+   reads both the older (0.2.81-beta) and the newer (0.2.92-beta) archive API
+   versions; see [archive import](data-and-api.md#read-only-archive-import-and-detail-enrichment).
+
    In `GET /api/status` (with a bearer token when configured),
    `archive_reads_enabled` indicates that an endpoint is configured and
    `archive` reports its state, including `ok` or
@@ -121,12 +141,15 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    never polls. Settings shows polling, auto-audit and the last cycle's counts.
 
    Auto-audit is off by default. Set `AUTO_AUDIT_ENABLED=true` to queue first
-   audits of live archive articles with no previous run. This makes real model
-   and search calls per article when those integrations are configured. Set
+   audits of live archive articles and retry failed automatic audits at +1 h,
+   +24 h and +48 h from the first failure (at least one hour after the latest
+   failure). After four failed attempts the article stays failed on our side.
+   A manual run is always possible and ends the automatic schedule. This makes
+   real model and search calls when those integrations are configured. Set
    `AUTO_AUDIT_MAX_PER_POLL` (default 5, range 1–50) to cap new work per cycle;
    queued/running auto-audits subtract from that budget so the backlog stays at
-   most N. A paused queue prevents automatic submissions. Failed, stopped and
-   interrupted attempts require a manual re-run.
+   most N. A paused queue prevents automatic submissions. Stopped attempts and
+   failed manual audits require a manual re-run.
 
 6. **Audit an article.** Open an imported article and choose **Run first audit**
    (or **Re-run audit**). If a token is configured, enter it under
@@ -151,14 +174,15 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    calls. The article and full run pages use the details route. See
    [review a saved run](workflow.md#review-a-saved-run).
 
-9. **Check search quality.** Bundled SearXNG uses the image's default engines
-   plus mwmbl. Big providers such as Bing and Yandex stay off because queries
-   describe removed news; see [Web search engines](workflow.md#web-search-engines).
-   `GET /api/status` can report `search: degraded` when a query yields no usable
-   hits and reports unresponsive engines. Settings shows **Search** as
-   “SearXNG · reachable, but its search engines are not answering (blocked or
-   rate-limited)”. Web evidence may be missing, which can leave more results
-   `INCONCLUSIVE`. Retry after the engines recover.
+9. **Choose and check search.** Search defaults to `disabled`. Choose one of
+   `brave`, `mojeek` or `staan` and supply its account key in protected `.env`;
+   Staan also needs its trial endpoint and its contract is unconfirmed. Optional
+   `searxng` searches mwmbl only, whose Turkish coverage is limited. API providers
+   serialize requests and enforce a durable monthly cap (1000 by default).
+   Status/Settings never spend a paid search: `unchecked` lasts until a query,
+   `rejected` covers refusals/breaker state, and `capped` means no monthly quota
+   remains. Search failure can leave more results `INCONCLUSIVE`. See
+   [provider privacy and search behavior](workflow.md#web-search-engines).
 
 10. **Run a second stack if needed.** Give it a distinct project and three
     unused ports, and use the same values when stopping it:
@@ -203,7 +227,8 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
       image, the publisher is blocking this fetch environment itself. See
       [Outbound fetches and bot challenges](deploy-docker.md#outbound-fetches-and-bot-challenges).
     - For degraded search, see step 9. For an unreachable search service, check
-      SearXNG and its configured URL; a refused request may mean JSON output is off.
+      the selected provider and credentials. For SearXNG, check its configured
+      URL and JSON output; for an API, check quota and wait for breaker cooldown.
     - An article audit 404 means the saved article was not found; refresh the
       Articles list. The token message is resolved in step 4. For HTTP 422
       `article_has_no_content`, fix archive access and retry as in steps 5–6.
@@ -307,7 +332,8 @@ then **Use a synthetic example**. It remains a benchmark, not a live article aud
 
 [Configuration](configuration.md) and [`.env.example`](../.env.example) explain all
 variables, defaults and requirements. With no file the API defaults to live with
-model and search disabled; the example enables them for local live use. Test mode
+model and search disabled; the example enables the model for local live use
+and leaves search disabled until a provider is deliberately selected. Test mode
 ignores all integration settings. Compose always selects test/live explicitly.
 
 ### Hosted model providers

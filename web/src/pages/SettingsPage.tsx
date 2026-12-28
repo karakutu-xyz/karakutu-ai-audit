@@ -1,5 +1,8 @@
-import { useState } from "react";
-import type { ArchiveState, PollingStatus, PollHistoryReason, SearchState } from "../types";
+import { archiveLabels, pollReasons } from "../features/polling/reasons";
+import { useEffect, useRef, useState } from "react";
+import type {
+  PollCycleGap, PollGap, PollGapCause, PollingStatus, SearchState,
+} from "../types";
 import { date } from "../format";
 import { useApi, useServiceStatus, useWorkflow } from "../api/hooks";
 import { useRoute, Link, useScrollRestoration } from "../router";
@@ -10,38 +13,48 @@ import { Loading } from "../components/Loading";
 import { PollingControls } from "../features/polling/PollingControls";
 import { WorkflowView } from "../features/workflow/WorkflowView";
 
-const archiveLabels: Record<ArchiveState, string> = {
-  disabled: "Disabled · classification catalog and related-removal evidence unavailable",
-  unchecked: "Not checked yet",
-  ok: "OK",
-  wallet_missing: "Archive wallet not found",
-  wallet_unreadable: "Archive wallet cannot be read",
-  auth_unavailable: "Archive sign-in failed",
-  unreachable: "Archive unreachable",
-  rejected: "Archive refused the request",
-};
-
 const searchLabels: Record<SearchState, string> = {
   disabled: "Disabled",
-  unchecked: "SearXNG · not checked yet",
-  ok: "SearXNG · reachable",
-  unreachable: "SearXNG · unreachable at the configured SEARXNG_URL",
-  rejected: "SearXNG · refused the request (is JSON output enabled?)",
-  degraded: "SearXNG · reachable, but its search engines are not answering (blocked or rate-limited)",
+  unchecked: "Search · not checked yet",
+  ok: "Search · reachable",
+  unreachable: "Search · down (not reachable)",
+  rejected: "Search · refused the request",
+  capped: "Search · monthly cap reached",
+  degraded: "Search · reachable, but its search engines are not answering (blocked or rate-limited)",
 };
 
-const pollReasons: Record<PollHistoryReason, string> = {
-  ...archiveLabels,
-  archive_error: "Archive read failed",
-  archive_incomplete: "Archive listing incomplete (legacy)",
-  unknown_reason: "Unknown saved reason",
-  archive_page_failed: "Archive page read failed",
-  archive_page_malformed: "Archive page malformed",
-  archive_page_cap: "Archive page limit reached",
-  poll_error: "Polling failed",
-  import_in_progress: "Import in progress",
-  queue_paused: "Queue paused",
+const gapCauses: Record<PollGapCause, string> = {
+  lookback: "paused longer than the lookback",
+  page_cap: "archive page limit reached",
 };
+
+const DAY_MS = 86_400_000;
+const IMPORT_MAX_DAYS = 90;
+
+/** Days an Articles Import must reach back to cover a gap's start. */
+export function importDays(from: string, now = Date.now()) {
+  return Math.max(1, Math.ceil((now - new Date(from).getTime()) / DAY_MS));
+}
+
+function gapRange(gap: PollCycleGap) {
+  return `${date(gap.from)} to ${date(gap.to)}`;
+}
+
+/** One line for every open gap: where sync did not read, and how to fill it. */
+export function gapNotice(gaps: PollGap[], now = Date.now()) {
+  const oldest = gaps.reduce((first, gap) =>
+    new Date(gap.from) < new Date(first.from) ? gap : first);
+  const days = importDays(oldest.from, now);
+  const target = gaps.length === 1 ? "it" : "them";
+  const advice = days <= IMPORT_MAX_DAYS
+    ? `Import ${days} days on Articles to fill ${target}.`
+    : `Import on Articles reaches back at most ${IMPORT_MAX_DAYS} days.`;
+  if (gaps.length > 1) {
+    return `${gaps.length} gaps, oldest ${date(oldest.from)}. ${advice}`;
+  }
+  const causes = oldest.causes.map((cause) => gapCauses[cause]).join(" and ");
+  return `Not read: ${gapRange(oldest)}${causes ? ` (${causes})` : ""}. ${advice}`;
+}
 
 function lastPoll(polling: PollingStatus) {
   const last = polling.last;
@@ -57,10 +70,23 @@ function lastPoll(polling: PollingStatus) {
 export function SettingsPage() {
   const { token, setToken } = useApi();
   const { status, error, retry } = useServiceStatus();
-  const { query } = useRoute();
+  const { query, navigation } = useRoute();
   const version = query.get("workflow_id") || undefined;
   const workflow = useWorkflow(version);
   const [connectionOpen, setConnectionOpen] = useState(false);
+  const hasStatus = status !== null;
+  const pollingAnchor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasStatus || navigation.kind === "popstate"
+      || pollingAnchor.current === navigation.key
+      || new URL(navigation.href).hash !== "#polling") return;
+    // Wait for the polling section and the shell's page-navigation scroll.
+    const timer = window.setTimeout(() => {
+      document.getElementById("polling")?.scrollIntoView();
+      pollingAnchor.current = navigation.key;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [hasStatus, navigation]);
   useScrollRestoration(
     !!error || !!workflow.error || (!!status && !!workflow.data),
   );
@@ -93,7 +119,11 @@ export function SettingsPage() {
             },
             {
               label: "Model",
-              value: status.model_enabled ? status.model_name : "Disabled",
+              value: !status.model_enabled
+                ? "Disabled"
+                : status.model_state === "unavailable"
+                  ? "Not reachable · audits are refused until the model answers"
+                  : status.model_name,
             },
             { label: "Provider", value: status.model_provider },
             { label: "Response format", value: status.response_format },
@@ -112,10 +142,15 @@ export function SettingsPage() {
               label: "Auto-audit",
               value: status.polling.auto_audit_enabled
                 ? `On (up to ${status.polling.auto_audit_max_per_poll} per poll)`
-                : "Off",
+                : status.polling.auto_audit_pause_reason === "repeated_run_failures"
+                  ? "Off · switched itself off after three failed audits in a row"
+                  : "Off",
             },
             { label: "Sync lookback", value: `${status.polling.lookback_days} days` },
             { label: "Last poll", value: lastPoll(status.polling) },
+            ...(status.polling.gaps.length
+              ? [{ label: "Sync gap", value: gapNotice(status.polling.gaps) }]
+              : []),
             {
               label: "Prompts editable via API",
               value: status.prompts_editable
@@ -126,7 +161,8 @@ export function SettingsPage() {
           ]}
         />
       )}
-      {status && <PollingControls polling={status.polling} mode={status.mode} />}
+      {status && <PollingControls polling={status.polling} mode={status.mode}
+        modelUnavailable={status.model_enabled && status.model_state === "unavailable"} />}
       {status && status.polling.history.length > 0 && (
         <section className="ruled-section" aria-labelledby="sync-history-title">
           <h2 id="sync-history-title">Sync history</h2>
@@ -143,6 +179,7 @@ export function SettingsPage() {
                   <td>{date(cycle.finished_at)}</td>
                   <td>{cycle.outcome === "ok" ? "OK" : "Skipped"}
                     {cycle.reason && ` · ${pollReasons[cycle.reason]}`}
+                    {cycle.gap && ` · Gap ${gapRange(cycle.gap)}`}
                     {cycle.history_error && " · History could not be saved"}</td>
                   <td>{cycle.found}</td><td>{cycle.new}</td>
                   <td>{cycle.updated}</td><td>{cycle.queued}</td>

@@ -335,7 +335,7 @@ async def test_prompt_keeps_budgeted_pages_and_adds_rewrite_on_each_retry(
         ))
 
     async def gather(*args, **kwargs):
-        return [], 0, 0
+        return [], 0, 0, False
 
     async def fetch_new(*args):
         return FetchOutcome()

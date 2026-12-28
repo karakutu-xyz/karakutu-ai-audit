@@ -1,3 +1,4 @@
+import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
 import { useApi, useArticle, useRun } from "../api/hooks";
 import { ApiError, auditArticle, articleAuditError, withheldRunId } from "../api/client";
@@ -10,6 +11,7 @@ import {
   pending,
   shortWorkflow,
 } from "../format";
+import { RetryState, RetryNote } from "../components/RetryState";
 import { VerdictChip } from "../components/VerdictChip";
 import { StatusChip } from "../components/StatusChip";
 import { StopRunButton } from "../components/StopRunButton";
@@ -24,7 +26,7 @@ import { externalUrl, originalIsDead } from "../features/steps/evidenceSummary";
 import type { ArticleRun } from "../types";
 
 export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
-  const { token, epoch, articlesCache } = useApi();
+  const { token, epoch, articlesCache, status } = useApi();
   const resource = useArticle(articleRef);
   const { data: article, loading, refreshing, error, refresh, setData } = resource;
   const latest = article?.runs[0];
@@ -81,7 +83,9 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
         label: null, summary: null,
       };
       setData({
-        ...article, latest_run_id: accepted.id, latest_run_status: history.status,
+        ...article, retry: null, needs_human_check: result.needs_human_check,
+        needs_human_check_reasons: [], latest_run_id: accepted.id,
+        latest_run_status: history.status,
         latest_verdict: history.verdict, latest_run_at: history.created_at,
         status: pending(accepted.status) ? "in_progress"
           : accepted.status === "failed" || accepted.status === "cancelled"
@@ -146,12 +150,22 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                   </>
                 ) : summary ? (
                   <>
-                    {latest.status === "cancelled"
-                      ? <span className="chip status-chip">
-                          {summary.verdict_label}
-                        </span>
-                      : <VerdictChip verdict={summary.verdict} />}
+                    {latest.verdict && !article.retry
+                      && <ExperimentalResult workflowId={latest.workflow_id} />}
+                    {article.retry ? <RetryState retry={article.retry} />
+                      : latest.status === "cancelled"
+                        ? <span className="chip status-chip">
+                            {summary.verdict_label}
+                          </span>
+                        : <VerdictChip verdict={(run ?? latest).verdict}
+                            status={(run ?? latest).status} />}
                     <h2 className="verdict-headline">{summary.headline}</h2>
+                    {article.retry && <RetryNote retry={article.retry}
+                      reason={typeof run?.output?.findings === "string"
+                        ? run.output.findings : run?.error?.message}
+                      status={status} />}
+                    {(run?.needs_human_check ?? article.needs_human_check)
+                      && <PersonCallout />}
                     {summary.sentences.map((sentence, index) => (
                       <p className="findings" key={index}>{sentence}</p>
                     ))}
@@ -201,7 +215,8 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                   // Show the stopped run at once, then reload the article and its list entry.
                   if (run && stopped) detail.setData({
                     ...run, ...stopped.run, verdict: stopped.verdict,
-                    output: null, summary: null,
+                    output: null, summary: null, needs_human_check: false,
+                    needs_human_check_reasons: [],
                     error: null,
                   });
                   detail.refresh();
@@ -210,9 +225,11 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                 }}
               />
             )}
-            <p className="help">{latest
-              ? "Starts a new run; earlier runs stay in history."
-              : "Runs the audit with the current workflow."}</p>
+            <p className="help">{article.retry?.state === "scheduled"
+              ? "Starts a new run and stops the automatic retries; " +
+                "earlier runs stay in history."
+              : latest ? "Starts a new run; earlier runs stay in history."
+                : "Runs the audit with the current workflow."}</p>
             {actionError && <ErrorState message={actionError} />}
             {run ? <Review key={`${run.id}:${epoch}`} run={run}
               token={token} onSaved={detail.setData} /> : latest && detail.loading

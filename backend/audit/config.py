@@ -2,6 +2,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 import ipaddress
+import math
+from urllib.parse import urlsplit
 import os
 import re
 
@@ -200,7 +202,30 @@ def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
     return value
 
 
+def _search_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        raise ValueError(f"Invalid {name}") from None
+
+
+def _search_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except ValueError:
+        raise ValueError(f"Invalid {name}") from None
+
+
 MODEL_STEPS = ("classification", "relevance", "related_removals", "source", "web_search")
+
+
+def _relevance_cutoff() -> float:
+    try:
+        return float(os.getenv("RELEVANCE_CLOSE_CUTOFF", "0.90"))
+    except ValueError:
+        raise ValueError(
+            "RELEVANCE_CLOSE_CUTOFF must be a number greater than 0.5 and at most 1.0"
+        ) from None
 
 
 @dataclass(frozen=True)
@@ -218,6 +243,7 @@ class Settings:
     model_timeout: float = 90
     max_tokens: int = 2048
     temperature: float = 1.0
+    relevance_close_cutoff: float = 0.90
     model_provider: str = "lmstudio"
     thinking_control: str | None = None
     response_format: str | None = None
@@ -228,6 +254,14 @@ class Settings:
     model_name_web_search: str = ""
     search_provider: str = "disabled"
     searxng_url: str = "http://127.0.0.1:2202"
+    brave_search_api_key: str = field(default="", repr=False)
+    mojeek_api_key: str = field(default="", repr=False)
+    staan_api_key: str = field(default="", repr=False)
+    staan_api_url: str = ""
+    search_min_interval_seconds: float = 1.1
+    search_breaker_threshold: int = 3
+    search_breaker_cooldown_seconds: float = 900
+    search_monthly_cap: int = 1000
     archive_base_url: str = ""
     archive_wallet_path: str = ""
     archive_wallet_json: str = ""
@@ -294,8 +328,34 @@ class Settings:
                 raise ValueError("Non-loopback KARAKUTU_BIND_ADDRESS requires API_AUTH_TOKEN")
         if self.api_auth_token and len(self.api_auth_token) < 32:
             raise ValueError("API_AUTH_TOKEN must contain at least 32 characters")
-        if self.search_provider not in {"disabled", "searxng"}:
-            raise ValueError("SEARCH_PROVIDER must be disabled or searxng")
+        if self.search_provider not in {"disabled", "searxng", "brave", "mojeek", "staan"}:
+            raise ValueError("SEARCH_PROVIDER must be disabled, searxng, brave, mojeek or staan")
+        key_name = {"brave": "BRAVE_SEARCH_API_KEY", "mojeek": "MOJEEK_API_KEY",
+                    "staan": "STAAN_API_KEY"}.get(self.search_provider)
+        if key_name and not getattr(self, key_name.lower()).strip():
+            raise ValueError(f"{key_name} is required for SEARCH_PROVIDER {self.search_provider}")
+        if self.search_provider == "staan":
+            try:
+                endpoint = urlsplit(self.staan_api_url)
+                valid = (endpoint.scheme == "https" and endpoint.hostname
+                         and not endpoint.username and not endpoint.password
+                         and not endpoint.query and not endpoint.fragment)
+                endpoint.port
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("STAAN_API_URL is required: use an HTTPS endpoint "
+                                 "without credentials or query")
+        for name in ("search_min_interval_seconds", "search_breaker_cooldown_seconds"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name.upper()} must be finite and at least 0")
+        if type(self.search_breaker_threshold) is not int or self.search_breaker_threshold < 1:
+            raise ValueError("SEARCH_BREAKER_THRESHOLD must be at least 1")
+        if type(self.search_monthly_cap) is not int or self.search_monthly_cap < 0:
+            raise ValueError("SEARCH_MONTHLY_CAP must be at least 0")
+        if not 0.5 < self.relevance_close_cutoff <= 1.0:
+            raise ValueError("RELEVANCE_CLOSE_CUTOFF must be greater than 0.5 and at most 1.0")
         if self.model_provider not in {"lmstudio", "openai_compatible"}:
             raise ValueError("Invalid MODEL_PROVIDER")
         if self.thinking_control is None:
@@ -325,8 +385,12 @@ class Settings:
     def engine_config(self) -> dict:
         return {name: getattr(self, name) for name in (
             "model_enabled", "model_base_url", "model_name", "model_api_key", "model_timeout",
-            "max_tokens", "temperature", "thinking_control", "model_provider", "response_format",
+            "max_tokens", "temperature", "relevance_close_cutoff", "thinking_control",
+            "model_provider", "response_format",
             *("model_name_" + step for step in MODEL_STEPS), "search_provider", "searxng_url",
+            "brave_search_api_key", "mojeek_api_key", "staan_api_key", "staan_api_url",
+            "search_min_interval_seconds", "search_breaker_threshold",
+            "search_breaker_cooldown_seconds", "search_monthly_cap",
             "archive_base_url", "archive_wallet_path", "archive_wallet_json", "record_full_evidence",
         )}
 
@@ -363,10 +427,19 @@ class Settings:
             model_timeout=float(os.getenv("MODEL_TIMEOUT", "90")),
             max_tokens=int(os.getenv("MODEL_MAX_TOKENS", "2048")),
             temperature=float(os.getenv("MODEL_TEMPERATURE", "1.0")),
+            relevance_close_cutoff=_relevance_cutoff(),
             model_provider=os.getenv("MODEL_PROVIDER", "lmstudio"),
             thinking_control=os.getenv("MODEL_THINKING_CONTROL"),
             response_format=os.getenv("MODEL_RESPONSE_FORMAT"),
             **{"model_name_" + step: os.getenv("MODEL_NAME_" + step.upper(), "") for step in MODEL_STEPS},
+            brave_search_api_key=os.getenv("BRAVE_SEARCH_API_KEY", ""),
+            mojeek_api_key=os.getenv("MOJEEK_API_KEY", ""),
+            staan_api_key=os.getenv("STAAN_API_KEY", ""),
+            staan_api_url=os.getenv("STAAN_API_URL", ""),
+            search_min_interval_seconds=_search_float("SEARCH_MIN_INTERVAL_SECONDS", 1.1),
+            search_breaker_threshold=_search_int("SEARCH_BREAKER_THRESHOLD", 3),
+            search_breaker_cooldown_seconds=_search_float("SEARCH_BREAKER_COOLDOWN_SECONDS", 900),
+            search_monthly_cap=_search_int("SEARCH_MONTHLY_CAP", 1000),
             search_provider=os.getenv("SEARCH_PROVIDER", "disabled"),
             searxng_url=os.getenv("SEARXNG_URL", "http://127.0.0.1:2202"),
             archive_base_url=os.getenv("ARCHIVE_BASE_URL", ""),

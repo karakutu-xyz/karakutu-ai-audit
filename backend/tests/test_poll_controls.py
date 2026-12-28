@@ -8,7 +8,7 @@ import pytest
 
 from audit.api import create_app
 from audit.config import Settings
-from audit.db import Store, get_version
+from audit.db import SCHEMA_VERSION, Store, get_version, set_version
 from test_api import FakeEngine
 from test_poller import Archive, runs, service
 
@@ -339,7 +339,7 @@ def test_migration_seven_preserves_sync_state_and_articles(tmp_path):
     for _ in range(2):
         store = Store(url)
         with store.engine.connect() as connection:
-            assert get_version(connection) == 7
+            assert get_version(connection) == SCHEMA_VERSION
         assert store.article("ka-1") is not None
         assert store.poll_status()["last_success_at"] == "2026-11-20T00:00:00+00:00"
         assert store.poll_overrides() == {}
@@ -477,3 +477,194 @@ async def test_controls_during_scheduled_cycle_keep_new_schedule(tmp_path, chang
             release.set()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+PAUSED = "repeated_run_failures"
+
+
+async def pause_auto_audit(app):
+    for _ in range(3):
+        await app.state.poller.record_run_outcome(failed=True)
+    assert not app.state.poller.controls.effective.auto_audit_enabled
+
+
+async def reported_reason(client):
+    return (await client.get("/api/status")).json()["polling"]["auto_audit_pause_reason"]
+
+
+def test_override_reason_shares_the_row_with_its_value(database_url):
+    store = Store(database_url)
+    try:
+        store.update_poll_overrides({"interval_minutes": 9})
+        store.update_poll_overrides({"auto_audit_enabled": False}, reason=PAUSED)
+        assert store.poll_overrides() == {"interval_minutes": 9, "auto_audit_enabled": False}
+        assert store.poll_override_reasons() == {"auto_audit_enabled": PAUSED}
+        # Another setting keeps the reason; rewriting the same value drops it.
+        store.update_poll_overrides({"interval_minutes": 10}, reset=["lookback_days"])
+        assert store.poll_override_reasons() == {"auto_audit_enabled": PAUSED}
+        store.update_poll_overrides({"auto_audit_enabled": False})
+        assert store.poll_overrides()["auto_audit_enabled"] is False
+        assert store.poll_override_reasons() == {}
+    finally:
+        store.close()
+
+
+def test_migration_thirteen_keeps_overrides_without_guessing_a_reason(database_url):
+    store = Store(database_url)
+    store.update_poll_overrides({"auto_audit_enabled": False, "interval_minutes": 9})
+    with store.engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE poll_setting_overrides DROP COLUMN reason")
+        set_version(connection, 12)
+    store.close()
+    for _ in range(2):
+        store = Store(database_url)
+        try:
+            with store.engine.connect() as connection:
+                assert get_version(connection) == SCHEMA_VERSION
+            assert store.poll_overrides() == {"auto_audit_enabled": False,
+                                              "interval_minutes": 9}
+            assert store.poll_override_reasons() == {}
+        finally:
+            store.close()
+    store = Store(database_url)
+    try:
+        store.update_poll_overrides({"auto_audit_enabled": False}, reason=PAUSED)
+        assert store.poll_override_reasons() == {"auto_audit_enabled": PAUSED}
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("action,enabled", [
+    ("off", False), ("on", True), ("reset", True), ("reset_all", True),
+])
+@pytest.mark.parametrize("restart", [False, True])
+async def test_pause_reason_lasts_until_a_person_changes_auto_audit(
+        tmp_path, database_url, action, enabled, restart):
+    options = {"database_url": database_url, "auto_audit_enabled": True}
+    async with service(tmp_path, **options) as (app, _, _), connection(app) as client:
+        assert await reported_reason(client) is None
+        await pause_auto_audit(app)
+        assert await reported_reason(client) == PAUSED
+        if not restart:
+            await change_auto_audit(client, action, enabled)
+    async with service(tmp_path, **options) as (app, _, _), connection(app) as client:
+        if restart:
+            await change_auto_audit(client, action, enabled)
+        saved = (await client.get("/api/polling/settings")).json()
+        assert saved["auto_audit_enabled"]["value"] is enabled
+        assert await reported_reason(client) is None
+        assert app.state.store.poll_override_reasons() == {}
+
+
+async def change_auto_audit(client, action, enabled):
+    # Changing or resetting another setting is not a decision about auto-audit.
+    await client.put("/api/polling/settings", json={"interval_minutes": 11})
+    await client.post("/api/polling/settings/reset", json={"names": ["interval_minutes"]})
+    assert await reported_reason(client) == PAUSED
+    if action in ("on", "off"):
+        response = await client.put("/api/polling/settings",
+                                    json={"auto_audit_enabled": enabled})
+    else:
+        names = ["auto_audit_enabled"] if action == "reset" else []
+        response = await client.post("/api/polling/settings/reset", json={"names": names})
+    assert response.status_code == 200
+    assert response.json()["auto_audit_enabled"]["value"] is enabled
+    assert await reported_reason(client) is None
+
+
+async def test_reset_to_an_off_default_clears_the_pause_reason(tmp_path):
+    async with service(tmp_path) as (app, _, _), connection(app) as client:
+        await client.put("/api/polling/settings", json={"auto_audit_enabled": True})
+        await pause_auto_audit(app)
+        await client.post("/api/polling/settings/reset",
+                          json={"names": ["auto_audit_enabled"]})
+        assert not app.state.poller.controls.effective.auto_audit_enabled
+        assert await reported_reason(client) is None
+
+
+async def test_failed_control_write_keeps_the_pause_reason(tmp_path, monkeypatch):
+    async with service(tmp_path, auto_audit_enabled=True) as (app, _, _):
+        poller, store = app.state.poller, app.state.store
+        await pause_auto_audit(app)
+
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("fabricated write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "update_poll_overrides", fail)
+            for values, reset in (({"auto_audit_enabled": True}, None), ({}, [])):
+                with pytest.raises(RuntimeError):
+                    await poller.update_controls(values, reset)
+                assert not poller.controls.effective.auto_audit_enabled
+                assert poller.status()["auto_audit_pause_reason"] == PAUSED
+        assert store.poll_overrides() == {"auto_audit_enabled": False}
+        assert store.poll_override_reasons() == {"auto_audit_enabled": PAUSED}
+
+
+async def test_failed_pause_write_saves_neither_the_setting_nor_the_reason(database_url, tmp_path):
+    from sqlalchemy import event
+
+    options = {"database_url": database_url, "auto_audit_enabled": True}
+    async with service(tmp_path, **options) as (app, _, _):
+        poller, store = app.state.poller, app.state.store
+        failed = []
+
+        def fail_after_write(_conn, _cursor, statement, _parameters, _context, _many):
+            if "poll_setting_overrides" in statement and statement.startswith("INSERT"):
+                failed.append(statement)
+                raise RuntimeError("fabricated failure after the row was written")
+
+        event.listen(store.engine, "after_cursor_execute", fail_after_write)
+        for _ in range(3):
+            await poller.record_run_outcome(failed=True)
+        event.remove(store.engine, "after_cursor_execute", fail_after_write)
+        assert len(failed) == 1
+        assert poller.controls.effective.auto_audit_enabled
+        assert poller.status()["auto_audit_pause_reason"] is None
+        assert store.poll_overrides() == {} == store.poll_override_reasons()
+        # The next failed run retries and saves both.
+        await poller.record_run_outcome(failed=True)
+        assert store.poll_overrides() == {"auto_audit_enabled": False}
+        assert store.poll_override_reasons() == {"auto_audit_enabled": PAUSED}
+
+
+@pytest.mark.parametrize("change", ["pause", "off", "reset"])
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_cancelled_control_write_leaves_memory_equal_to_storage(
+        tmp_path, monkeypatch, change, write_fails):
+    import threading
+
+    async with service(tmp_path, auto_audit_enabled=True) as (app, _, _):
+        poller, store = app.state.poller, app.state.store
+        if change != "pause":
+            await pause_auto_audit(app)
+        before = (store.poll_overrides(), store.poll_override_reasons())
+        original = store.update_poll_overrides
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(*args):
+            entered.set()
+            assert release.wait(5)
+            if write_fails:
+                raise RuntimeError("fabricated write failure")
+            original(*args)
+
+        monkeypatch.setattr(store, "update_poll_overrides", hold)
+        if change == "pause":
+            poller.consecutive_run_failures = 2
+            action = poller.record_run_outcome(failed=True)
+        else:
+            action = poller.update_controls(
+                *(({"auto_audit_enabled": False},) if change == "off" else ({}, [])))
+        task = asyncio.create_task(action)
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            task.cancel()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        saved = (store.poll_overrides(), store.poll_override_reasons())
+        assert (saved == before) is write_fails
+        assert (poller.controls.overrides, poller.controls.reasons) == saved
+        assert not poller.controls_lock.locked()

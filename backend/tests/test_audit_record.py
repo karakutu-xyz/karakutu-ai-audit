@@ -11,9 +11,10 @@ from types import SimpleNamespace
 from jsonschema import Draft202012Validator
 import pytest
 from pydantic import ValidationError
+from relevance_helpers import answer, logprobs_for
 
 from audit.db import Store
-from audit.domain import Article, AuditRequest, StageName
+from audit.domain import Article, AuditFlag, AuditRequest, StageName, Verdict, needs_human_check
 from audit.engine import AuditEngine
 from audit.provenance import build_workflow
 from audit.record import (
@@ -23,6 +24,47 @@ from audit.record import (
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = ROOT / "docs" / "audit-record.v2.schema.json"
+
+
+HUMAN_CHECK_EXPECTATIONS = {
+    Verdict.LIKELY_LOW_PUBLIC_INTEREST: False,
+    Verdict.NOT_REMOVED: False,
+    Verdict.MOVED: False,
+    Verdict.LIKELY_MOVED: False,
+    Verdict.FOUND_ONLINE: False,
+    Verdict.POSSIBLE_CENSORSHIP: True,
+    Verdict.INCONCLUSIVE: True,
+    Verdict.AUDIT_FAILED: False,
+    None: False,
+}
+
+
+def test_human_check_expectations_cover_every_verdict():
+    assert set(HUMAN_CHECK_EXPECTATIONS) - {None} == set(Verdict)
+
+
+@pytest.mark.parametrize("verdict,expected", HUMAN_CHECK_EXPECTATIONS.items())
+@pytest.mark.parametrize("flags", [None, [], ()])
+@pytest.mark.parametrize("strings", [False, True])
+def test_needs_human_check_without_flags(verdict, expected, flags, strings):
+    value = verdict.value if strings and verdict is not None else verdict
+    assert needs_human_check(value, flags) is expected
+
+
+@pytest.mark.parametrize("verdict", HUMAN_CHECK_EXPECTATIONS)
+@pytest.mark.parametrize("flag", AuditFlag)
+@pytest.mark.parametrize("strings", [False, True])
+@pytest.mark.parametrize("iterable", [list, tuple, iter])
+def test_needs_human_check_with_any_flag(verdict, flag, strings, iterable):
+    value = verdict.value if strings and verdict is not None else verdict
+    flags = iterable([flag.value if strings else flag])
+    assert needs_human_check(value, flags) is True
+
+
+@pytest.mark.parametrize("flags", [None, [], [AuditFlag.SOURCE_DEAD]])
+def test_needs_human_check_rejects_unknown_verdict(flags):
+    with pytest.raises(ValueError):
+        needs_human_check("UNKNOWN_VERDICT", flags)
 
 
 def sha256(text):
@@ -39,6 +81,8 @@ def validator():
 def validate(validator, record):
     validator.validate(json.loads(json.dumps(record, allow_nan=False)))
     assert AuditResult.model_validate(record).model_dump(mode="json", by_alias=True) == record
+    assert record["experimental"] is True
+    assert record["needs_human_check"] is needs_human_check(record["verdict"], record["flags"])
 
 
 def all_keys(value):
@@ -81,7 +125,8 @@ async def stored_audit(tmp_path, engine):
 
 @pytest.fixture
 async def finished_run(tmp_path):
-    return await stored_audit(tmp_path, AuditEngine({}))
+    return await stored_audit(tmp_path, AuditEngine(
+        {"model_enabled": True, "model_name": "fabricated"}, client=FakeClient()))
 
 
 class FakeClient:
@@ -89,14 +134,16 @@ class FakeClient:
         self.chat = SimpleNamespace(completions=self)
 
     async def create(self, **request):
-        assert request["response_format"]["json_schema"]["name"] == "RelevanceResult"
-        data = {"is_relevant": False, "confidence": .9, "reasoning": "Fictional craft inventory."}
-        raw = json.dumps(data)
-        envelope = {"model": "fabricated-served-model", "choices": [{"message": {"content": raw}}]}
+        assert request["response_format"]["json_schema"]["name"] == "RelevanceAnswer"
+        data = answer(False)
+        raw = data.model_dump_json()
+        probabilities = logprobs_for(data, (0.01, 0.01, 0.01))
+        envelope = {"model": "fabricated-served-model", "choices": [
+            {"message": {"content": raw}, "logprobs": probabilities}]}
         return SimpleNamespace(
             model=envelope["model"], usage=SimpleNamespace(model_dump=lambda **kw: {
                 "prompt_tokens": 20, "completion_tokens": 10, "total_tokens": 30}),
-            choices=[SimpleNamespace(message=SimpleNamespace(content=raw))],
+            choices=[SimpleNamespace(message=SimpleNamespace(content=raw), logprobs=probabilities)],
             model_dump=lambda **kw: envelope)
 
     async def close(self):
@@ -117,7 +164,7 @@ async def test_real_engine_record_excludes_private_payloads(tmp_path, validator)
     assert record["record_id"] == run["id"] + ".r0"
     assert record["lineage"] == {"kind": "initial"}
     assert record["schema"] == "karakutu-ai-audit/audit-result"
-    assert record["schema_version"] == "2.0"
+    assert record["schema_version"] == "2.1"
     assert record["notice"] == NOTICE
     assert record["verdict"] == run["output"]["verdict"]
     assert record["findings"] == run["output"]["findings"]
@@ -160,13 +207,14 @@ def test_export_script_writes_and_checks_schema(tmp_path):
     assert execute("--check").returncode != 0
 
 
-async def test_disabled_model_record(finished_run, validator):
-    run, workflow = finished_run
-    record = build_record(run, workflow)
-    validate(validator, record)
-    assert record["verdict"] == "AUDIT_FAILED"
-    assert record["run"]["status"] == "failed"
-    assert record["error"] == run["error"]
+async def test_disabled_model_has_no_record(tmp_path):
+    run, workflow = await stored_audit(tmp_path, AuditEngine({}))
+    result = build_result(run)
+    assert result["verdict"] == "AUDIT_FAILED"
+    assert result["record_id"] is result["lineage"] is None
+    assert result["error"] == run["error"]
+    with pytest.raises(RecordError, match="^not_finished$"):
+        build_record(run, workflow)
 
 
 @pytest.mark.parametrize("change,code", [
@@ -175,7 +223,7 @@ async def test_disabled_model_record(finished_run, validator):
     ({"status": "running"}, "not_finished"),
     ({"status": "cancelled"}, "not_finished"),
     ({"finished_at": None}, "not_finished"),
-    ({"output": None, "error": {"code": "interrupted"}}, "not_finished"),
+    ({"status": "failed", "output": None, "error": {"code": "interrupted"}}, "not_finished"),
     ({"output": None, "error": None}, "no_output"),
 ])
 async def test_refuses_ineligible_runs(finished_run, change, code):
@@ -310,8 +358,8 @@ async def test_evidence_uses_output_details_and_defaults_old_rows(finished_run, 
 
 @pytest.mark.parametrize("status,category,error", [
     ("queued", "live", None), ("running", "live", None),
-    ("cancelled", "live", {"code": "cancelled"}),
-    ("failed", "live", {"code": "interrupted"}),
+    ("cancelled", "live", {"code": "cancelled", "message": "Fixed stop."}),
+    ("failed", "live", {"code": "interrupted", "message": "Fixed interruption."}),
     ("succeeded", "benchmark", None),
 ])
 async def test_results_for_non_records(finished_run, status, category, error):
@@ -319,22 +367,66 @@ async def test_results_for_non_records(finished_run, status, category, error):
     run.update(status=status, category=category, output=None, error=error)
     result = build_result(run)
     assert result["record_id"] is result["lineage"] is result["verdict"] is None
-    assert result["evidence"] is result["findings"] is result["error"] is None
+    assert result["evidence"] is result["findings"] is None
+    assert result["error"] == error
     assert result["stages"] == [] and result["flags"] == []
+    assert result["experimental"] is True
+    assert result["needs_human_check"] is False
 
 
-async def test_error_only_execution_failure_is_a_record(finished_run, validator):
+@pytest.mark.parametrize("verdict,expected", HUMAN_CHECK_EXPECTATIONS.items())
+@pytest.mark.parametrize("flag", [None, *AuditFlag])
+async def test_result_human_check_fields(finished_run, verdict, expected, flag):
+    run, _ = finished_run
+    flags = [flag.value] if flag is not None else []
+    run["output"].update(verdict=verdict.value if verdict is not None else None, flags=flags)
+    result = build_result(run)
+    assert result["experimental"] is True
+    assert result["needs_human_check"] is (True if flag is not None else expected)
+    assert result["needs_human_check"] is needs_human_check(result["verdict"], result["flags"])
+    keys = list(result)
+    start = keys.index("flags")
+    assert keys[start:start + 4] == ["flags", "experimental", "needs_human_check", "findings"]
+
+
+async def test_result_rejects_unknown_verdict(finished_run):
+    run, _ = finished_run
+    run["output"]["verdict"] = "UNKNOWN_VERDICT"
+    with pytest.raises(RecordError, match="^invalid_result$"):
+        build_result(run)
+
+
+@pytest.mark.parametrize("field", ["experimental", "needs_human_check"])
+async def test_human_check_fields_are_required(finished_run, validator, field):
+    record = build_record(*finished_run)
+    del record[field]
+    assert not validator.is_valid(record)
+    with pytest.raises(ValidationError):
+        AuditResult.model_validate(record)
+
+
+async def test_non_experimental_result_is_rejected(finished_run, validator):
+    record = build_record(*finished_run)
+    record["experimental"] = False
+    assert not validator.is_valid(record)
+    with pytest.raises(ValidationError):
+        AuditResult.model_validate(record)
+
+
+@pytest.mark.parametrize("code", ["audit_failed", "interrupted"])
+async def test_failed_execution_has_no_record(finished_run, code):
     run, workflow = finished_run
-    run["output"] = None
-    record = build_record(run, workflow)
-    validate(validator, record)
-    assert record["record_id"] and record["error"]["code"] == "audit_failed"
-    assert record["verdict"] is None and record["stages"] == []
+    run.update(status="failed", output=None, error={"code": code, "message": "Fixed failure."})
+    result = build_result(run)
+    assert result["record_id"] is result["lineage"] is None
+    assert result["error"] == run["error"]
+    with pytest.raises(RecordError, match="^not_finished$"):
+        build_record(run, workflow)
 
 
 async def test_schema_is_closed_and_record_constraints_are_stricter(finished_run, validator):
     record = build_record(*finished_run)
-    for path in [(), ("article",), ("run",), ("stages", 0), ("lineage",), ("error",), ("evidence",)]:
+    for path in [(), ("article",), ("run",), ("stages", 0), ("lineage",), ("evidence",)]:
         changed = deepcopy(record)
         target = changed
         for key in path:
@@ -345,7 +437,8 @@ async def test_schema_is_closed_and_record_constraints_are_stricter(finished_run
             AuditResult.model_validate(changed)
     for key, value in (("record_id", None), ("lineage", None)):
         assert not validator.is_valid({**record, key: value})
-    for key, value in (("status", "queued"), ("finished_at", None), ("category", "benchmark")):
+    for key, value in (("status", "queued"), ("status", "failed"), ("finished_at", None),
+                       ("category", "benchmark")):
         assert not validator.is_valid({**record, "run": {**record["run"], key: value}})
     changed = deepcopy(record)
     changed["evidence"]["old_in_new"] = float("nan")
@@ -516,3 +609,74 @@ async def test_legacy_and_lean_step_inputs_have_identical_projections(finished_r
     assert build_result(legacy) == build_result(lean)
     assert build_record(legacy, workflow) == build_record(lean, workflow)
     assert summarize_run(legacy) == summarize_run(lean)
+
+
+@pytest.mark.parametrize("verdict,flags,expected", [
+    ("POSSIBLE_CENSORSHIP", [], True), ("INCONCLUSIVE", [], True),
+    ("MOVED", ["SOURCE_DEAD"], True), ("MOVED", [], False),
+])
+async def test_schema_enforces_alert_rule(finished_run, validator, verdict, flags, expected):
+    run, workflow = finished_run
+    run["output"].update(verdict=verdict, flags=flags)
+    record = build_record(run, workflow)
+    assert record["needs_human_check"] is expected
+    validate(validator, record)
+    assert not validator.is_valid({**record, "needs_human_check": not expected})
+    assert not validator.is_valid({**record, "error": {
+        "code": "audit_failed", "message": "Fixed failure."}})
+
+
+@pytest.mark.parametrize("verdict", ["AUDIT_FAILED", None])
+async def test_consumer_record_rejects_failed_or_missing_verdict(
+        finished_run, validator, verdict):
+    run, workflow = finished_run
+    record = build_record(run, workflow)
+    changed = {**record, "verdict": verdict, "needs_human_check": False}
+    assert not validator.is_valid(changed)
+    # The API result contract remains nullable and supports failed verdicts.
+    AuditResult.model_validate(changed)
+    run["output"]["verdict"] = verdict
+    with pytest.raises(RecordError, match="^invalid_verdict$"):
+        build_record(run, workflow)
+
+
+@pytest.mark.parametrize("verdict", [[], {}, ["MOVED"], {"value": "MOVED"}])
+async def test_invalid_verdict_types_have_declared_refusal(finished_run, verdict):
+    from typing import get_args
+    from audit.record import RecordErrorCode
+
+    run, workflow = finished_run
+    run["output"]["verdict"] = verdict
+    with pytest.raises(RecordError) as error:
+        build_record(run, workflow)
+    assert error.value.code == "invalid_verdict"
+    assert error.value.code in get_args(RecordErrorCode)
+
+
+async def test_succeeded_run_with_error_has_no_record(finished_run):
+    from typing import get_args
+    from audit.record import RecordErrorCode
+
+    run, workflow = finished_run
+    validator = Draft202012Validator(record_json_schema())
+    record = build_record(run, workflow)
+    assert validator.is_valid(record)
+    run["error"] = {"code": "interrupted", "message": "Fixed interruption."}
+    assert not validator.is_valid({**record, "error": run["error"]})
+    result = build_result(run)
+    assert result["record_id"] is result["lineage"] is None
+    assert not validator.is_valid(result)
+    with pytest.raises(RecordError) as error:
+        build_record(run, workflow)
+    assert error.value.code == "run_error"
+    assert error.value.code in get_args(RecordErrorCode)
+
+
+async def test_empty_succeeded_response_has_no_record(finished_run):
+    run, workflow = finished_run
+    run["output"] = {}
+    result = build_result(run)
+    assert result["verdict"] is None
+    assert result["record_id"] is result["lineage"] is None
+    with pytest.raises(RecordError, match="^invalid_verdict$"):
+        build_record(run, workflow)

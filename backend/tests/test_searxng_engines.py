@@ -1,7 +1,7 @@
 """The bundled SearXNG engine set, and how the search client reads a partly answering instance.
 
 Audit queries describe removed news, so which engines receive them is a privacy choice. The
-settings keep the image's default set and turn on mwmbl only. Responses here are fabricated.
+settings keep only the independent mwmbl engine. Responses here are fabricated.
 """
 from pathlib import Path
 
@@ -15,10 +15,7 @@ SETTINGS = Path(__file__).resolve().parents[2] / 'searxng' / 'settings.yml'
 
 def test_settings_turn_on_mwmbl_and_nothing_else():
     settings = yaml.safe_load(SETTINGS.read_text(encoding='utf-8'))
-    # The default set stays; a keep_only list would silently replace it.
-    assert settings['use_default_settings'] is True
-    # Exactly one override. Turning on another engine sends audit queries to a new provider,
-    # and turning a default off changes the evidence: either needs a decision.
+    assert settings['use_default_settings'] == {'engines': {'keep_only': ['mwmbl']}}
     assert settings.get('engines') == [{'name': 'mwmbl', 'disabled': False}]
 
 

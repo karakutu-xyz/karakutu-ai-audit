@@ -323,3 +323,45 @@ tbody tr:last-child > * {
 .poll-toggle input {
   width: auto;
 }
+
+.retry-state {
+  color: var(--secondary);
+  font-size: 12.5px;
+}
+
+.retry-attempt {
+  white-space: nowrap;
+}
+
+.retry-banner {
+  border: var(--rule-width) solid var(--rule-strong);
+  border-radius: var(--radius-sm);
+  color: var(--secondary);
+  background: var(--surface);
+  padding: var(--space-2);
+  margin: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+
+.needs-person {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 6px;
+  color: var(--review-text);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.needs-person-dot {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--review-text);
+}
+
+.needs-person-reasons {
+  color: var(--secondary);
+  font-weight: 400;
+}

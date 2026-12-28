@@ -7,8 +7,9 @@ first: most changes touch a rule that the docs explain.
 
 - **No result is a finding of censorship.** Keep that true in code, prompts, UI text and docs.
   `POSSIBLE_CENSORSHIP` nominates an article for human review; `FOUND_ONLINE`, `MOVED` and
-  `NOT_REMOVED` never excuse a removal. A model failure is `AUDIT_FAILED`, never a quiet
-  negative result.
+  `NOT_REMOVED` never excuse a removal. A web-search model failure is `AUDIT_FAILED`,
+  never a quiet negative result. Relevance model failure keeps the article in scope
+  and continues the audit.
 - **No real data, ever.** Do not commit real article text, headlines, URLs, people's names,
   personal data, datasets, databases, reports or secrets: not in source, tests, prompts, docs or
   commit messages. Make up test inputs inline and use reserved host names such as
@@ -47,7 +48,9 @@ uv run python scripts/export_openapi.py --check    # openapi.yaml matches the AP
 The data-hygiene check reads what Git tracks and stages. Stage new files (`git add`) before
 you run it, or it cannot see them. It flags private paths, data file types, home-directory
 paths, email addresses, keys, tokens, internal tracker ids (`KRK-` and four digits) and real host
-names. Describe changes in plain words instead of tracker ids. It cannot spot real article prose
+names. Fixed Brave/Mojeek API endpoint assignments are narrow integration
+exceptions enforced by hygiene tests; article URLs remain forbidden.
+Describe changes in plain words instead of tracker ids. It cannot spot real article prose
 or real names, so that part is on you.
 
 ## Tests

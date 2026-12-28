@@ -150,8 +150,14 @@ def issues(values: Mapping[str, str], mode: str) -> dict[str, str]:
     if provider not in {"lmstudio", "openai_compatible"}:
         result["MODEL_PROVIDER"] = "choose lmstudio or openai_compatible"
     search = values.get("SEARCH_PROVIDER", "disabled")
-    if search not in {"disabled", "searxng"}:
-        result["SEARCH_PROVIDER"] = "choose disabled or searxng"
+    if search not in {"disabled", "searxng", "brave", "mojeek", "staan"}:
+        result["SEARCH_PROVIDER"] = "choose disabled, searxng, brave, mojeek or staan"
+    key = {"brave": "BRAVE_SEARCH_API_KEY", "mojeek": "MOJEEK_API_KEY",
+           "staan": "STAAN_API_KEY"}.get(search)
+    if key:
+        require(key, "required for the selected search provider")
+    if search == "staan":
+        require("STAAN_API_URL", "required explicit trial HTTPS endpoint")
     if search == "searxng":
         require("SEARXNG_SECRET", "set a search signing secret (openssl rand -hex 32)")
         require("SEARXNG_URL", "local search URL", "http://127.0.0.1:2202")

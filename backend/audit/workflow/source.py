@@ -25,7 +25,8 @@ answers with less (a section front, a different story, an unmeasurable page) is 
 => `dead_source` (the flag) — the article's own attribution establishes same-story, so the
 pipeline files it under `dead_same_story`; unreadable (403, JS shell, PDF) => NOT a flag, the
 existing rule. A cited outlet NAMED without a URL becomes ONE site-scoped search whose hits are
-passed to step 5 as leads (`source="cited"`); nothing is fetched here for those.
+passed to step 5 as leads (`source="cited"`), within the audit's shared three-query budget;
+nothing is fetched here for those.
 """
 import html as html_lib
 import re
@@ -38,6 +39,8 @@ from audit.model import Model
 
 from audit.domain import Article
 from audit.search.base import BaseSearchProvider, SearchResult
+from audit.search._common import bounded_phrase
+from audit.search.pacing import consume_search_query
 from audit.search.fetch import (
     DeadCandidate, LivePage, fetch_candidates, guess_language, host_of, looks_like_an_article_url,
     normalize_url, probe_removed_url, prose_of, same_publisher,
@@ -130,6 +133,8 @@ class SourceEvidence(BaseModel):
     dead_source: Optional[DeadCandidate] = None
     live_source: Optional[LivePage] = None
     extra_hits: List[SearchResult] = Field(default_factory=list)
+    search_queries: int = 0
+    search_queries_failed: int = 0
     model_failed: bool = False
     reasoning: str = ""
 
@@ -196,9 +201,14 @@ async def run(removed: Article, agent, search_provider: BaseSearchProvider) -> S
         host = host_for(ev.source_name)
         if host and host != host_of(removed.url):
             ev.source_host = host
-            hits = await search_provider.search(f"site:{host} {removed.title}",
-                                                max_results=CITED_SEARCH_RESULTS,
-                                                language=guess_language(removed.url))
+            hits = []
+            if search_provider.enabled and consume_search_query():
+                hits, failed = await search_provider.search_checked(
+                    f"site:{host} {bounded_phrase(removed.title)}",
+                    max_results=CITED_SEARCH_RESULTS, language=guess_language(removed.url),
+                )
+                ev.search_queries = 1
+                ev.search_queries_failed = int(failed)
             ev.extra_hits = [h.model_copy(update={"source": "cited"}) for h in hits]
             ev.source_status = "leads_only" if ev.extra_hits else "not_located"
         else:

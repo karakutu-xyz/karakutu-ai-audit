@@ -177,7 +177,11 @@
       "additionalProperties": false,
       "properties": {
         "code": {
-          "const": "audit_failed",
+          "enum": [
+            "audit_failed",
+            "interrupted",
+            "cancelled"
+          ],
           "title": "Code",
           "type": "string"
         },
@@ -393,10 +397,7 @@
           "type": "string"
         },
         "status": {
-          "enum": [
-            "succeeded",
-            "failed"
-          ],
+          "const": "succeeded",
           "type": "string"
         },
         "workflow_id": {
@@ -470,8 +471,7 @@
         "LIKELY_MOVED",
         "FOUND_ONLINE",
         "POSSIBLE_CENSORSHIP",
-        "INCONCLUSIVE",
-        "AUDIT_FAILED"
+        "INCONCLUSIVE"
       ],
       "title": "Verdict",
       "type": "string"
@@ -480,6 +480,45 @@
   "$id": "urn:karakutu-ai-audit:audit-record:2",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "needs_human_check": {
+            "const": false
+          }
+        }
+      },
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "verdict": {
+                "enum": [
+                  "INCONCLUSIVE",
+                  "POSSIBLE_CENSORSHIP"
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "flags": {
+                "minItems": 1
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "needs_human_check": {
+            "const": true
+          }
+        }
+      }
+    }
+  ],
   "properties": {
     "article": {
       "$ref": "#/$defs/ArticleIdentity"
@@ -495,14 +534,7 @@
       ]
     },
     "error": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Error"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "type": "null"
     },
     "evidence": {
       "anyOf": [
@@ -513,6 +545,11 @@
           "type": "null"
         }
       ]
+    },
+    "experimental": {
+      "const": true,
+      "title": "Experimental",
+      "type": "boolean"
     },
     "findings": {
       "anyOf": [
@@ -554,6 +591,10 @@
         }
       ]
     },
+    "needs_human_check": {
+      "title": "Needs Human Check",
+      "type": "boolean"
+    },
     "notice": {
       "const": "Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, is a finding of censorship; a person decides on independent evidence.",
       "title": "Notice",
@@ -572,7 +613,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "2.0",
+      "const": "2.1",
       "title": "Schema Version",
       "type": "string"
     },
@@ -585,14 +626,7 @@
       "type": "array"
     },
     "verdict": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Verdict"
-        },
-        {
-          "type": "null"
-        }
-      ]
+      "$ref": "#/$defs/Verdict"
     }
   },
   "required": [
@@ -604,6 +638,8 @@
     "run",
     "verdict",
     "flags",
+    "experimental",
+    "needs_human_check",
     "findings",
     "classification",
     "stages",

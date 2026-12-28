@@ -9,7 +9,7 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 
 from audit.config import Settings
 from audit.db import (
-    ArticleRow, Base, MIGRATIONS, ModelAssignment, PollCycleRow, PromptActivation, Run,
+    ArticleRow, Base, MIGRATIONS, ModelAssignment, PollCycleRow, PollGap, PromptActivation, Run,
     SCHEMA_VERSION, Store, begin_write, get_version, insertion_order, set_version,
 )
 
@@ -82,7 +82,7 @@ def test_postgres_ddl_and_ordering_compile_offline():
             assert "IDENTITY NULL" not in ddl
     index = next(index for index in ArticleRow.__table__.indexes if index.name == "uq_articles_archive_id")
     assert "WHERE archive_id IS NOT NULL" in str(CreateIndex(index).compile(dialect=dialect))
-    for table in (PromptActivation, ModelAssignment, PollCycleRow, Run):
+    for table in (PromptActivation, ModelAssignment, PollCycleRow, PollGap, Run):
         query = select(table.id).order_by(insertion_order(table))
         assert ".rowid" in str(query.compile(dialect=sqlite.dialect()))
         expected = ".id" if table is Run else ".seq"
@@ -256,6 +256,52 @@ def test_workflow_evidence_with_nul_round_trips_exactly_on_any_backend(database_
         store.close()
 
 
+def test_lineage_with_nul_output_on_any_backend(database_url):
+    from test_db import INPUT, workflow
+
+    store = Store(database_url)
+    try:
+        workflow(store)
+        predecessors = []
+        for day in (1, 2):
+            run = store.create_run(workflow_id="wf_test", category="live",
+                                   origin="article", input=INPUT)
+            store.complete_run(run["id"], {"response": {
+                "verdict": "INCONCLUSIVE", "findings": "Invented\x00 evidence",
+                "nested\x00key": ["Invented\x00 value"],
+            }})
+            store._update(run["id"], created_at=f"2026-12-{day:02}T00:00:00+00:00")
+            predecessors.append(store.run(run["id"]))
+        assert store.previous_record_run_id(predecessors[1]) == predecessors[0]["id"]
+    finally:
+        store.close()
+
+
+def test_lineage_query_has_no_postgres_json_operators(tmp_path):
+    from sqlalchemy import event
+    from test_db import INPUT, workflow
+
+    store = Store(f"sqlite:///{tmp_path / 'lineage.sqlite3'}")
+    statements = []
+
+    def capture(_conn, statement, _multiparams, _params, _options):
+        statements.append(str(statement.compile(dialect=postgresql.dialect())))
+
+    try:
+        workflow(store)
+        run = store.create_run(workflow_id="wf_test", category="live",
+                               origin="article", input=INPUT)
+        store.complete_run(run["id"], {"response": {"verdict": "MOVED"}})
+        current = store.run(run["id"])
+        event.listen(store.engine, "before_execute", capture)
+        store.previous_record_run_id(current)
+    finally:
+        store.close()
+    assert len(statements) == 1
+    assert "->" not in statements[0]
+    assert "runs.output" in statements[0]
+
+
 def test_archive_removal_date_drops_nul_on_any_backend(database_url):
     from audit.clients.models import ArticleRecord
     from audit.db import Store
@@ -273,3 +319,37 @@ def test_archive_removal_date_drops_nul_on_any_backend(database_url):
         assert filled["removed_at"] is None or "\x00" not in filled["removed_at"]
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("caller_isolation", [None, "REPEATABLE READ", "READ COMMITTED"])
+def test_report_snapshot_preserves_caller_transaction(caller_isolation):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+    from audit.db import read_snapshot
+
+    caller = Mock()
+    caller.dialect.name = "postgresql"
+    caller.in_transaction.return_value = caller_isolation is not None
+    caller.get_isolation_level.return_value = caller_isolation or "READ COMMITTED"
+    caller.begin.return_value = nullcontext()
+    separate = Mock()
+    separate.dialect.name = "postgresql"
+    separate.in_transaction.return_value = False
+    separate.get_isolation_level.return_value = "READ COMMITTED"
+    separate.begin.return_value = nullcontext()
+    caller.engine.connect.return_value = nullcontext(separate)
+
+    with read_snapshot(caller) as connection:
+        if caller_isolation == "READ COMMITTED":
+            assert connection is separate
+        else:
+            assert connection is caller
+        if caller_isolation != "REPEATABLE READ":
+            connection.execution_options.assert_called_with(isolation_level="REPEATABLE READ")
+    if caller_isolation is not None:
+        caller.commit.assert_not_called()
+        caller.rollback.assert_not_called()
+        caller.execution_options.assert_not_called()
+    owned = separate if caller_isolation == "READ COMMITTED" else caller
+    if caller_isolation != "REPEATABLE READ":
+        owned.execution_options.assert_called_with(isolation_level="READ COMMITTED")

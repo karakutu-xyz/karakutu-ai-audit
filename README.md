@@ -43,6 +43,13 @@ workflow versions to compare, and reviewer reactions. Everything in it is made u
 
 To audit real articles, follow the [live audit path](docs/getting-started.md#from-test-mode-to-a-real-audit).
 
+Live web evidence selects one own-index API (Brave, Mojeek or Staan) with pacing
+and a persisted monthly cap; search defaults to disabled. Optional SearXNG uses
+mwmbl only. `make live` enables its `searxng` Compose profile only with
+`SEARCH_PROVIDER=searxng`; manual Compose starts need `--profile searxng`.
+See [search configuration](docs/configuration.md#search-reachability)
+and [provider privacy](docs/workflow.md#provider-privacy-and-storage).
+
 ## Web UI
 
 Articles is the start page (`/articles`). Search the ledger and filter by audit
@@ -80,7 +87,7 @@ backend/tests/      pytest suite (offline, fabricated inputs)
 web/                review UI (React, Vite)
 docs/               guides
 scripts/            setup, demo seeding, benchmarks, OpenAPI export, data-hygiene check
-searxng/            settings for the bundled SearXNG search engine
+searxng/            optional mwmbl-only SearXNG settings
 compose*.yaml       Docker stacks; the Makefile wraps test and live mode
 Tiltfile*           hot-reload development
 ```

@@ -176,3 +176,14 @@ def test_binary_blobs_are_searched_for_tracker_ids_only():
         "web/x.png: internal tracker id (binary)"]
     assert hygiene.blob_findings("web/x.png", b"\x89PNG\0someone@" + REAL.encode()) == []
     assert hygiene.blob_findings("a.md", f"x {TRACKER}0001".encode()) == ["a.md:1: internal tracker id"]
+
+
+def test_only_fixed_search_api_assignments_are_exempt():
+    name = 'backend/audit/search/api_providers.py'
+    for endpoint in hygiene.search_api_endpoints:
+        line = f"    endpoint = '{endpoint}'"
+        assert kinds(name, line) == set()
+        assert kinds('docs/notes.md', line) == {'URL on a real host', 'real host named'}
+        assert kinds(name, line + ' # ' + REAL)
+        assert kinds(name, line.replace('/search', '/other'))
+    assert kinds(name, f"    endpoint = 'https:{SLASHES}{REAL}/search'")

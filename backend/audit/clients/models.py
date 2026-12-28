@@ -1,9 +1,9 @@
 """Response models for the Karakutu Server API.
 
-Mirrors the shapes in the OpenAPI spec (Karakutu Server 0.2.81-beta). Only the fields this
-service actually uses are declared; `model_config = ConfigDict(extra="ignore")` lets the
-server add fields without breaking us — an audit must never fail because the archive grew a
-column.
+These are the consumer shapes for Karakutu Server 0.2.81-beta (legacy) and
+0.2.92-beta (current). The client normalizes nested current article and similarity
+reads to these fields. Only fields this service uses are declared;
+`model_config = ConfigDict(extra="ignore")` tolerates added server fields.
 """
 from typing import List, Optional
 

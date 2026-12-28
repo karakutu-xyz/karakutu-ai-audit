@@ -7,6 +7,7 @@ from audit.jsonsafe import json_safe
 
 
 record_full_evidence = ContextVar('record_full_evidence', default=False)
+search_retains_results = ContextVar('search_retains_results', default=True)
 
 
 def text_summary(text):
@@ -54,11 +55,17 @@ def archive_output(path, body):
     if path == '/audits' and isinstance(body, dict):
         result['items'] = len(body.get('items') or [])
     elif (path == '/articles' or path.startswith('/articles/')) and isinstance(body, dict):
-        if 'id' in body:
-            result.update({key: _scalar(body.get(key)) for key in ('id', 'title', 'publish_date')})
-            result['url'] = _scalar(body.get('link') or body.get('url'))
-        if isinstance(body.get('news_text'), str):
-            result['news_text'] = text_summary(body['news_text'])
+        article, text = body, body.get('news_text')
+        if isinstance(body.get('article'), dict):
+            article = body['article']
+            latest = body.get('latest_version')
+            text = latest.get('news_text') if isinstance(latest, dict) else None
+        if 'id' in article:
+            result.update({key: _scalar(article.get(key)) for key in
+                           ('id', 'title', 'publish_date')})
+            result['url'] = _scalar(article.get('link') or article.get('url'))
+        if isinstance(text, str):
+            result['news_text'] = text_summary(text)
     return {'summary': result}
 
 
@@ -71,6 +78,16 @@ def page_summary(page):
 
 
 def fetch_input(args, kwargs, kind):
+    if kind != 'probe_removed_url' and not search_retains_results.get():
+        hits = args[0] if args else kwargs.get('hits', [])
+        projected = [{'url': hit.url, 'source': hit.source} for hit in hits]
+        if record_full_evidence.get():
+            if args:
+                return {'args': [projected, *args[1:]], 'kwargs': kwargs}
+            return {'args': [], 'kwargs': {**kwargs, 'hits': projected}}
+        return bounded({'hits': projected,
+                        'exclude_url': kwargs.get(
+                            'exclude_url', args[1] if len(args) > 1 else None)})
     if record_full_evidence.get():
         return {'args': list(args), 'kwargs': kwargs}
     if kind == 'probe_removed_url':

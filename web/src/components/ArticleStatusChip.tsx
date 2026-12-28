@@ -8,9 +8,12 @@ export const articleStatuses: Record<ArticleStatus, string> = {
   cancelled: "Stopped",
 };
 
-export function ArticleStatusChip({ status }: { status: ArticleStatus }) {
+export function ArticleStatusChip({ status, retrying = false }: {
+  status: ArticleStatus; retrying?: boolean;
+}) {
+  const tone = status === "failed" && !retrying ? "verdict-failure" : "status-chip";
   return (
-    <span className={`chip ${status === "failed" ? "verdict-failure" : "status-chip"}`}>
+    <span className={`chip ${tone}`}>
       {articleStatuses[status]}
     </span>
   );

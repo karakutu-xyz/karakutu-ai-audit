@@ -34,6 +34,8 @@ export interface Reaction {
 }
 
 export interface RunSummary {
+  needs_human_check: boolean;
+  needs_human_check_reasons: string[];
   id: string;
   workflow_id: string;
   category: Category;
@@ -131,14 +133,28 @@ export type ArchiveState =
   | "auth_unavailable" | "unreachable" | "rejected";
 
 export type SearchState =
-  | "disabled" | "unchecked" | "ok" | "unreachable" | "rejected" | "degraded";
+  | "disabled" | "unchecked" | "ok" | "unreachable" | "rejected" | "degraded" | "capped";
 
 export type PollReason = ArchiveState | "archive_error" | "poll_error"
   | "archive_page_failed" | "archive_page_malformed" | "archive_page_cap"
-  | "import_in_progress" | "queue_paused";
+  | "archive_changed" | "archive_tabs_changed" | "archive_total_mismatch"
+  | "import_in_progress" | "queue_paused"
+  | "model_disabled" | "model_unavailable" | "shutdown";
 
 // Retired and unknown labels are accepted only when reading saved history.
 export type PollHistoryReason = PollReason | "archive_incomplete" | "unknown_reason";
+
+export type PollGapCause = "lookback" | "page_cap";
+
+export interface PollCycleGap {
+  from: string;
+  to: string;
+  causes: PollGapCause[];
+}
+
+export interface PollGap extends PollCycleGap {
+  detected_at: string;
+}
 
 export interface PollCycle {
   started_at: string;
@@ -150,6 +166,7 @@ export interface PollCycle {
   queued: number;
   unreadable: number;
   history_error: boolean;
+  gap?: PollCycleGap | null;
 }
 
 export interface PollHistoryCycle extends Omit<PollCycle, "reason"> {
@@ -184,10 +201,12 @@ export interface PollingStatus {
   source: Record<PollSettingName, "env" | "ui">;
   interval_minutes: number;
   auto_audit_enabled: boolean;
+  auto_audit_pause_reason?: "repeated_run_failures" | null;
   auto_audit_max_per_poll: number;
   last: PollCycle | null;
   lookback_days: number;
   history: PollHistoryCycle[];
+  gaps: PollGap[];
   last_success_at: string | null;
 }
 
@@ -195,10 +214,11 @@ export interface ServiceStatus {
   service: string;
   mode: RunMode;
   model_enabled: boolean;
+  model_state: "disabled" | "ready" | "unavailable";
   model_name: string;
   model_provider: "lmstudio" | "openai_compatible";
   response_format: "json_schema" | "json_object" | "auto";
-  search_provider: "disabled" | "searxng";
+  search_provider: "disabled" | "searxng" | "brave" | "mojeek" | "staan";
   search: SearchState;
   archive_reads_enabled: boolean;
   archive: ArchiveState;
@@ -318,7 +338,17 @@ export interface RunStory {
   human_review_note: string | null;
 }
 
+export interface ArticleRetry {
+  state: "scheduled" | "exhausted";
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  reason: "retries_exhausted" | null;
+}
+
 export interface ArticleSummary {
+  needs_human_check: boolean;
+  needs_human_check_reasons: string[];
   ref: string;
   title: string;
   source: string | null;
@@ -335,6 +365,7 @@ export interface ArticleSummary {
   latest_verdict: Verdict | null;
   latest_run_at: string | null;
   run_count: number;
+  retry: ArticleRetry | null;
 }
 
 export interface ArticleImported {
@@ -344,6 +375,7 @@ export interface ArticleImported {
 }
 
 export interface ArticleList {
+  needs_human_check_count: number;
   items: ArticleSummary[];
   total: number;
   limit: number;
@@ -406,7 +438,7 @@ export interface ResultEvidence {
 
 export interface AuditResult {
   schema: "karakutu-ai-audit/audit-result";
-  schema_version: "2.0";
+  schema_version: "2.1";
   record_id: string | null;
   lineage: ResultLineage | null;
   article: { ref: string | null; archive_id: string | null;
@@ -415,11 +447,16 @@ export interface AuditResult {
     created_at: string; finished_at: string | null; workflow_id: string };
   verdict: Verdict | null;
   flags: AuditFlag[];
+  experimental: true;
+  needs_human_check: boolean;
   findings: string | null;
   classification: ResultClassification | null;
   stages: { stage: StageName; outcome: "pass" | "fail" | "inconclusive";
     summary: string }[];
   evidence: ResultEvidence | null;
-  error: { code: "audit_failed"; message: string } | null;
+  error: {
+    code: "audit_failed" | "interrupted" | "cancelled";
+    message: string;
+  } | null;
   notice: string;
 }

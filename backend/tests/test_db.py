@@ -3,7 +3,7 @@ import json
 import sqlite3
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 
 from audit.db import Store
 from audit.provenance import with_prompts
@@ -84,11 +84,13 @@ def test_filter_pagination_and_reactions_keep_run_workflow(tmp_path, database_ur
     assert page["total"] == next_page["total"] == 2
     assert len(page["items"]) == len(next_page["items"]) == 1
     assert {page["items"][0]["id"], next_page["items"][0]["id"]} == {a["id"], c["id"]}
-    assert store.runs(**filters, offset=2) == {"items": [], "total": 2}
+    assert store.runs(**filters, offset=2) == {
+        "items": [], "total": 2, "needs_human_check_count": 2}
     assert store.runs(status="queued")["items"][0]["id"] == queued["id"]
     for name, value in [("category", "live"), ("verdict", "MOVED"),
                         ("workflow_id", "wf_other"), ("status", "failed"), ("origin", "api")]:
-        assert store.runs(**{**filters, name: value}) == {"items": [], "total": 0}
+        assert store.runs(**{**filters, name: value}) == {
+            "items": [], "total": 0, "needs_human_check_count": 0}
     assert store.add_reaction("missing", {}) is None
     store.close()
 
@@ -120,7 +122,7 @@ def test_schema_fresh_and_newer_refused(tmp_path):
 
 
 def old_database(path):
-    # The pre-card schema is created through sqlite3, without current metadata.
+    # The original schema is created through sqlite3, without current metadata.
     with sqlite3.connect(path) as connection:
         connection.executescript('''
             CREATE TABLE workflows (id VARCHAR(80) PRIMARY KEY, snapshot JSON NOT NULL);
@@ -335,7 +337,8 @@ def test_version_two_migrates_assignments_without_changing_existing_data(tmp_pat
         assert store.active_prompts() == prompts
         assert store.model_assignments() == {}
         with store.engine.connect() as connection:
-            assert connection.exec_driver_sql('PRAGMA user_version').scalar_one() == SCHEMA_VERSION == 7
+            version = connection.exec_driver_sql('PRAGMA user_version').scalar_one()
+            assert version == SCHEMA_VERSION == 13
         store.close()
 
 
@@ -403,6 +406,11 @@ def test_record_lineage_selects_only_latest_eligible_id(database_url):
         saved(4, state="failed", error={"code": "interrupted", "message": "Fixed interruption."})
         saved(5, state="cancelled")
         saved(6)  # No stored result.
+        rejected = [saved(6, output=output, error=error) for output, error in [
+            ({}, None), ({"verdict": "AUDIT_FAILED"}, None),
+            ({"verdict": []}, None), ({"verdict": {}}, None),
+            ({"verdict": "INCONCLUSIVE"}, {"code": "interrupted"}),
+        ]]
         current = saved(7, output={"verdict": "INCONCLUSIVE"})
         saved(8, output={"verdict": "INCONCLUSIVE"})  # A later run is never an ancestor.
         saved(7, output={"verdict": "INCONCLUSIVE"})  # Equal creation times are not earlier.
@@ -412,12 +420,18 @@ def test_record_lineage_selects_only_latest_eligible_id(database_url):
             statements.append(statement)
 
         event.listen(store.engine, "before_cursor_execute", capture)
-        assert store.previous_record_run_id(current) == previous["id"]
+        assert store.previous_record_run_id(current) == first["id"]
         assert len(statements) == 1
         projection = statements[0].split("FROM", 1)[0].strip()
-        assert projection == "SELECT runs.id"
+        assert projection.startswith("SELECT runs.id, runs.status,")
+        assert "runs.input" not in projection and "runs.steps" not in projection
+        assert projection.endswith("runs.output")
+        assert ", runs.error," not in projection
         event.remove(store.engine, "before_cursor_execute", capture)
+        for row in rejected:
+            assert store.previous_record_run_id(row) is None
         assert store.previous_record_run_id(first) is None
+        assert store.previous_record_run_id(previous) is None
         assert store.previous_record_run_id({**current, "article_ref": None}) is None
         assert store.previous_record_run_id({**current, "category": "benchmark"}) is None
     finally:
@@ -441,9 +455,9 @@ def test_sync_migration_preserves_existing_articles(tmp_path):
     for _ in range(2):
         store = Store(f"sqlite:///{path}")
         with store.engine.connect() as connection:
-            assert get_version(connection) == 7
+            assert get_version(connection) == 13
         assert store.article("ka-1")["title"] == "Invented retained report"
-        assert store.poll_status() == {"history": [], "last_success_at": None}
+        assert store.poll_status() == {"history": [], "last_success_at": None, "gaps": []}
         with Session(store.engine) as session:
             assert session.get(ArticleRow, "ka-1").detected_at is None
         store.close()
@@ -472,3 +486,186 @@ def test_article_order_uses_detection_then_registration_not_runs(database_url):
                                    "created_at": "2026-11-21T00:00:00Z"}])["updated"] == 1
     assert store.articles()["items"][0]["ref"] == "ka-2"
     store.close()
+
+
+def test_poll_gaps_migrate_from_nine_and_reopen(tmp_path):
+    from audit.db import get_version
+    path = tmp_path / "old-gaps.sqlite3"
+    store = Store(f"sqlite:///{path}")
+    stamp = "2026-11-20T00:00:00+00:00"
+    store.save_poll_position(stamp)
+    store.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DROP TABLE poll_gaps")
+        connection.execute("PRAGMA user_version=9")
+    for _ in range(2):
+        store = Store(f"sqlite:///{path}")
+        assert store.poll_status() == {"last_success_at": stamp, "history": [], "gaps": []}
+        with store.engine.connect() as connection:
+            assert get_version(connection) == 13
+        store.close()
+
+
+def test_poll_gaps_bound_insertion_order_and_atomic_position(database_url):
+    from sqlalchemy.exc import StatementError
+    store = Store(database_url)
+    stamp = "2026-11-30T00:00:00+00:00"
+    gap = {"from": "2026-11-01T00:00:00+00:00", "to": stamp, "causes": ["page_cap"]}
+    try:
+        for day in range(1, 23):
+            store.save_poll_position(stamp, {**gap, "from": f"2026-11-{day:02}T00:00:00+00:00"})
+        saved = store.poll_status()
+        assert len(saved["gaps"]) == 20
+        assert [row["from"][8:10] for row in saved["gaps"]] == [
+            f"{day:02}" for day in range(22, 2, -1)]
+        # SQLAlchemy wraps the SQLite serialisation error; psycopg raises its own TypeError.
+        with pytest.raises((StatementError, TypeError), match="not JSON serializable"):
+            store.save_poll_position("2026-11-21T00:00:00+00:00", {**gap, "causes": {"bad"}})
+        assert store.poll_status() == saved
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("start,end,remaining", [
+    (1, 10, []), (1, 5, [(5, 9)]), (5, 10, [(2, 5)]),
+    (4, 6, [(2, 4)]), (10, 11, [(2, 9)]), (1, 2, [(2, 9)]),
+    (9, 10, [(2, 9)]),
+])
+def test_fill_poll_gaps_partial_ranges(database_url, start, end, remaining):
+    def iso(day):
+        return f"2026-11-{day:02}T00:00:00+00:00"
+
+    store = Store(database_url)
+    try:
+        store.save_poll_position(iso(20), {"from": iso(2), "to": iso(9),
+                                            "causes": ["lookback"]})
+        store.fill_poll_gaps(iso(start), iso(end))
+        assert [(row["from"], row["to"]) for row in store.poll_status()["gaps"]] == [
+            (iso(lower), iso(upper)) for lower, upper in remaining]
+    finally:
+        store.close()
+
+
+def test_restart_retains_only_queued_poll_runs(database_url):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from audit.db import Run
+
+    store = Store(database_url)
+    workflow(store)
+    queued = []
+    interrupted = []
+    for origin, running in [
+            ("poll", False), ("article", False), ("poll", True),
+            ("article", True), ("poll", False)]:
+        run = store.create_run(workflow_id="wf_test", category="live",
+                               origin=origin, input=INPUT)
+        if running:
+            store.start_run(run["id"])
+        (queued if origin == "poll" and not running else interrupted).append(run["id"])
+        # Equal creation times exercise the stable id tiebreaker too.
+        with Session(store.engine) as session, session.begin():
+            session.execute(update(Run).where(Run.id == run["id"]).values(
+                created_at="2026-01-01T00:00:00+00:00"))
+    assert store.interrupt_incomplete() == sorted(queued)
+    for run_id in queued:
+        run = store.run(run_id)
+        assert run["status"] == "queued" and run["error"] is None
+    for run_id in interrupted:
+        run = store.run(run_id)
+        assert run["status"] == "failed"
+        assert run["error"]["code"] == "interrupted"
+    store.close()
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_requeue_clears_partial_execution_only(database_url, running):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+    from audit.db import Run
+
+    store = Store(database_url)
+    workflow(store)
+    run = create(store)
+    run_id = run["id"]
+    if running:
+        store.start_run(run_id)
+    store.append_step(run_id, {"name": "classification"})
+    with Session(store.engine) as session, session.begin():
+        session.execute(update(Run).where(Run.id == run_id).values(model={"partial": True}))
+    assert store.requeue_run(run_id)
+    saved = store.run(run_id)
+    assert saved["status"] == "queued"
+    assert saved["steps"] == [] and saved["model"] == {}
+    assert all(saved[key] is None for key in ("finished_at", "output", "verdict", "error"))
+    assert saved["input"] == run["input"] and saved["workflow_id"] == run["workflow_id"]
+    store.cancel_run(run_id)
+    assert not store.requeue_run(run_id)
+    assert store.run(run_id)["status"] == "cancelled"
+    assert not store.requeue_run("missing")
+    store.close()
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "manual", "reacted"])
+def test_withdraw_only_unreviewed_queued_poll_runs(database_url, state):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        run = store.create_run(
+            workflow_id="wf_test", category="live", input=INPUT,
+            origin="article" if state == "manual" else "poll")
+        run_id = run["id"]
+        if state == "running":
+            store.start_run(run_id)
+        if state == "reacted":
+            store.add_reaction(run_id, {
+                "reaction": "agree", "reviewer": "Invented reviewer", "note": "",
+                "expected_verdict": None})
+        saved = store.run(run_id)
+        assert store.withdraw_queued_run(run_id) == (state == "queued")
+        assert store.run(run_id) == (None if state == "queued" else saved)
+        assert not store.withdraw_queued_run("missing")
+    finally:
+        store.close()
+
+
+def test_archive_address_claim_adopts_and_refuses_other_address(database_url):
+    from audit.clients.karakutu import archive_address_key
+    from audit.db import ArchiveIdentity
+    from sqlalchemy.orm import Session
+    store = Store(database_url)
+    try:
+        first = archive_address_key('https://archive.example/api')
+        assert store.claim_archive_address(first)
+        with Session(store.engine) as session:
+            adopted_at = session.get(ArchiveIdentity, 1).adopted_at
+        assert store.claim_archive_address(first)
+        assert not store.claim_archive_address(archive_address_key('https://other.example/api'))
+        with Session(store.engine) as session:
+            identity = session.get(ArchiveIdentity, 1)
+            assert identity.address_key == first and identity.adopted_at == adopted_at
+            assert len(list(session.scalars(select(ArchiveIdentity)))) == 1
+    finally:
+        store.close()
+
+
+def test_all_open_gaps_retained_but_status_shows_twenty(database_url):
+    from audit.db import PollGap
+    from sqlalchemy.orm import Session
+    store = Store(database_url)
+    try:
+        for day in range(1, 24):
+            store.save_poll_position(f'2026-11-{day:02d}T12:00:00+00:00', {
+                'from': f'2026-11-{day:02d}T00:00:00+00:00',
+                'to': f'2026-11-{day:02d}T01:00:00+00:00', 'causes': ['lookback']})
+        with Session(store.engine) as session:
+            assert len(list(session.scalars(select(PollGap)))) == 23
+        gaps = store.poll_status()['gaps']
+        assert len(gaps) == 20
+        assert gaps[0]['from'].startswith('2026-11-23')
+        assert gaps[-1]['from'].startswith('2026-11-04')
+        store.fill_poll_gaps('2026-11-01T00:00:00+00:00', '2026-11-03T02:00:00+00:00')
+        with Session(store.engine) as session:
+            assert len(list(session.scalars(select(PollGap)))) == 20
+    finally:
+        store.close()

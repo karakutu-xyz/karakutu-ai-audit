@@ -87,7 +87,7 @@ const hooks = {
     capturedQuery = new URLSearchParams(query);
     return articlesState;
   },
-  useArticle: () => articleState,
+  useArticle: () => articleState ?? { data: null, error: "", refresh() {} },
   useArticleInventory: () => ({ data: { total: 1 }, loading: false }),
   useQueue: () => ({
     data: { paused: false, max_concurrent_runs: 1, running: [], queued: [] },
@@ -207,24 +207,41 @@ const baseRun = {
   article_title: "Synthetic audit interface check",
   verdict: "AUDIT_FAILED",
   synthetic: true,
+  needs_human_check: false, needs_human_check_reasons: [],
   reactions: [],
 };
 
 function resultFixture(run = baseRun) {
   return {
-    schema: "karakutu-ai-audit/audit-result", schema_version: "2.0",
+    schema: "karakutu-ai-audit/audit-result", schema_version: "2.1",
     record_id: null, lineage: null,
     article: { ref: "ref_fictional", archive_id: null,
       url: "https://news.example/fictional", content_sha256: "a".repeat(64) },
     run: { id: run.id, origin: run.origin ?? "benchmark", category: run.category,
       status: run.status, created_at: run.created_at, finished_at: run.finished_at,
       workflow_id: run.workflow_id },
+    experimental: true, needs_human_check: run.needs_human_check,
     verdict: run.verdict, flags: [], findings: null, classification: null,
     stages: [], evidence: null, error: null,
     notice: "Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, " +
       "is a finding of censorship; a person decides on independent evidence.",
   };
 }
+
+test("a model refusal names the reason for audits and benchmarks", () => {
+  const client = load(path.join(root, "api/client.ts"));
+  const refusal = new client.ApiError(503, "model_unavailable");
+  const text = "The model is not reachable, so no audit was started. " +
+    "Try again once it answers (model_unavailable).";
+  assert.equal(client.articleAuditError(refusal), text);
+  assert.equal(client.errorMessage(refusal), text);
+  assert.equal(client.articleAuditError(new client.ApiError(409)),
+    "An audit for this article is already running.");
+  const archiveImport = load(path.join(root, "components/ArchiveImport.tsx"));
+  const changedArchive = new client.ApiError(409, "archive_changed");
+  assert.equal(client.articleAuditError(changedArchive),
+    archiveImport.importError(changedArchive));
+});
 
 test("route matching decodes identifiers and rejects malformed or unknown addresses", () => {
   for (const name of ["articles", "runs", "benchmarks", "settings"]) {
@@ -1299,15 +1316,15 @@ test("API provider replaces the query cache before rendering a new mode or token
       if (name === "./client") {
         return {
           errorMessage: () => "Fictional status error",
-          request: () => new Promise((resolve) => requests.push({ resolve })),
+          requestStatus: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
         };
       }
       return require(name);
     },
     {
       window: {
-        setInterval(callback) { return timers.push(callback); },
-        clearInterval() {},
+        setTimeout(callback) { return timers.push(callback); },
+        clearTimeout() {},
       },
     },
   );
@@ -1315,12 +1332,24 @@ test("API provider replaces the query cache before rendering a new mode or token
     () => provider.ApiProvider({ children: null }).props.value,
   );
   let api = renderProvider();
+  // The provider waits for the bounded status read to settle before re-polling.
+  assert.equal(timers.length, 0);
   const initialCache = api.runsCache;
   initialCache.set("/api/runs?limit=50", { items: [baseRun], total: 1 });
   requests.at(-1).resolve({ mode: "live" });
   await settle();
   api = renderProvider();
   assert.equal(api.runsCache, initialCache);
+  const lastSuccess = api.lastStatusSuccessAt;
+  assert.equal(typeof lastSuccess, "number");
+
+  timers.at(-1)();
+  requests.at(-1).reject(new Error("Status request timed out"));
+  await settle();
+  api = renderProvider();
+  assert.equal(api.lastStatusSuccessAt, lastSuccess);
+  assert.equal(api.serviceError, "Fictional status error");
+  assert.equal(api.status, null);
 
   timers.at(-1)();
   requests.at(-1).resolve({ mode: "test" });
@@ -1340,6 +1369,7 @@ test("API provider replaces the query cache before rendering a new mode or token
   assert.notEqual(runtime.frames[firstFrame].runsCache, modeCache);
   assert.equal(runtime.frames[firstFrame].runsCache.size, 0);
   assert.equal(api.token, "fictional-token");
+  assert.equal(api.lastStatusSuccessAt, null);
   assert.equal(api.epoch, 2);
   runtime.unmount();
 });
@@ -1434,6 +1464,7 @@ function detailNavigationHarness() {
         return {
           useApi: () => ({ token: "", epoch: 0 }),
           useRun: () => state,
+          useArticle: () => ({ data: null, error: "", refresh() {} }),
           useWorkflow: () => ({ data: null, error: "" }),
         };
       }
@@ -1512,7 +1543,7 @@ test("history restoration expires after five seconds without moving later conten
 const pollingFixture = {
   enabled: true, interval_minutes: 5, auto_audit_enabled: false,
   auto_audit_max_per_poll: 5, last: null,
-  lookback_days: 7, history: [], last_success_at: null,
+  lookback_days: 7, history: [], gaps: [], last_success_at: null,
   polling_enabled: true, paused: false, running: false,
   reason: null, next_poll_at: null,
   source: Object.fromEntries(Object.keys(pollSettingsFixture).map((name) => [name, "env"])),
@@ -1584,11 +1615,12 @@ test("Settings waits for service and workflow content, or ends on either error",
   }
   for (const [search, label] of Object.entries({
     disabled: "Disabled",
-    unchecked: "SearXNG · not checked yet",
-    ok: "SearXNG · reachable",
-    unreachable: "SearXNG · unreachable at the configured SEARXNG_URL",
-    rejected: "SearXNG · refused the request (is JSON output enabled?)",
-    degraded: "SearXNG · reachable, but its search engines are not answering (blocked or rate-limited)",
+    unchecked: "Search · not checked yet",
+    ok: "Search · reachable",
+    unreachable: "Search · down (not reachable)",
+    rejected: "Search · refused the request",
+    capped: "Search · monthly cap reached",
+    degraded: "Search · reachable, but its search engines are not answering (blocked or rate-limited)",
   })) {
     status = { mode: "live", search_provider: "searxng", search,
       polling: pollingFixture };
@@ -1596,9 +1628,25 @@ test("Settings waits for service and workflow content, or ends on either error",
     assert.ok(html.includes(label), search);
     assert.ok(!html.includes(">searxng</"), search);
   }
+  for (const [modelStatus, label] of [
+    [{ model_enabled: false, model_state: "disabled" }, "Disabled"],
+    [{ model_enabled: true, model_state: "ready" }, "fictional-model"],
+    [{ model_enabled: true, model_state: "unavailable" },
+      "Not reachable · audits are refused until the model answers"],
+  ]) {
+    status = { mode: "live", model_name: "fictional-model", ...modelStatus,
+      polling: pollingFixture };
+    const html = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
+    assert.ok(html.includes(label), modelStatus.model_state);
+    if (modelStatus.model_state === "unavailable") {
+      assert.ok(!html.includes("fictional-model"));
+    }
+  }
   for (const [polling, expected] of [
     [pollingFixture, ["Every 5 min", "Off", "Not yet"]],
     [{ ...pollingFixture, enabled: false, interval_minutes: 0 }, ["Off"]],
+    [{ ...pollingFixture, auto_audit_pause_reason: "repeated_run_failures" },
+      ["Off · switched itself off after three failed audits in a row"]],
     [{ ...pollingFixture, auto_audit_enabled: true, last: {
       started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
       outcome: "ok", reason: null, found: 7, new: 4, queued: 2, unreadable: 3,
@@ -1606,7 +1654,9 @@ test("Settings waits for service and workflow content, or ends on either error",
     } }, ["On (up to 5 per poll)", "found 7, new 4, queued 2", "unreadable 3",
       "History could not be saved"]],
     ...["import_in_progress", "queue_paused", "archive_error",
+      "model_disabled", "model_unavailable",
       "archive_page_failed", "archive_page_malformed", "archive_page_cap",
+      "archive_changed", "archive_tabs_changed", "archive_total_mismatch",
       "poll_error"].map(
       (reason) => [{ ...pollingFixture, last: {
         started_at: "2026-11-01T00:00:00Z",
@@ -1615,8 +1665,12 @@ test("Settings waits for service and workflow content, or ends on either error",
       } }, ["skipped:", {
         import_in_progress: "Import in progress", queue_paused: "Queue paused",
         archive_error: "Archive read failed", poll_error: "Polling failed",
+        model_disabled: "Model disabled", model_unavailable: "Model not reachable",
         archive_page_failed: "Archive page read failed",
         archive_page_malformed: "Archive page malformed",
+        archive_changed: "Archive address changed",
+        archive_tabs_changed: "Archive tabs changed",
+        archive_total_mismatch: "Archive listing incomplete",
         archive_page_cap: "Archive page limit reached",
       }[reason], "unreadable 1"]],
     ),
@@ -1624,6 +1678,8 @@ test("Settings waits for service and workflow content, or ends on either error",
     status = { mode: "live", polling };
     const html = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
     for (const text of expected) assert.ok(html.includes(text), text);
+    assert.equal(html.includes("switched itself off"),
+      !!polling.auto_audit_pause_reason);
   }
   status = { mode: "live", polling: { ...pollingFixture, history: [{
     started_at: "2026-11-01T00:00:00Z", finished_at: "2026-11-01T00:00:01Z",
@@ -1641,16 +1697,43 @@ test("Settings waits for service and workflow content, or ends on either error",
     "Unknown saved reason"]) {
     assert.ok(historyHtml.includes(text), text);
   }
+  assert.ok(!historyHtml.includes("Sync gap"), "no gap row without open gaps");
+  const day = 86_400_000;
+  const ago = (days) => new Date(Date.now() - days * day).toISOString();
+  const gap = { from: ago(15.5), to: ago(8.5), causes: ["lookback"],
+    detected_at: ago(1) };
+  status = { mode: "live", polling: { ...pollingFixture, gaps: [gap],
+    history: [{ started_at: gap.detected_at, finished_at: gap.detected_at,
+      outcome: "ok", reason: null, found: 1, new: 1, updated: 0, queued: 0,
+      unreadable: 0, history_error: false,
+      gap: { from: gap.from, to: gap.to, causes: gap.causes } }] } };
+  const gapHtml = renderToStaticMarkup(runtime.render(() => page.SettingsPage()));
+  for (const text of ["Sync gap", "Not read: ",
+    "(paused longer than the lookback)", "Import 16 days on Articles to fill it.",
+    "OK · Gap "]) {
+    assert.ok(gapHtml.includes(text), text);
+  }
+  assert.equal(page.importDays(ago(15.5)), 16);
+  assert.match(page.gapNotice([{ ...gap, causes: ["lookback", "page_cap"] }]),
+    /\(paused longer than the lookback and archive page limit reached\)/);
+  assert.match(page.gapNotice([gap, { ...gap, from: ago(40), to: ago(30) }]),
+    /^2 gaps, oldest .+\. Import 40 days on Articles to fill them\.$/);
+  assert.match(page.gapNotice([{ ...gap, from: ago(120) }]),
+    /Import on Articles reaches back at most 90 days\.$/);
+  assert.match(page.gapNotice([{ ...gap, causes: [] }]),
+    /^Not read: .+ to .+\. Import 16 days/);
   runtime.unmount();
 });
 
 function fictionalArticle(overrides = {}) {
   return {
+    needs_human_check: false, needs_human_check_reasons: [],
     ref: "ref_fictional", title: "Fictional ledger report", source: "Imagined Ledger",
     host: "ledger.invalid", url: "https://ledger.invalid/report",
     published_at: "2026-11-01T08:00:00Z", removed_at: null,
     category: "live", status: "not_audited", latest_run_id: null,
     latest_run_status: null, latest_verdict: null, latest_run_at: null, run_count: 0,
+    retry: null,
     content: "An invented article for an offline interface check.",
     language: null, archive_id: null, snapshot: null,
     links: { original_url: "https://ledger.invalid/report", archive_url: null },
@@ -1858,7 +1941,7 @@ function fictionalStory(overrides = {}) {
 function articleDetailHarness(initial = fictionalArticle()) {
   const runtime = hookRuntime();
   const api = { token: "", epoch: 0, articlesCache: new Map(),
-    status: { mode: "live" } };
+    status: { mode: "live", polling: pollingFixture } };
   let article = initial;
   let run = null;
   let tree;
@@ -2283,6 +2366,9 @@ test("archive import submits the day count, reports counts or the safe error cod
     "The service could not complete this request. Please try again. (fictional_refusal)");
   assert.equal(module.importError(new client.ApiError(422, "validation_error")),
     "Choose between 1 and 90 days. (validation_error)");
+  assert.equal(module.importError(new client.ApiError(409, "archive_changed")),
+    "This database is bound to another archive address. Use a separate " +
+    "PROJECT (archive_changed).");
   assert.ok(module.importError(new client.ApiError(409, "import_in_progress"))
     .startsWith("An import is already running."));
 });
@@ -2974,14 +3060,18 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
         },
       };
       if (name.startsWith(".")) {
-        return load(path.resolve(root, "features/polling", name) + ".tsx");
+        const base = path.resolve(root, "features/polling", name);
+        return load(base + (existsSync(base + ".tsx") ? ".tsx" : ".ts"));
       }
       return require(name);
     },
   );
   let polling = { ...pollingFixture };
   let mode = "live";
-  const render = () => runtime.render(() => component.PollingControls({ polling, mode }));
+  let modelUnavailable = false;
+  const render = () => runtime.render(() => component.PollingControls({
+    polling, mode, modelUnavailable,
+  }));
   let tree = render();
   for (const max of [1440, 30, 50]) {
     const input = findNode(tree, (node) => node.props?.type === "number"
@@ -2990,6 +3080,26 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
     assert.equal(input.props.step, 1);
     assert.equal(input.props.required, true);
   }
+  const lookback = findNode(tree, (node) => node.props?.type === "number"
+    && node.props.max === 30);
+  assert.equal(lookback.props["aria-describedby"], "lookback_days-help");
+  const lookbackHelp = findNode(tree, (node) => node.props?.id === "lookback_days-help");
+  assert.match(String(lookbackHelp.props.children),
+    /Raising it does not read older articles; use Import on Articles/);
+  assert.equal(findNode(tree, (node) => node.props?.type === "number"
+    && node.props.max === 1440).props["aria-describedby"], undefined);
+  polling = { ...pollingFixture, auto_audit_enabled: true,
+    last: { outcome: "skipped", reason: "model_unavailable" } };
+  modelUnavailable = true;
+  let html = renderToStaticMarkup(render());
+  assert.ok(html.includes("Running · last cycle skipped: model unavailable"));
+  assert.ok(html.includes(
+    "The model is unavailable, so auto-audit queues nothing until it answers.",
+  ));
+  modelUnavailable = false;
+  html = renderToStaticMarkup(render());
+  assert.ok(!html.includes("auto-audit queues nothing"));
+  polling = { ...pollingFixture };
   const button = (label) => findNode(render(), (node) => node.type === "button"
     && node.props.children === label);
   assert.equal(button("Reset all to default").props.disabled, true);
@@ -3065,6 +3175,41 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
       && node.props.max === 1440).props.disabled, false);
     assert.equal(button("Save").props.disabled, false);
   }
+  // Auto-audit says who switched it off: the service, or a person here.
+  mode = "live";
+  const autoAuditSource = () => {
+    const item = findNode(render(), (node) => node.props?.className
+      === "poll-setting-source" && renderToStaticMarkup(node)
+        .includes("Reset auto audit enabled to default"));
+    return renderToStaticMarkup(item).match(/<span class="help">(.*?)<\/span>/)[1];
+  };
+  const saveAutoAudit = (value, source) => onSettings({ ...data,
+    interval_minutes: { value: 14, default: 5, source: "ui" },
+    auto_audit_enabled: { value, default: true, source } });
+  saveAutoAudit(false, "ui");
+  polling = { ...pollingFixture, auto_audit_pause_reason: "repeated_run_failures" };
+  assert.equal(autoAuditSource(), "Switched itself off");
+  html = renderToStaticMarkup(render());
+  assert.equal(html.split("Switched itself off").length, 2, "only on Auto-audit");
+  assert.ok(html.includes("Set here"), "the interval was still set by a person");
+  assert.equal(findNode(render(), (node) => node.props?.["aria-label"]
+    === "Reset auto audit enabled to default").props.disabled, false);
+  // A change shows at once, before the next status read drops the saved reason.
+  saveAutoAudit(true, "ui");
+  assert.equal(autoAuditSource(), "Set here");
+  saveAutoAudit(true, "env");
+  assert.equal(autoAuditSource(), "From .env");
+  saveAutoAudit(false, "env");
+  assert.equal(autoAuditSource(), "From .env");
+  // On and off again before the next status read: the off is now a person's.
+  saveAutoAudit(false, "ui");
+  assert.equal(autoAuditSource(), "Set here");
+  polling = { ...pollingFixture, auto_audit_pause_reason: null };
+  assert.equal(autoAuditSource(), "Set here");
+  // A later status with a reason is a new pause.
+  polling = { ...pollingFixture, auto_audit_pause_reason: "repeated_run_failures" };
+  render();
+  assert.equal(autoAuditSource(), "Switched itself off");
   api.epoch++;
   tree = render();
   assert.match(renderToStaticMarkup(tree), /From .env/);
@@ -3072,4 +3217,628 @@ test("Polling form keeps ranges, sources, pause and manual-run reasons visible",
   assert.equal(findNode(tree, (node) => node.props?.type === "number"
     && node.props.max === 1440).props.value, 5);
   runtime.unmount();
+});
+
+test("needs-person rows explain verdicts, flags and unknown reason codes", () => {
+  const { NeedsPerson, personReason } = load(path.join(root, "components/NeedsPerson.tsx"));
+  const reasons = ["POSSIBLE_CENSORSHIP", "INCONCLUSIVE", "SOURCE_DEAD", "RELATED_REMOVALS",
+    "FUTURE_FLAG"];
+  const html = render(NeedsPerson, { item: {
+    needs_human_check: true, needs_human_check_reasons: reasons,
+  } });
+  for (const text of ["Needs a person", "Possible censorship",
+    "No copy found and nothing ruled it out", "The source the article cites no longer answers",
+    "Related articles disappeared at the same time", "future flag"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.ok(html.includes("; "));
+  assert.equal(personReason("FUTURE_FLAG"), "future flag");
+  assert.equal(personReason("constructor"), "constructor");
+  assert.equal(render(NeedsPerson, { item: {
+    needs_human_check: false, needs_human_check_reasons: reasons,
+  } }), "");
+});
+
+test("needs-person filters preserve URLs and show counts on both ledgers", () => {
+  const { RunsPage } = load(path.join(root, "pages/RunsPage.tsx"));
+  const { ArticlesPage } = load(path.join(root, "pages/ArticlesPage.tsx"));
+  const { NeedsPersonFilter } = load(path.join(root, "components/NeedsPerson.tsx"));
+  for (const [page, Component] of [["runs", RunsPage], ["articles", ArticlesPage]]) {
+    visit(`https://workbench.invalid/${page}?verdict=MOVED&needs_human_check=true`);
+    runsState = articlesState = {
+      data: { items: [], total: 0, needs_human_check_count: 4 }, loading: false,
+    };
+    const tree = Component({});
+    const filter = findNode(tree, (item) => item.type === NeedsPersonFilter);
+    assert.equal(capturedQuery.get("needs_human_check"), "true");
+    assert.equal(filter.props.count, 4);
+    assert.ok(renderToStaticMarkup(tree).includes("Needs a person (4)"));
+    filter.props.onChange("false");
+    assert.equal(new URL(href).searchParams.get("needs_human_check"), "false");
+    assert.equal(new URL(href).searchParams.get("verdict"), "MOVED");
+  }
+});
+
+test("sync notice covers gaps, enabled model outages and skipped cycles", () => {
+  const { SyncNotice } = load(path.join(root, "components/SyncNotice.tsx"));
+  const clean = { mode: "live", polling: pollingFixture,
+    model_enabled: true, model_state: "ready" };
+  const show = (status) => render(SyncNotice, { status });
+  assert.equal(show(null), "");
+  assert.equal(show({ ...clean, polling: undefined }), "");
+  assert.equal(show(clean), "");
+  assert.equal(show({ ...clean, model_enabled: false, model_state: "unavailable" }), "");
+  const down = { ...clean, model_state: "unavailable" };
+  assert.ok(show(down).includes("The model is unavailable."));
+  assert.equal(show({ ...down, mode: "test" }), "");
+  assert.equal(show({ ...down, polling: { ...pollingFixture, reason: "test_mode" } }), "");
+  const skipped = { ...clean, polling: { ...pollingFixture,
+    last: { outcome: "skipped", reason: "model_unavailable" } } };
+  assert.ok(show(skipped).includes("The last sync was skipped: model unavailable."));
+  const gaps = { ...clean, polling: { ...pollingFixture, gaps: [{}, {}] } };
+  const html = show(gaps);
+  assert.ok(html.includes("2 gaps may be missing articles."));
+  assert.ok(html.includes('href="/settings#polling"'));
+  assert.ok(html.includes("Archive sync needs attention."));
+});
+
+test("sync notice says when automatic audits switched themselves off", () => {
+  const { SyncNotice } = load(path.join(root, "components/SyncNotice.tsx"));
+  const show = (status) => render(SyncNotice, { status });
+  const sentence = "Automatic audits switched themselves off after three failed "
+    + "audits in a row.";
+  // A restarted service has no last cycle yet; the saved reason alone is enough.
+  const paused = { mode: "live", model_enabled: true, model_state: "ready",
+    polling: { ...pollingFixture, last: null,
+      auto_audit_pause_reason: "repeated_run_failures" } };
+  const html = show(paused);
+  for (const text of ["Archive sync needs attention.", sentence,
+    'href="/settings#polling"', "Open sync settings"]) {
+    assert.ok(html.includes(text), text);
+  }
+  const both = show({ ...paused, model_state: "unavailable" });
+  assert.ok(both.includes(`The model is unavailable. ${sentence}`));
+  // Off without a saved reason is a person's choice, or not known.
+  for (const reason of [null, undefined]) {
+    assert.equal(show({ ...paused, polling: { ...paused.polling,
+      auto_audit_pause_reason: reason } }), "");
+  }
+  assert.equal(show({ ...paused, mode: "test" }), "");
+  assert.equal(show({ ...paused, polling: { ...paused.polling,
+    reason: "test_mode" } }), "");
+});
+
+test("status timeout aborts after 15 seconds and differs from caller cancellation", async () => {
+  const timers = new Map();
+  let nextTimer = 0;
+  let requestSignal;
+  let resolveFetch;
+  const client = evaluateModule(path.join(root, "api/client.ts"), require, {
+    DOMException,
+    window: {
+      setTimeout(callback, delay) {
+        assert.equal(delay, 15_000);
+        timers.set(++nextTimer, callback);
+        return nextTimer;
+      },
+      clearTimeout(id) { timers.delete(id); },
+    },
+    fetch: (_path, options) => new Promise((resolve, reject) => {
+      resolveFetch = resolve;
+      requestSignal = options.signal;
+      options.signal.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      });
+    }),
+  });
+  const parent = new AbortController();
+  const timed = client.requestStatus("", parent.signal);
+  timers.values().next().value();
+  await assert.rejects(timed, /Status request timed out/);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(parent.signal.aborted, false, "provider can schedule its next read");
+  assert.equal(timers.size, 0);
+  const cancelled = client.requestStatus("", parent.signal);
+  parent.abort();
+  await assert.rejects(cancelled, { name: "AbortError" });
+  assert.equal(timers.size, 0);
+  const recovered = client.requestStatus("", new AbortController().signal);
+  resolveFetch({ ok: true, json: async () => ({ mode: "live" }) });
+  assert.equal((await recovered).mode, "live");
+  assert.equal(timers.size, 0, "successful reads clear their timeout");
+});
+
+test("stale status hint appears after two minutes and clears after recovery", () => {
+  const runtime = hookRuntime();
+  const timers = [];
+  let now = 1_000_000;
+  let lastStatusSuccessAt = null;
+  const component = evaluateModule(path.join(root, "components/StatusFreshness.tsx"),
+    (name) => {
+      if (name === "react") return runtime.reactHooks;
+      if (name === "../api/hooks") return {
+        useServiceStatus: () => ({ lastStatusSuccessAt }),
+      };
+      return require(name);
+    }, {
+      Date: { now: () => now },
+      window: { setTimeout(callback) { return timers.push(callback); }, clearTimeout() {} },
+    });
+  const show = () => renderToStaticMarkup(runtime.render(() => component.StatusFreshness()));
+  assert.equal(show(), "");
+  lastStatusSuccessAt = now;
+  now += 120_000;
+  timers.at(-1)();
+  assert.equal(show(), "");
+  now += 60_000;
+  timers.at(-1)();
+  assert.ok(show().includes("Status not updated for 3 min."));
+  lastStatusSuccessAt = now;
+  assert.equal(show(), "");
+  runtime.unmount();
+});
+
+test("article and run verdict areas show experimental workflow and person callout", () => {
+  const run = { ...baseRun, status: "succeeded", verdict: "INCONCLUSIVE",
+    needs_human_check: true, needs_human_check_reasons: ["INCONCLUSIVE"],
+    summary: fictionalStory(), article_ref: "ref_fictional", model: {}, steps: [], error: null,
+    input: { removed_article: { content: "An invented audit input." } },
+    output: { findings: "An invented explanation.", flags: [], stages: [] } };
+  runState = { data: run, loading: false, error: "", refresh() {}, setData() {} };
+  snapshotState = { data: null, error: "", refresh() {} };
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const article = articleDetailHarness(fictionalArticle({
+    runs: [run], run_count: 1, needs_human_check: true,
+  }));
+  for (const html of [render(RunDetailPage, { id: run.id }), article.render()]) {
+    assert.ok(html.includes("Experimental result · workflow"));
+    assert.ok(html.includes(run.workflow_id));
+    assert.ok(html.includes("A person needs to check this."));
+    assert.ok(html.includes("Record your judgment in Human review."));
+  }
+  article.setArticle(fictionalArticle({ runs: [{ ...run, needs_human_check: false }],
+    run_count: 1, needs_human_check: false }));
+  assert.ok(!article.render().includes("A person needs to check this."));
+  article.unmount();
+});
+
+test("sync settings anchor waits for status and preserves history scroll", () => {
+  const runtime = hookRuntime();
+  const timers = [];
+  let status = null;
+  let navigation = { href: "https://workbench.invalid/settings#polling",
+    key: "fictional-anchor", kind: "push" };
+  let scrolls = 0;
+  const page = evaluateModule(path.join(root, "pages/SettingsPage.tsx"), (name) => {
+    if (name === "react") return runtime.reactHooks;
+    if (name === "../router") return { ...router,
+      useRoute: () => ({ query: new URLSearchParams(), navigation }),
+      useScrollRestoration() {},
+    };
+    if (name === "../api/hooks") return {
+      useApi: () => ({ token: "" }),
+      useServiceStatus: () => ({ status, error: "" }),
+      useWorkflow: () => ({ data: null, error: "" }),
+    };
+    if (name.startsWith(".")) {
+      const base = path.resolve(root, "pages", name);
+      return load(base + (existsSync(base + ".tsx") ? ".tsx" : ".ts"));
+    }
+    return require(name);
+  }, {
+    window: { setTimeout(callback) { return timers.push(callback); }, clearTimeout() {} },
+    document: { getElementById(id) {
+      assert.equal(id, "polling");
+      return { scrollIntoView() { scrolls++; } };
+    } },
+  });
+  const show = () => runtime.render(() => page.SettingsPage());
+  show();
+  assert.equal(timers.length, 0);
+  status = { mode: "live", polling: pollingFixture };
+  show();
+  timers.at(-1)();
+  assert.equal(scrolls, 1);
+  status = null;
+  show();
+  status = { mode: "live", polling: pollingFixture };
+  show();
+  assert.equal(timers.length, 1, "recovery does not move the reader again");
+  navigation = { ...navigation, kind: "popstate", key: "fictional-return" };
+  show();
+  assert.equal(timers.length, 1, "history restoration retains its saved position");
+  runtime.unmount();
+});
+
+const scheduledRetry = {
+  state: "scheduled", attempts: 1, max_attempts: 4,
+  next_retry_at: "2099-01-02T03:04:00Z", reason: null,
+};
+const exhaustedRetry = {
+  state: "exhausted", attempts: 4, max_attempts: 4,
+  next_retry_at: null, reason: "retries_exhausted",
+};
+
+function failedPollRun(overrides = {}) {
+  return {
+    ...baseRun, origin: "poll", verdict: null, article_ref: "ref_fictional",
+    model: {}, steps: [], output: null,
+    summary: fictionalStory({ verdict: null, verdict_label: "No verdict" }),
+    error: { code: "model_failed", message: "Fictional stored failure reason." },
+    input: { removed_article: { url: "https://ledger.invalid/report",
+      content: "An invented audit input." } }, ...overrides,
+  };
+}
+
+function retryArticle(retry, run = failedPollRun()) {
+  return fictionalArticle({ status: "failed", retry, runs: [run], run_count: 1,
+    latest_run_id: run.id, latest_run_status: "failed" });
+}
+
+function assertNoPersonTone(html) {
+  for (const markup of ["needs-person", "person-callout", "verdict-review", "badge amber"]) {
+    assert.ok(!html.includes(markup), markup);
+  }
+}
+
+test("article rows show future, overdue, undated and exhausted retries", () => {
+  const { ArticlesPage } = load(path.join(root, "pages/ArticlesPage.tsx"));
+  const { date } = load(path.join(root, "format.ts"));
+  visit("https://workbench.invalid/articles");
+  for (const [retry, wording] of [
+    [scheduledRetry, "No verdict · retry at"],
+    [{ ...scheduledRetry, next_retry_at: "2000-01-02T03:04:00Z" },
+      "No verdict · retry due since"],
+    [{ ...scheduledRetry, next_retry_at: null }, "No verdict · retry scheduled"],
+    [exhaustedRetry, "Failed after retries"],
+    [null, "No verdict"],
+  ]) {
+    const article = retryArticle(retry);
+    articlesState = { data: { items: [article], total: 1 }, loading: false,
+      error: "", refresh() {} };
+    const html = render(ArticlesPage).split("<tbody>")[1].split("</tbody>")[0];
+    assert.ok(html.includes(wording));
+    assertNoPersonTone(html);
+    assert.ok(!html.includes("Pending verdict"));
+    if (retry?.state === "scheduled") {
+      assert.ok(html.includes('class="chip status-chip">Failed'));
+      assert.ok(html.includes('class="retry-state"'));
+      assert.ok(html.includes("(attempt 2 of 4)"));
+      assert.ok(!html.includes("verdict-failure"));
+      if (retry.next_retry_at) {
+        assert.ok(html.includes(`dateTime="${retry.next_retry_at}"`));
+        assert.ok(html.includes(date(retry.next_retry_at)));
+      } else assert.ok(!html.includes("<time"));
+    } else {
+      assert.ok(html.includes('class="chip verdict-failure">Failed'));
+    }
+  }
+});
+
+test("article retry results explain disabled audits and keep the manual action clear", () => {
+  const failed = failedPollRun({ verdict: "AUDIT_FAILED" });
+  const harness = articleDetailHarness(retryArticle(scheduledRetry, failed));
+  harness.setRun(failed);
+  let html = harness.render();
+  assert.ok(html.includes("No verdict · retry at"));
+  assert.ok(!html.includes("Experimental result"));
+  assert.ok(html.includes("Starts a new run and stops the automatic retries; " +
+    "earlier runs stay in history."));
+  const note = "Automatic audits are off, so this retry waits until they are turned on.";
+  assert.ok(html.includes(note));
+  assertNoPersonTone(html);
+  for (const polling of [
+    { ...pollingFixture, enabled: false, auto_audit_enabled: true },
+    { ...pollingFixture, polling_enabled: false, auto_audit_enabled: true },
+  ]) {
+    harness.api.status = { mode: "live", polling };
+    assert.ok(harness.render().includes(note));
+  }
+  harness.api.status = { mode: "live", polling: { ...pollingFixture,
+    enabled: true, polling_enabled: true, auto_audit_enabled: true } };
+  assert.ok(!harness.render().includes(note));
+  harness.api.status = null;
+  assert.ok(!harness.render().includes(note));
+  harness.setArticle(retryArticle(exhaustedRetry));
+  html = harness.render();
+  assert.ok(html.includes("Failed after retries"));
+  assert.ok(html.includes("All 4 automatic attempts failed. " +
+    "Fictional stored failure reason."));
+  assert.ok(!html.includes("stops the automatic retries"));
+  assertNoPersonTone(html);
+  harness.unmount();
+});
+
+test("starting a manual audit immediately clears automatic retry state", async () => {
+  const harness = articleDetailHarness(retryArticle(scheduledRetry));
+  harness.render();
+  const starting = harness.start();
+  const run = failedPollRun({ id: "run_new_fictional", status: "queued", origin: "article" });
+  harness.requests[0].resolve({ run, verdict: null, needs_human_check: false });
+  await starting;
+  assert.equal(harness.article.retry, null);
+  assert.equal(harness.article.latest_run_id, run.id);
+  assert.ok(harness.render().includes("Audit in progress"));
+  harness.unmount();
+});
+
+test("run detail shows retry state only for the latest failed automatic run", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const originalArticle = hooks.useArticle;
+  const originalApi = hooks.useApi;
+  const refs = [];
+  let resource;
+  hooks.useArticle = (ref) => { refs.push(ref); return resource; };
+  hooks.useApi = () => ({ ...originalApi(), status: { polling: pollingFixture } });
+  snapshotState = { data: null, error: "", refresh() {} };
+  const run = failedPollRun({ verdict: "AUDIT_FAILED",
+    output: { findings: "An invented explanation.", flags: [], stages: [] } });
+  runState = { data: run, loading: false, error: "", refresh() {}, setData() {} };
+  const show = () => render(RunDetailPage, { id: run.id });
+  try {
+    for (const retry of [scheduledRetry, exhaustedRetry]) {
+      resource = { data: retryArticle(retry), loading: false, error: "" };
+      const html = show();
+      assert.equal(refs.at(-1), run.article_ref);
+      assert.ok(html.includes(retry.state === "scheduled"
+        ? "No verdict · retry at" : "Failed after retries"));
+      if (retry.state === "exhausted") {
+        assert.ok(html.includes("All 4 automatic attempts failed."));
+      }
+      assert.equal(html.split(run.error.message).length - 1,
+        retry.state === "scheduled" ? 0 : 1);
+      assert.ok(!html.includes("Experimental result"));
+      assert.ok(html.includes("Inspect the step records for details."));
+      assert.ok(!html.includes("benchmark to try again"));
+      assertNoPersonTone(html);
+    }
+    resource = { data: { ...retryArticle(scheduledRetry), latest_run_id: "run_new" } };
+    assert.ok(!show().includes("retry-state"), "older runs have no retry badge");
+    runState.data = { ...run, origin: "article" };
+    resource = { data: retryArticle(scheduledRetry) };
+    assert.ok(!show().includes("retry-state"));
+    assert.equal(refs.at(-1), null, "manual runs do not request an article");
+    assert.ok(show().includes("or create a new benchmark to try again."));
+    runState.data = run;
+    for (const state of [
+      { data: null, loading: true, error: "" },
+      { data: null, loading: false, error: "Fictional article read failure." },
+      { data: null, loading: false, error: "" },
+    ]) {
+      resource = state;
+      const html = show();
+      assert.ok(html.includes("Audit failed"));
+      assert.ok(html.includes("Experimental result"));
+      assert.ok(html.includes(run.article_title));
+      assert.ok(!html.includes("retry-state"));
+      assert.ok(!html.includes("Loading run"));
+      assert.equal(html.includes("The retry schedule could not be loaded. " +
+        "Fictional article read failure."), !!state.error);
+    }
+  } finally {
+    hooks.useArticle = originalArticle;
+    hooks.useApi = originalApi;
+  }
+});
+
+test("run rows distinguish missing failed verdicts from pending verdicts", () => {
+  const { RunsPage } = load(path.join(root, "pages/RunsPage.tsx"));
+  visit("https://workbench.invalid/runs");
+  for (const status of ["failed", "queued", "running"]) {
+    runsState = { data: { items: [{ ...baseRun, status, verdict: null }], total: 1 },
+      loading: false, error: "", refresh() {} };
+    const html = render(RunsPage).split("<tbody>")[1].split("</tbody>")[0];
+    assert.ok(html.includes(status === "failed" ? "No verdict" : "Pending verdict"));
+    if (status === "failed") assert.ok(!html.includes("Pending verdict"));
+    assertNoPersonTone(html);
+  }
+});
+
+test("useArticle with null makes no request and clears an earlier article", async () => {
+  const harness = resourceHarness();
+  assert.equal(harness.render("useArticle", null).data, null);
+  assert.equal(harness.requests.length, 0);
+  harness.render("useArticle", "ref_fictional");
+  harness.requests.at(-1).resolve(retryArticle(scheduledRetry));
+  await settle();
+  assert.ok(harness.render().data);
+  assert.equal(harness.render("useArticle", null).data, null);
+  assert.equal(harness.requests.length, 1);
+  harness.unmount();
+});
+
+test("an open article watches its retry state until a run ends it", async () => {
+  const harness = resourceHarness();
+  harness.render("useArticle", "ref_fictional");
+  const answer = async (article) => {
+    harness.requests.at(-1).resolve(article);
+    await settle();
+    return harness.render().data;
+  };
+  await answer(retryArticle(scheduledRetry));
+  assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [30000]);
+  harness.poll();
+  const running = await answer({ ...retryArticle(null), status: "in_progress",
+    latest_run_id: "run_retry", latest_run_status: "running" });
+  assert.equal(running.latest_run_id, "run_retry");
+  assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [1500]);
+  harness.poll();
+  assert.equal((await answer(retryArticle(exhaustedRetry))).retry.state, "exhausted");
+  // A manual audit started on another page also ends the state shown here.
+  assert.deepEqual([...harness.timers.values()].map((timer) => timer.interval), [30000]);
+  harness.poll();
+  const audited = await answer({ ...retryArticle(null), status: "audited",
+    latest_run_id: "run_manual", latest_run_status: "succeeded" });
+  assert.equal(audited.retry, null);
+  assert.equal(harness.timers.size, 0, "a finished article without a retry state is final");
+  harness.unmount();
+});
+
+test("run detail drops the retry once a newer run exists and refreshes both reads", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const originalArticle = hooks.useArticle;
+  const refreshed = [];
+  let latest = "run_fictional";
+  hooks.useArticle = () => ({ data: { ...retryArticle(scheduledRetry), latest_run_id: latest },
+    error: "", refresh: () => refreshed.push("article") });
+  snapshotState = { data: null, error: "", refresh() {} };
+  runState = { data: failedPollRun(), loading: false, error: "",
+    refresh: () => refreshed.push("run"), setData() {} };
+  const runtime = hookRuntime();
+  const { RunDetailPage: Page } = evaluateModule(
+    path.join(root, "pages/RunDetailPage.tsx"), (name) => {
+      if (name === "react") return runtime.reactHooks;
+      if (name === "../api/hooks") return hooks;
+      if (!name.startsWith(".")) return require(name);
+      const base = path.resolve(root, "pages", name);
+      return load(base + (existsSync(base + ".tsx") ? ".tsx" : ".ts"));
+    });
+  try {
+    assert.ok(render(RunDetailPage, { id: "run_fictional" }).includes("retry-state"));
+    latest = "run_retry";
+    assert.ok(!render(RunDetailPage, { id: "run_fictional" }).includes("retry-state"));
+    const tree = runtime.render(() => Page({ id: "run_fictional" }));
+    findNode(tree, (node) => node.type === "button"
+      && node.props.children === "Refresh run").props.onClick();
+    assert.deepEqual(refreshed, ["run", "article"]);
+  } finally {
+    hooks.useArticle = originalArticle;
+    runtime.unmount();
+  }
+});
+
+test("article detail says No verdict for a failed run without one, as its row does", () => {
+  // The service words the summary of such a run as AUDIT_FAILED.
+  const run = failedPollRun({ origin: "article",
+    summary: fictionalStory({ verdict: "AUDIT_FAILED", verdict_label: "Audit failed" }) });
+  const harness = articleDetailHarness(retryArticle(null, run));
+  for (const loaded of [null, run]) {
+    harness.setRun(loaded);
+    const overview = harness.render().split('aria-label="Verdict"')[1].split("</section>")[0];
+    assert.ok(overview.includes("No verdict"));
+    assert.ok(!overview.includes("Audit failed"));
+  }
+  harness.unmount();
+});
+
+test("a failed article read is retried slowly, then follows an active run fast", async () => {
+  const harness = resourceHarness();
+  const intervals = () => [...harness.timers.values()].map((timer) => timer.interval);
+  harness.render("useArticle", "ref_fictional");
+  harness.requests.at(-1).reject(new Error("Fictional article read failure."));
+  await settle();
+  assert.equal(harness.render().error, "Fictional article read failure.");
+  assert.deepEqual(intervals(), [30000]);
+  harness.poll();
+  harness.requests.at(-1).resolve(fictionalArticle({ latest_run_status: "running" }));
+  await settle();
+  assert.equal(harness.render().error, "");
+  assert.deepEqual(intervals(), [1500]);
+  harness.unmount();
+});
+
+test("article detail gives the stored reason once the retries are used up", () => {
+  const reason = "AUDIT DID NOT COMPLETE. The invented search step gave no answer.";
+  const stored = failedPollRun({ verdict: "AUDIT_FAILED",
+    output: { findings: reason, flags: [], stages: [] } });
+  const interrupted = failedPollRun({ output: null });
+  for (const [run, expected] of [[stored, reason], [interrupted, interrupted.error.message]]) {
+    const harness = articleDetailHarness(retryArticle(exhaustedRetry, run));
+    harness.setRun(run);
+    const overview = harness.render().split('aria-label="Verdict"')[1].split("</section>")[0];
+    assert.ok(overview.includes("Failed after retries"));
+    assert.ok(overview.includes(expected));
+    harness.unmount();
+  }
+});
+
+test("the run banner asks for a new run only when no retry is scheduled", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const originalArticle = hooks.useArticle;
+  const originalApi = hooks.useApi;
+  const advice = "The audit could not be completed. Submit a new run to retry.";
+  const promise = "It is retried automatically.";
+  const waits = "Automatic audits are off, so this retry waits until they are turned on.";
+  const on = { polling: { ...pollingFixture, enabled: true, polling_enabled: true,
+    auto_audit_enabled: true } };
+  const off = { polling: { ...on.polling, auto_audit_enabled: false } };
+  const findings = "The invented article must be re-run.";
+  const folded = `<summary>Saved findings</summary><p class="findings">${findings}</p>`;
+  const run = failedPollRun({ verdict: "AUDIT_FAILED",
+    error: { code: "audit_failed", message: advice },
+    output: { findings, flags: [], stages: [] } });
+  snapshotState = { data: null, error: "", refresh() {} };
+  const show = (article, status, shown = run) => {
+    hooks.useArticle = () => ({ error: "", refresh() {}, ...article });
+    hooks.useApi = () => ({ ...originalApi(), status });
+    runState = { data: shown, loading: false, error: "", refresh() {}, setData() {} };
+    return render(RunDetailPage, { id: shown.id });
+  };
+  const count = (html, text) => html.split(text).length - 1;
+  try {
+    const scheduled = { data: retryArticle(scheduledRetry) };
+    for (const [status, promised, waiting] of [[on, 1, 0], [off, 0, 1], [null, 0, 0]]) {
+      const html = show(scheduled, status);
+      assert.ok(html.includes(folded));
+      assert.ok(html.includes('class="retry-banner"'));
+      assert.ok(html.includes("The audit could not be completed (audit_failed)."));
+      assert.ok(!html.includes("error-box"));
+      assert.ok(!html.includes("Submit a new run"));
+      assert.equal(count(html, promise), promised);
+      assert.equal(count(html, waits), waiting, "the wait is explained once");
+      assertNoPersonTone(html);
+    }
+    for (const [article, shown] of [
+      [{ data: retryArticle(exhaustedRetry) }, run],
+      [{ data: retryArticle(null) }, run],
+      [{ data: null }, { ...run, origin: "article" }],
+    ]) {
+      const html = show(article, on, shown);
+      assert.ok(html.includes('class="error-box"'));
+      assert.ok(html.includes(`audit_failed: ${advice}`));
+      assert.ok(html.includes(findings) && !html.includes(folded));
+      assert.ok(!html.includes("retry-banner"));
+      assert.ok(!html.includes(promise));
+    }
+    for (const article of [{ data: null, loading: true },
+      { data: null, loading: false, error: "Fictional article read failure." }]) {
+      const html = show(article, on);
+      assert.ok(html.includes(folded));
+      assert.ok(html.includes("The audit could not be completed (audit_failed)."));
+      assert.ok(!html.includes("Submit a new run"), "no advice while the schedule is unknown");
+      assert.ok(!html.includes(promise));
+      assert.equal(html.includes("The retry schedule could not be loaded."), !!article.error);
+    }
+    for (const error of ["Fictional refresh failure.", ""]) {
+      const stale = show({ ...scheduled, error, failed: true }, on);
+      assert.equal(stale.includes("The retry schedule could not be refreshed."), !!error);
+      assert.ok(stale.includes('class="retry-banner"'));
+      assert.ok(!stale.includes(promise), "a stale schedule promises nothing");
+      assert.ok(!stale.includes("Submit a new run"));
+    }
+  } finally {
+    hooks.useArticle = originalArticle;
+    hooks.useApi = originalApi;
+  }
+});
+
+test("a failed read stays marked while the next read runs", async () => {
+  const harness = resourceHarness();
+  harness.render("useArticle", "ref_fictional");
+  const article = retryArticle(scheduledRetry);
+  harness.requests.at(-1).resolve(article);
+  await settle();
+  assert.equal(harness.render().failed, false);
+  harness.poll();
+  harness.requests.at(-1).reject(new Error("Fictional refresh failure."));
+  await settle();
+  assert.equal(harness.render().failed, true);
+  harness.poll();
+  let state = harness.render();
+  assert.deepEqual([state.data, state.error, state.failed], [article, "", true]);
+  harness.requests.at(-1).resolve(article);
+  await settle();
+  state = harness.render();
+  assert.equal(state.failed, false);
+  harness.unmount();
 });

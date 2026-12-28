@@ -75,6 +75,14 @@ components:
           - type: "null"
         links:
           $ref: '#/components/schemas/ArticleLinks'
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         published_at:
           anyOf:
           - type: string
@@ -91,6 +99,10 @@ components:
           - type: string
           - type: "null"
           title: Removed At
+        retry:
+          anyOf:
+          - $ref: '#/components/schemas/ArticleRetry'
+          - type: "null"
         run_count:
           title: Run Count
           type: integer
@@ -127,6 +139,8 @@ components:
           title: Url
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - ref
       - title
       - source
@@ -142,6 +156,7 @@ components:
       - latest_verdict
       - latest_run_at
       - run_count
+      - retry
       - content
       - language
       - archive_id
@@ -253,6 +268,10 @@ components:
         limit:
           title: Limit
           type: integer
+        needs_human_check_count:
+          minimum: 0.0
+          title: Needs Human Check Count
+          type: integer
         offset:
           title: Offset
           type: integer
@@ -260,11 +279,45 @@ components:
           title: Total
           type: integer
       required:
+      - needs_human_check_count
       - items
       - total
       - limit
       - offset
       title: ArticleList
+      type: object
+    ArticleRetry:
+      properties:
+        attempts:
+          title: Attempts
+          type: integer
+        max_attempts:
+          title: Max Attempts
+          type: integer
+        next_retry_at:
+          anyOf:
+          - type: string
+          - type: "null"
+          title: Next Retry At
+        reason:
+          anyOf:
+          - const: retries_exhausted
+            type: string
+          - type: "null"
+          title: Reason
+        state:
+          enum:
+          - scheduled
+          - exhausted
+          title: State
+          type: string
+      required:
+      - state
+      - attempts
+      - max_attempts
+      - next_retry_at
+      - reason
+      title: ArticleRetry
       type: object
     ArticleRun:
       properties:
@@ -368,6 +421,14 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Verdict'
           - type: "null"
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         published_at:
           anyOf:
           - type: string
@@ -384,6 +445,10 @@ components:
           - type: string
           - type: "null"
           title: Removed At
+        retry:
+          anyOf:
+          - $ref: '#/components/schemas/ArticleRetry'
+          - type: "null"
         run_count:
           title: Run Count
           type: integer
@@ -408,6 +473,8 @@ components:
           title: Url
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - ref
       - title
       - source
@@ -423,6 +490,7 @@ components:
       - latest_verdict
       - latest_run_at
       - run_count
+      - retry
       title: ArticleSummary
       type: object
     AuditFlag:
@@ -494,6 +562,10 @@ components:
           anyOf:
           - $ref: '#/components/schemas/Evidence'
           - type: "null"
+        experimental:
+          const: true
+          title: Experimental
+          type: boolean
         findings:
           anyOf:
           - maxLength: 2000
@@ -519,6 +591,9 @@ components:
             - $ref: '#/components/schemas/Correction'
           - type: "null"
           title: Lineage
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
         notice:
           const: Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, is a finding of censorship;
             a person decides on independent evidence.
@@ -537,7 +612,7 @@ components:
           title: Schema
           type: string
         schema_version:
-          const: "2.0"
+          const: "2.1"
           title: Schema Version
           type: string
         stages:
@@ -559,6 +634,8 @@ components:
       - run
       - verdict
       - flags
+      - experimental
+      - needs_human_check
       - findings
       - classification
       - stages
@@ -610,7 +687,10 @@ components:
       additionalProperties: false
       properties:
         code:
-          const: audit_failed
+          enum:
+          - audit_failed
+          - interrupted
+          - cancelled
           title: Code
           type: string
         message:
@@ -871,6 +951,10 @@ components:
           minimum: 0.0
           title: Found
           type: integer
+        gap:
+          anyOf:
+          - $ref: '#/components/schemas/PollCycleGap'
+          - type: "null"
         history_error:
           default: false
           title: History Error
@@ -905,10 +989,16 @@ components:
             - archive_page_failed
             - archive_page_malformed
             - archive_page_cap
+            - archive_changed
+            - archive_tabs_changed
+            - archive_total_mismatch
             - archive_error
             - poll_error
             - import_in_progress
             - queue_paused
+            - model_disabled
+            - model_unavailable
+            - shutdown
             type: string
           - type: "null"
           title: Reason
@@ -931,6 +1021,61 @@ components:
       - unreadable
       title: PollCycle
       type: object
+    PollCycleGap:
+      properties:
+        causes:
+          items:
+            enum:
+            - lookback
+            - page_cap
+            type: string
+          minItems: 1
+          title: Causes
+          type: array
+        from:
+          format: date-time
+          title: From
+          type: string
+        to:
+          format: date-time
+          title: To
+          type: string
+      required:
+      - from
+      - to
+      - causes
+      title: PollCycleGap
+      type: object
+    PollGap:
+      properties:
+        causes:
+          items:
+            enum:
+            - lookback
+            - page_cap
+            type: string
+          minItems: 1
+          title: Causes
+          type: array
+        detected_at:
+          format: date-time
+          title: Detected At
+          type: string
+        from:
+          format: date-time
+          title: From
+          type: string
+        to:
+          format: date-time
+          title: To
+          type: string
+      required:
+      - from
+      - to
+      - causes
+      - detected_at
+      title: PollGap
+      type: object
     PollHistoryCycle:
       properties:
         finished_at:
@@ -941,6 +1086,10 @@ components:
           minimum: 0.0
           title: Found
           type: integer
+        gap:
+          anyOf:
+          - $ref: '#/components/schemas/PollHistoryGap'
+          - type: "null"
         history_error:
           default: false
           title: History Error
@@ -975,10 +1124,16 @@ components:
             - archive_page_failed
             - archive_page_malformed
             - archive_page_cap
+            - archive_changed
+            - archive_tabs_changed
+            - archive_total_mismatch
             - archive_error
             - poll_error
             - import_in_progress
             - queue_paused
+            - model_disabled
+            - model_unavailable
+            - shutdown
             type: string
           - enum:
             - archive_incomplete
@@ -1010,6 +1165,30 @@ components:
       - unreadable
       - updated
       title: PollHistoryCycle
+      type: object
+    PollHistoryGap:
+      properties:
+        causes:
+          items:
+            enum:
+            - lookback
+            - page_cap
+            type: string
+          title: Causes
+          type: array
+        from:
+          format: date-time
+          title: From
+          type: string
+        to:
+          format: date-time
+          title: To
+          type: string
+      required:
+      - from
+      - to
+      - causes
+      title: PollHistoryGap
       type: object
     PollNumberSetting:
       properties:
@@ -1114,9 +1293,23 @@ components:
           minimum: 1.0
           title: Auto Audit Max Per Poll
           type: integer
+        auto_audit_pause_reason:
+          anyOf:
+          - const: repeated_run_failures
+            type: string
+          - type: "null"
+          description: Why the service switched auto-audit off itself. Saved with that setting and null
+            again once a person changes or resets it.
+          title: Auto Audit Pause Reason
         enabled:
           title: Enabled
           type: boolean
+        gaps:
+          items:
+            $ref: '#/components/schemas/PollGap'
+          maxItems: 20
+          title: Gaps
+          type: array
         history:
           items:
             $ref: '#/components/schemas/PollHistoryCycle'
@@ -1195,6 +1388,7 @@ components:
       - last
       - lookback_days
       - history
+      - gaps
       - last_success_at
       title: PollingStatus
       type: object
@@ -1718,6 +1912,14 @@ components:
             $ref: '#/components/schemas/JsonValue'
           title: Model
           type: object
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         origin:
           enum:
           - benchmark
@@ -1765,6 +1967,8 @@ components:
           title: Workflow Id
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - id
       - workflow_id
       - category
@@ -1836,11 +2040,16 @@ components:
             $ref: '#/components/schemas/RunSummary'
           title: Items
           type: array
+        needs_human_check_count:
+          minimum: 0.0
+          title: Needs Human Check Count
+          type: integer
         total:
           minimum: 0.0
           title: Total
           type: integer
       required:
+      - needs_human_check_count
       - items
       - total
       title: RunList
@@ -1976,6 +2185,14 @@ components:
           - type: string
           - type: "null"
           title: Label
+        needs_human_check:
+          title: Needs Human Check
+          type: boolean
+        needs_human_check_reasons:
+          items:
+            type: string
+          title: Needs Human Check Reasons
+          type: array
         origin:
           enum:
           - benchmark
@@ -2010,6 +2227,8 @@ components:
           title: Workflow Id
           type: string
       required:
+      - needs_human_check
+      - needs_human_check_reasons
       - id
       - workflow_id
       - category
@@ -2066,6 +2285,8 @@ components:
             - no_output
             - workflow_mismatch
             - invalid_timestamp
+            - invalid_verdict
+            - run_error
             - invalid_lineage
             - credential_detected
             - secret_detected
@@ -2128,6 +2349,13 @@ components:
           - openai_compatible
           title: Model Provider
           type: string
+        model_state:
+          enum:
+          - disabled
+          - ready
+          - unavailable
+          title: Model State
+          type: string
         polling:
           $ref: '#/components/schemas/PollingStatus'
         prompts_editable:
@@ -2148,12 +2376,16 @@ components:
           - unreachable
           - rejected
           - degraded
+          - capped
           title: Search
           type: string
         search_provider:
           enum:
           - disabled
           - searxng
+          - brave
+          - mojeek
+          - staan
           title: Search Provider
           type: string
         service:
@@ -2167,6 +2399,7 @@ components:
       - service
       - mode
       - model_enabled
+      - model_state
       - model_name
       - model_provider
       - response_format
@@ -2536,6 +2769,14 @@ paths:
       operationId: articles_api_articles_get
       parameters:
       - in: query
+        name: needs_human_check
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: "null"
+          title: Needs Human Check
+      - in: query
         name: status
         required: false
         schema:
@@ -2851,6 +3092,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/SafeErrorResponse'
           description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafeErrorResponse'
+          description: Service Unavailable
       summary: Article Audit
   /api/benchmarks/runs:
     post:
@@ -2917,6 +3164,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/SafeErrorResponse'
           description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SafeErrorResponse'
+          description: Service Unavailable
       summary: Benchmark
   /api/models:
     get:
@@ -4030,6 +4283,14 @@ paths:
     get:
       operationId: runs_api_runs_get
       parameters:
+      - in: query
+        name: needs_human_check
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: "null"
+          title: Needs Human Check
       - in: query
         name: category
         required: false

@@ -1,13 +1,10 @@
 """Six-node LangGraph audit, with explicit evidence and model-call provenance."""
-import re
 import time
 import asyncio
-import logging
 from types import SimpleNamespace
 from typing import Any, TypedDict
 from urllib.parse import urlsplit, urlunsplit
 
-import httpx
 from langgraph.graph import StateGraph, START, END
 from langgraph.errors import NodeCancelledError
 from langsmith import tracing_context
@@ -20,28 +17,14 @@ from audit.model import trace
 from audit.jsonsafe import json_safe
 from audit.clients.karakutu import KarakutuClient
 from audit.clients.concepts import ConceptCatalog
-from audit.search.base import BaseSearchProvider, SearchResult, SearchState
-from audit.search._common import results_from_hits
+from audit.search.base import SearchResult
+from audit.search.searxng import Search  # noqa: F401 — compatibility export
+from audit.search.factory import create_search
+from audit.search.pacing import run_failures, run_search_budget
+from audit import network_logging  # noqa: F401 — install safe client diagnostics
 from audit.workflow import classification, similarity, relevance, related_removals, source, web_search, pipeline
 from audit.workflow.agents import build_stage_agents
 from audit.search.fetch import normalize_url
-
-# The clients log request URLs, headers and SDK exceptions, including at DEBUG. Keep a
-# diagnostic event while stripping their potentially sensitive message and exception.
-class _NetworkLogRedactor(logging.Filter):
-    def filter(self, record):
-        record.msg = "Network client diagnostic redacted"
-        record.args = ()
-        record.exc_info = None
-        record.exc_text = None
-        record.stack_info = None
-        return True
-
-
-for _logger_name in ('httpx', 'httpcore.connection', 'httpcore.socks', 'httpcore.proxy',
-                     'httpcore.http11', 'httpcore.http2', 'openai._base_client',
-                     'openai._response', 'openai._legacy_response'):
-    logging.getLogger(_logger_name).addFilter(_NetworkLogRedactor())
 
 NAMES = ['classification', 'similarity', 'relevance', 'related_removals', 'source', 'web_search']
 
@@ -90,108 +73,6 @@ def dump(value):
     return json_safe(value)
 
 
-# A SearXNG engine name ("brave", "google cse", "mymemory translated"): at most three
-# lowercase words and 32 characters. Anything else is not kept.
-ENGINE_NAME = re.compile(r'(?=.{1,32}$)[a-z0-9][a-z0-9_.-]*(?: [a-z0-9_.-]+){0,2}')
-
-
-class Search(BaseSearchProvider):
-    def __init__(self, base, *, transport=None):
-        self.base = base.rstrip('/')
-        self.enabled = bool(self.base)
-        self.state: SearchState = "unchecked" if self.enabled else "disabled"
-        self._transport = transport
-        self._probe_at = None
-        self._probe_lock = asyncio.Lock()
-        # Probes and transport failures cannot clear remembered query failures.
-        # Valid search answers clear rejection; successful queries clear degradation.
-        self._rejected = False
-        self._degraded = False
-        self._search_generation = 0
-
-    async def probe(self) -> SearchState:
-        """Bounded reachability only; HTTP answers cannot clear search failures.
-
-        Coalesce concurrent status polls and cache for 30 seconds. A real search
-        completed during a probe owns the newer state. No upstream text escapes.
-        """
-        if not self.enabled:
-            return "disabled"
-        async with self._probe_lock:
-            if self._probe_at is not None and time.monotonic() - self._probe_at < 30:
-                return self.state
-            generation = self._search_generation
-            try:
-                async with asyncio.timeout(2):
-                    async with httpx.AsyncClient(timeout=2, transport=self._transport) as client:
-                        async with client.stream('GET', self.base + '/healthz'):
-                            pass  # Headers suffice; never download an upstream body.
-                state = ("rejected" if self._rejected else
-                         "degraded" if self._degraded else "ok")
-            except Exception:
-                state = "unreachable"
-            if generation == self._search_generation:
-                self.state = state
-            self._probe_at = time.monotonic()
-            return self.state
-
-    async def search(self, query, max_results=5, *, language=None):
-        results, _failed = await self.search_checked(query, max_results, language=language)
-        return results
-
-    async def search_checked(self, query, max_results=5, *, language=None):
-        full = evidence.record_full_evidence.get()
-        event = {'type':'search', 'query':query if full else evidence.bounded(query), 'max_results':max_results, 'language':language, 'results':[], 'error_type':None}
-        events = trace.get()
-        if events is not None:
-            events.append(event)
-        if not self.base:
-            event['disabled'] = True
-            return [], False
-        try:
-            async with httpx.AsyncClient(timeout=15, transport=self._transport) as client:
-                response = await client.get(self.base + '/search', params={'q':query,'format':'json','categories':'general','language':language or 'auto'})
-                response.raise_for_status()
-                payload = response.json()
-                hits = payload.get('results') if isinstance(payload, dict) else None
-                if not isinstance(hits, list):
-                    # A 200 without a results list (an error object, a proxy page) is a failed
-                    # query, not an empty search: it must not clear a rejection or hide an outage.
-                    raise ValueError('search response has no results list')
-                # SearXNG lists blocked engines as [name, reason] pairs. Only that shape counts;
-                # the reason is upstream text and is never kept, and a name is kept only when it
-                # looks like an engine name, so no upstream sentence can reach the trace.
-                unresponsive = payload.get('unresponsive_engines')
-                pairs = [entry for entry in
-                         (unresponsive if isinstance(unresponsive, list) else [])
-                         if isinstance(entry, (list, tuple)) and len(entry) == 2]
-                names = [name.strip() for name, _reason in pairs if isinstance(name, str)
-                         and ENGINE_NAME.fullmatch(name.strip())][:20]
-                if names:
-                    event['unresponsive_engines'] = names
-            results = results_from_hits(hits, lambda h:(h.get('url'), h.get('title') or '', h.get('content') or ''), query=query, provider='SearXNG', max_results=max_results)
-            event['results'] = dump(results) if full else evidence.bounded(dump(results))
-            if not results and pairs:
-                event['error_type'] = 'EnginesUnresponsive'
-                self.state = 'degraded'
-                self._degraded = True
-                self._rejected = False
-                self._search_generation += 1
-                return [], True
-            self.state = 'ok'
-            self._rejected = False
-            self._degraded = False
-            self._search_generation += 1
-            return results, False
-        except Exception as exc:
-            event['error_type'] = type(exc).__name__
-            if isinstance(exc, httpx.TransportError):
-                self.state = 'unreachable'
-            else:
-                self.state = 'rejected'
-                self._rejected = True
-            self._search_generation += 1
-            return [], True
 
 
 def capture_fetch(fn, kind):
@@ -219,19 +100,20 @@ source.probe_removed_url = capture_fetch(source.probe_removed_url, 'probe_remove
 
 
 class AuditEngine:
-    def __init__(self, config: dict, *, client: AsyncOpenAI | None = None):
+    def __init__(self, config: dict, *, client: AsyncOpenAI | None = None,
+                 search_store=None):
         self.config = dict(config)
         self.synthetic = not bool(config.get('model_enabled', False))
+        self.model_pending = not self.synthetic and config.get('model_name', 'auto') == 'auto'
         self.model = None
         self.client = client
         self.fallback_models = set()
         self.archive = KarakutuClient(config.get('archive_base_url', ''), wallet_path=config.get('archive_wallet_path', ''), wallet_json=config.get('archive_wallet_json', ''))
         self.catalog = None
         provider = config.get('search_provider', 'disabled')
-        if provider not in ('disabled', 'searxng'):
-            raise ValueError('Unsupported search provider')
-        self.search = Search(config.get('searxng_url', '') if provider == 'searxng' else '')
+        self.search = create_search(config, store=search_store)
         self.public_config = {'record_full_evidence': config.get('record_full_evidence', False),
+                              'relevance_close_cutoff':config.get('relevance_close_cutoff', 0.90),
                               'model_enabled':not self.synthetic, 'model_base_url':safe_endpoint(config.get('model_base_url', '')),
                               'model_provider':config.get('model_provider', 'lmstudio'),
                               'response_format':config.get('response_format', 'json_schema'),
@@ -239,6 +121,12 @@ class AuditEngine:
                               'model_name':config.get('model_name', 'auto'), 'model_timeout':config.get('model_timeout', 120),
                               'max_tokens':config.get('max_tokens', 1024), 'temperature':config.get('temperature', 0),
                               'thinking_control':config.get('thinking_control', 'none'), 'search_provider':provider,
+                              **{key: config.get(key, default) for key, default in (
+                                  ('search_min_interval_seconds', 1.1),
+                                  ('search_breaker_threshold', 3),
+                                  ('search_breaker_cooldown_seconds', 900),
+                                  ('search_monthly_cap', 1000))},
+                              'staan_api_url':safe_endpoint(config.get('staan_api_url', '')),
                               'searxng_url':safe_endpoint(config.get('searxng_url', '')), 'archive_base_url':safe_endpoint(config.get('archive_base_url', '')),
                               'archive_authenticated':bool(config.get('archive_wallet_path') or config.get('archive_wallet_json'))}
         graph = StateGraph(State)
@@ -253,25 +141,30 @@ class AuditEngine:
         self.graph = graph.compile()
 
     async def start(self):
-        if not self.synthetic:
-            self.client = self.client or AsyncOpenAI(base_url=self.config.get('model_base_url') or 'http://localhost:1234/v1', api_key=self.config.get('model_api_key') or 'not-needed', timeout=self.config.get('model_timeout', 120), max_retries=0)
-            name = self.config.get('model_name', 'auto')
-            if name == 'auto':
-                candidates, error = await self.available_models()
-                if error:
-                    raise RuntimeError('Model discovery failed')
-                if not candidates:
-                    raise RuntimeError('No chat model is loaded')
-                name = candidates[0]
-            self.model = self.model_descriptor(name)
-            self.public_config['model_name'] = name
-            self.models = {step: self.model_descriptor(self.public_config['model_steps'][step] or name) for step in MODEL_STEPS}
-            self.agents = build_stage_agents(self.models)
+        await self.discover()
         if self.archive.enabled:
             topics = await self.archive.list_concepts('iptc_mediatopic')
             genres = await self.archive.list_concepts('iptc_genre') if topics else []
             if topics and genres:
                 self.catalog = ConceptCatalog(topics, genres)
+
+    async def discover(self) -> bool:
+        """Resolve the model independently of archive startup; retry auto later if unavailable."""
+        if not self.synthetic:
+            self.client = self.client or AsyncOpenAI(base_url=self.config.get('model_base_url') or 'http://localhost:1234/v1', api_key=self.config.get('model_api_key') or 'not-needed', timeout=self.config.get('model_timeout', 120), max_retries=0)
+            name = self.config.get('model_name', 'auto')
+            if name == 'auto':
+                candidates, error = await self.available_models()
+                if error or not candidates:
+                    self.model_pending = True
+                    return False
+                name = candidates[0]
+            self.model = self.model_descriptor(name)
+            self.public_config['model_name'] = name
+            self.models = {step: self.model_descriptor(self.public_config['model_steps'][step] or name) for step in MODEL_STEPS}
+            self.agents = build_stage_agents(self.models)
+        self.model_pending = False
+        return True
 
     def model_descriptor(self, name, *, provider=None, response_format=None):
         return SimpleNamespace(client=self.client, name=name,
@@ -286,7 +179,7 @@ class AuditEngine:
         if self.synthetic or self.client is None:
             return [], None
         try:
-            models = await self.client.models.list()
+            models = await self.client.models.list(timeout=10)
             return [item.id for item in models.data if not any(
                 term in item.id.lower() for term in ('embed', 'rerank'))], None
         except Exception:
@@ -388,11 +281,18 @@ class AuditEngine:
                 })
             return result, updates
         if name == 'relevance':
+            cutoff = self.public_config['relevance_close_cutoff']
+            agent = s['agents'].relevance
             try:
-                out = await relevance.run(article, s['agents'].relevance)
+                out = await relevance.run(article, agent, cutoff=cutoff)
             except Exception:
-                return pipeline._stage_failed(stage), {'stopped':'relevance did not complete', 'failure':'The relevance model failed.'}
-            return StageResult(stage=stage, outcome=StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL, confidence=out.confidence, explanation=out.reasoning), {'relevance':out}
+                out = relevance.decide(None, {}, cutoff=cutoff, system_prompt=getattr(
+                    agent, 'system_prompt', relevance.PLACEHOLDER_RELEVANCE_PROMPT),
+                    reference=relevance.article_reference(article.url or ''))
+            outcome = (StageOutcome.INCONCLUSIVE if out.confidence is None else
+                       StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL)
+            return StageResult(stage=stage, outcome=outcome, confidence=out.confidence,
+                               explanation=out.reasoning, details=out.details), {'relevance':out}
         if name == 'related_removals':
             try:
                 out = await related_removals.run(article, s['agents'].related_removals, client=self.archive, gist=s['classification'].gist if s.get('classification') else '')
@@ -402,9 +302,11 @@ class AuditEngine:
             if out.flag:
                 flags.append(AuditFlag.RELATED_REMOVALS)
                 out.kept_in_scope = not s['relevance'].is_relevant
+            unchecked = (not out.available) or out.model_failed
+            out.kept_unchecked = not s['relevance'].is_relevant and not out.flag and unchecked
             result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.flag else StageOutcome.INCONCLUSIVE if not out.available or out.model_failed else StageOutcome.FAIL, explanation=out.reason, details=pipeline._related_details(out))
             updates = {'related':out, 'flags':flags}
-            if not s['relevance'].is_relevant and not out.flag:
+            if not s['relevance'].is_relevant and not out.flag and not unchecked:
                 updates.update({'stopped':'the article was judged of low public interest', 'low_interest':True, 'short_circuit':StageName.RELEVANCE})
             return result, updates
         if name == 'source':
@@ -431,6 +333,7 @@ class AuditEngine:
             out = await web_search.run(
                 article, self.search, s['agents'].web_search,
                 prefetched=prefetched, extra_hits=leads,
+                prior_queries=(src.search_queries, src.search_queries_failed),
                 rewrites=({normalize_url(sim.rewrite.url): sim.rewrite} if sim.rewrite else {}),
             )
         except web_search.WebSearchModelFailure as exc:
@@ -454,6 +357,18 @@ class AuditEngine:
         ), {'web':out}
 
     async def run(self, request: AuditRequest, on_step=None, prompts: dict[str, str] | None = None, models: dict | None = None) -> dict:
+        memory_token = run_failures.set({})
+        budget_token = run_search_budget.set([3])
+        retention_token = evidence.search_retains_results.set(
+            getattr(self.search, 'retains_results', True))
+        try:
+            return await self._run(request, on_step, prompts, models)
+        finally:
+            evidence.search_retains_results.reset(retention_token)
+            run_search_budget.reset(budget_token)
+            run_failures.reset(memory_token)
+
+    async def _run(self, request: AuditRequest, on_step=None, prompts: dict[str, str] | None = None, models: dict | None = None) -> dict:
         agents = getattr(self, 'agents', None)
         if not self.synthetic:
             if models is not None:
@@ -474,6 +389,11 @@ class AuditEngine:
         cls = state.get('classification')
         if state.get('failure'):
             response = pipeline._audit_failed(state['failure'], stages=stages, classification=cls)
+            if state.get('related') and state['related'].kept_unchecked:
+                response.findings += (
+                    " The public-interest screen had judged this article out of scope, but the "
+                    f"related-removals check could not run ({state['related'].reason}), so the "
+                    "article had stayed in the audit.")
         elif state.get('low_interest'):
             response = pipeline._low_interest_response(
                 state['similarity'], state['relevance'], state['related'],
@@ -493,5 +413,11 @@ class AuditEngine:
                 findings += ' ' + related_removals.describe(state['related'])
                 if state['related'].kept_in_scope:
                     findings += f" On its own the public-interest screen judged this article out of scope ({state['relevance'].reasoning}); the pattern of related removals kept it in the audit."
+            if state.get('related') and state['related'].kept_unchecked:
+                findings += (
+                    " On its own the public-interest screen judged this article out of scope "
+                    f"({state['relevance'].reasoning}); the related-removals check could not run "
+                    f"({state['related'].reason}), so the article stayed in the audit."
+                )
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
         return {'response':dump(response), 'steps':state['steps'], 'model':{'name':self.public_config['model_name'], 'enabled':not self.synthetic}, 'synthetic':self.synthetic}

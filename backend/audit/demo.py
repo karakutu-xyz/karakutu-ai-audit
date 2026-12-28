@@ -21,7 +21,7 @@ from audit.clients.concepts import Concept, ConceptCatalog
 from audit.config import has_demo_marker, is_test_database_path
 from audit.db import (
     begin_write,
-    ACTIVATION_ORDER, ArticleRow, article_values, ERRORS, PromptActivation, PromptVersion, Reaction, Run, Store, Workflow,
+    ACTIVATION_ORDER, ArticleRow, article_values, ERRORS, PromptActivation, PromptVersion, Reaction, Run, run_alert, Store, Workflow,
 )
 from audit.domain import (
     Article, AuditFlag, AuditRequest, AuditResponse, Classification, ConceptTag,
@@ -35,7 +35,7 @@ from audit.search.fetch import DeadCandidate, FetchOutcome, LivePage
 from audit.search.textmatch import directional_containments
 from audit.workflow import classification, pipeline, related_removals, source, web_search
 from audit.workflow.prompt_registry import DEFAULTS, validation_codes
-from audit.workflow.relevance import RelevanceResult
+from audit.workflow import relevance
 from audit.workflow.similarity import SimilarCandidate, SimilarityEvidence
 
 
@@ -130,6 +130,7 @@ def _snapshot(version: int, prompt_texts: dict[str, str]) -> dict:
         "model_name": f"demo-model-{version}", "model_enabled": True, "model_steps": STEP_MODELS,
         "search_provider": "searxng", "searxng_url": "https://search.demo.test",
         "archive_base_url": "https://archive.demo.test", "temperature": 0,
+        "relevance_close_cutoff": 0.90,
     })
     base.update({
         "sources": {"DEMO_README.txt": f"Fictional demo version {version}: {note}.\n",
@@ -197,8 +198,11 @@ class _Trace:
         assert name == NAMES[len(self.steps)]
         catalog = ConceptCatalog.from_json(extra['catalog']) if extra else None
         context = SimpleNamespace(synthetic=False, catalog=catalog,
-                                  archive=SimpleNamespace(enabled=True))
-        state = {'request': AuditRequest(removed_article=self.article), **self.state}
+                                  archive=SimpleNamespace(enabled=True),
+                                  public_config={'relevance_close_cutoff': 0.90})
+        state = {'request': AuditRequest(removed_article=self.article),
+                 'agents': SimpleNamespace(relevance=SimpleNamespace(system_prompt=self.prompts['relevance'])),
+                 **self.state}
         if result.skipped:
             state['stopped'] = result.explanation
         inp = step_inputs.build(name, state, context)
@@ -214,8 +218,8 @@ class _Trace:
         for name in NAMES[len(self.steps):]:
             self.add(pipeline._skipped(StageName(name), reason))
 
-    def call(self, prompt_name, result, *, failed=False, user=None, max_tokens=400):
-        return _model_call(self.prompts[prompt_name], user or f"DEMO article: {self.article.title}\n{self.article.content}",
+    def call(self, prompt_name, result, *, failed=False, user=None, max_tokens=400, system=None):
+        return _model_call(system or self.prompts[prompt_name], user or f"DEMO article: {self.article.title}\n{self.article.content}",
                            result, self.models[NAMES[len(self.steps)]], failed=failed, max_tokens=max_tokens)
 
 
@@ -288,15 +292,27 @@ def _similarity(t: _Trace, mode: str):
 
 
 def _relevance(t: _Trace, relevant: bool, *, failed=False):
-    out = RelevanceResult(is_relevant=relevant, confidence=0.93,
-        reasoning="Fictional public spending warrants scrutiny." if relevant else
-                  "The fictional leisure item has no independent accountability angle.")
-    result = pipeline._stage_failed(StageName.RELEVANCE) if failed else StageResult(
-        stage=StageName.RELEVANCE, outcome=StageOutcome.PASS if relevant else StageOutcome.FAIL,
-        confidence=out.confidence, explanation=out.reasoning)
-    t.add(result, calls=[t.call("relevance", out, failed=failed)])
+    answer = relevance.RelevanceAnswer(
+        subject="Fictional public spending." if relevant else "A fictional leisure item.",
+        domestic_powerful_party=relevant, exposure="Fictional criticism." if relevant else "none",
+        exposes_powerful_party=relevant, sensitive_subject=False, is_relevant=relevant)
+    probabilities = dict(zip(relevance.PROBABILITY_FIELDS,
+                             (0.99, 0.99, 0.01) if relevant else (0.01, 0.01, 0.01)))
+    reference = relevance.article_reference(t.article.url or "")
+    out = relevance.decide(None if failed else answer, {} if failed else probabilities,
+                           system_prompt=t.prompts["relevance"], reference=reference)
+    result = StageResult(
+        stage=StageName.RELEVANCE,
+        outcome=StageOutcome.INCONCLUSIVE if failed else
+                StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL,
+        confidence=out.confidence, explanation=out.reasoning, details=out.details)
+    call = t.call("relevance", answer, failed=failed,
+                  system=relevance.call_system_prompt(t.prompts["relevance"], reference))
+    call["request"].update(logprobs=True, top_logprobs=10)
     if not failed:
-        t.state["relevance"] = out
+        call["raw_completion"]["choices"][0]["logprobs"] = "omitted"
+    t.add(result, calls=[call])
+    t.state["relevance"] = out
     return out
 
 
@@ -453,14 +469,11 @@ def _execute(article: Article, mode: str, prompt_texts: dict[str, str]):
     rel = _relevance(t, relevant, failed=mode == "relevance_failure")
     if mode in ("running", "interrupted", "cancelled"):
         return t, None
-    if mode == "relevance_failure":
-        t.skip_rest("relevance did not complete")
-        return t, pipeline._audit_failed("The relevance model failed.", stages=t.stages, classification=None)
     rr = _related(t, mode in ("censorship", "kept_in_scope"), relevant)
     if mode == "low_interest":
         t.skip_rest("the article was judged of low public interest")
         cls = t.state["classification"]
-        findings = f"Removed article judged not of public interest: {rel.reasoning} " + related_removals.describe(rr)
+        findings = f"The relevance screen met the closing cutoff: {rel.reasoning} " + related_removals.describe(rr)
         return t, AuditResponse(verdict=Verdict.LIKELY_LOW_PUBLIC_INTEREST, stages=t.stages,
             short_circuited_at=StageName.RELEVANCE, findings=pipeline._with_classification(findings, cls),
             classification=cls)
@@ -490,7 +503,7 @@ def _run(slug, title, story, mode, *, prompt_texts: dict[str, str], version=3, d
         finished_at=None if pending else _date(day, hour, 2), label=f"DEMO · {title}",
         article_title=title, verdict=response.verdict.value if response else None,
         synthetic=mode == "disabled", input=dump(AuditRequest(removed_article=article)),
-        output=dump(response), steps=trace.steps,
+        output=dump(response), **run_alert(status, dump(response)), steps=trace.steps,
         model={"name": f"demo-model-{version}", "enabled": mode != "disabled"},
         error={"code": code, "message": ERRORS[code]} if failed or mode == "cancelled" else None,
         expected_verdict=expected.value if expected else None)

@@ -24,11 +24,12 @@ from fastapi.responses import JSONResponse, Response
 
 from sqlalchemy.engine import make_url
 
+from audit.clients.karakutu import archive_address_key
 from audit.config import MODEL_STEPS, Settings, canonical_request_host
 from audit.db import ArticleStoreError, PromptStoreError, Store
 from audit.domain import AuditRequest, Verdict
 from audit.engine import AuditEngine
-from audit.poller import ARCHIVE_TEXT_RETRY_SECONDS, ArchivePoller, enable_cycle_log, store_in_thread
+from audit.poller import ArchivePoller, archive_text_failed, enable_cycle_log, store_in_thread
 from audit.record import RecordError, build_result
 from audit.provenance import build_base, models_from_config, with_prompts
 from audit.schemas import (
@@ -44,6 +45,12 @@ from audit.schemas import (
 from audit.workflow.prompt_registry import DEFAULTS, REGISTRY, validation_codes
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
+POLL_MODEL_RETRY_SECONDS = 60
+POLL_INFRA_RETRIES = 3
+# A readiness answer older than this when a slot frees is probed again.
+POLL_READY_MAX_AGE_SECONDS = 5
+MODEL_DISCOVERY_RETRY_SECONDS = 10
+MODEL_DISCOVERY_MAX_RETRY_SECONDS = 300
 
 
 def unified_prompt_diff(before: str, after: str, fromfile: str, tofile: str) -> str:
@@ -196,7 +203,8 @@ def _result_secrets(settings: Settings):
     modification time or size changes, and material once seen (or held by sign-in) stays
     covered after the file is replaced or removed.
     """
-    static = [settings.api_auth_token, settings.model_api_key, settings.archive_wallet_path]
+    static = [settings.api_auth_token, settings.model_api_key, settings.archive_wallet_path,
+              settings.brave_search_api_key, settings.mojeek_api_key, settings.staan_api_key]
     if settings.database_url:
         try:
             url = make_url(settings.database_url)
@@ -265,7 +273,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         app.state.queue_open = asyncio.Event()
         app.state.queue_open.set()
         app.state.semaphore = asyncio.Semaphore(settings.max_concurrent_runs)
-        audit_engine = engine or AuditEngine(settings.engine_config())
+        audit_engine = engine or AuditEngine(settings.engine_config(), search_store=store)
         app.state.audit_engine = audit_engine
         try:
             store.sync_prompt_defaults(DEFAULTS)
@@ -273,22 +281,38 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             app.state.article_lock = asyncio.Lock()
             app.state.article_fill_lock = asyncio.Lock()
             app.state.article_import_lock = asyncio.Lock()
+            app.state.archive_address_bound = False
             # None marks a successful read; a deadline marks a retryable failure.
             app.state.article_fill_attempts = {}
+            app.state.article_fill_failures = {}
             app.state.article_fill_clock = time.monotonic
-            store.interrupt_incomplete()
+            resume_ids = store.interrupt_incomplete()
             if test_mode:
                 # After interrupt_incomplete, so demo runs keep their queued/running state.
                 seed_demo_data(settings.database_url)
             await audit_engine.start()
             app.state.model_assignments = store.model_assignments()
-            app.state.model_defaults = models_from_config({**audit_engine.public_config,
-                "model_provider": settings.model_provider, "response_format": settings.response_format})
-            app.state.workflow_base = build_base(audit_engine.public_config)
-            app.state.workflow = store.save_workflow(with_prompts(app.state.workflow_base, active_texts(), current_models()))
+            refresh_workflow()
+            if getattr(audit_engine, "model_pending", False):
+                app.state.tasks.add(asyncio.create_task(retry_model_discovery()))
             app.state.poller = ArchivePoller(
-                settings, app.state, archive_client(), fill_archive_text, submit)
+                settings, app.state, archive_client(), fill_archive_text, submit,
+                archive_bound=archive_bound,
+                model_ready=model_ready,
+                model_signature=model_signature)
             await app.state.poller.load_state()
+            for run_id in resume_ids:
+                run = store.run(run_id)
+                snapshot = store.workflow(run["workflow_id"])
+                try:
+                    request = AuditRequest.model_validate(run["input"])
+                    definition = snapshot["definition"] if snapshot else None
+                    if definition is None:
+                        raise ValueError("missing_workflow")
+                except (ValueError, TypeError):
+                    store.fail_run(run_id, "interrupted")
+                    continue
+                schedule_run(run, request, definition)
             if app.state.poller.can_run:
                 enable_cycle_log()
                 task = asyncio.create_task(app.state.poller.run())
@@ -300,6 +324,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            lock = getattr(app.state, "article_import_lock", None)
+            if lock is not None:
+                async with lock:
+                    pass
             await audit_engine.close()
             store.close()
 
@@ -311,6 +339,33 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     def active_texts():
         return {name: value["text"] for name, value in app.state.store.active_prompts().items()}
+
+    def refresh_workflow():
+        # Publish defaults, base and snapshot together, and only once the snapshot is saved,
+        # so readiness and submissions never see a resolved model with an older snapshot.
+        defaults = models_from_config({**app.state.audit_engine.public_config,
+            "model_provider": settings.model_provider, "response_format": settings.response_format})
+        base = build_base(app.state.audit_engine.public_config)
+        snapshot = app.state.store.save_workflow(with_prompts(
+            base, active_texts(), current_models(defaults=defaults)))
+        app.state.model_defaults, app.state.workflow_base, app.state.workflow = (
+            defaults, base, snapshot)
+
+    async def retry_model_discovery():
+        delay = MODEL_DISCOVERY_RETRY_SECONDS
+        while True:
+            await asyncio.sleep(delay)
+            engine = app.state.audit_engine
+            try:
+                if await engine.discover():
+                    async with app.state.prompt_lock:
+                        refresh_workflow()
+                    return
+            except Exception:
+                # Keep retrying; never log raw exception text (it may hold endpoints or data).
+                # The model stays unavailable until its workflow snapshot is published.
+                engine.model_pending = True
+            delay = min(delay * 2, MODEL_DISCOVERY_MAX_RETRY_SECONDS)
 
     @app.exception_handler(PromptStoreError)
     async def prompt_store_error(_request: Request, exc: PromptStoreError):
@@ -349,7 +404,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
     @app.get("/api/status", response_model=ServiceStatus)
     async def status():
+        readiness = await model_ready()
         return {"service": "karakutu-ai-audit", "mode": settings.mode, "model_enabled": settings.model_enabled,
+                "model_state": {"model_disabled": "disabled", "model_unavailable": "unavailable",
+                                None: "ready"}[readiness],
                 "model_name": app.state.audit_engine.public_config.get("model_name", settings.model_name),
                 "model_provider": settings.model_provider, "response_format": settings.response_format,
                 "search_provider": settings.search_provider,
@@ -384,15 +442,47 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
     def current_overrides(assignments=None):
         return {**settings.model_overrides(), **(app.state.model_assignments if assignments is None else assignments)}
 
-    def current_models(assignments=None):
-        defaults = app.state.model_defaults
+    def current_models(assignments=None, defaults=None):
+        defaults = defaults or app.state.model_defaults
         return {**defaults, "steps": {step: model or defaults["default"]
                 for step, model in current_overrides(assignments).items()}}
 
     async def available_models():
-        if not settings.model_enabled:
+        if test_mode or not settings.model_enabled:
             return [], None
         return await app.state.audit_engine.available_models()
+
+    def model_signature():
+        return tuple(sorted(current_models()["steps"].items()))
+
+    async def model_refusal(checked=None):
+        """A 503 refusal when the model cannot run the workflow about to be submitted.
+
+        Probes again until no model assignment changed during the probe, so a caller that
+        submits without another await submits a checked workflow. Returns (refusal, checked);
+        pass `checked` back to skip the probe when nothing changed since."""
+        while checked != model_signature():
+            checked = model_signature()
+            if await model_ready() == "model_unavailable":
+                return JSONResponse(status_code=503, content={
+                    "error": {"code": "model_unavailable"}}), checked
+        return None, checked
+
+    async def model_ready():
+        if test_mode or not settings.model_enabled:
+            return "model_disabled"
+        if getattr(app.state.audit_engine, "model_pending", False):
+            return "model_unavailable"
+        # Every model the current workflow uses must be listed; an answering server
+        # without them cannot run an audit either.
+        try:
+            available, error = await available_models()
+        except Exception:
+            return "model_unavailable"
+        needed = set(current_models()["steps"].values())
+        if error is not None or not available or not needed <= set(available):
+            return "model_unavailable"
+        return None
 
     @app.get("/api/models", response_model=ModelList)
     async def models_list():
@@ -482,7 +572,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         async with app.state.prompt_lock:
             active, snapshot = app.state.store.activate_prompt(
                 name, version, kind, body.author, body.note,
-                lambda texts: with_prompts(app.state.workflow_base, texts, current_models()))
+                lambda texts: with_prompts(app.state.workflow_base, texts, current_models()),
+                validate=lambda text: validation_codes(name, text))
             app.state.workflow = snapshot
             return {"name": name, "active": active, "workflow_id": app.state.workflow["id"]}
 
@@ -503,14 +594,16 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return {"name": name, "from_version": from_version, "to_version": to_version, "diff": diff}
 
     @app.get("/api/runs", response_model=RunList)
-    async def runs(category: Literal["benchmark", "live"] | None = None,
+    async def runs(needs_human_check: bool | None = None,
+                   category: Literal["benchmark", "live"] | None = None,
                    limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0),
                    verdict: Verdict | None = None, workflow_id: str | None = None,
                    status: Literal["queued", "running", "succeeded", "failed", "cancelled"] | None = None,
                    origin: Literal["benchmark", "api", "webhook", "article", "poll"] | None = None):
         return app.state.store.runs(category=category, limit=limit, offset=offset,
                                     verdict=verdict.value if verdict else None, workflow_id=workflow_id,
-                                    status=status, origin=origin)
+                                    status=status, origin=origin,
+                                    needs_human_check=needs_human_check)
 
     def run_or_404(run_id: str) -> dict:
         result = app.state.store.run(run_id)
@@ -552,47 +645,113 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return Response(content=json.dumps(RunDetail.model_validate(result).model_dump(mode="json"), ensure_ascii=False, indent=2), media_type="application/json",
                         headers={"Content-Disposition": f'attachment; filename="{result["id"]}.json"'})
 
-    async def execute_run(run_id: str, request: AuditRequest, definition: dict):
+    def ready_clock():
+        return getattr(app.state, "model_ready_clock", time.monotonic)()
+
+    async def model_wait():
+        sleep = getattr(app.state, "model_wait_sleep", asyncio.sleep)
+        await sleep(POLL_MODEL_RETRY_SECONDS)
+
+    async def models_listed(definition: dict) -> bool:
+        """True when the model server lists every model a captured workflow uses."""
+        if test_mode or not settings.model_enabled:
+            return True
+        if getattr(app.state.audit_engine, "model_pending", False):
+            return False
+        needed = set(((definition.get("models") or {}).get("steps") or {}).values())
+        try:
+            available, error = await available_models()
+        except Exception:
+            return False
+        return error is None and bool(available) and needed <= set(available)
+
+    async def execute_run(run_id: str, request: AuditRequest, definition: dict,
+                          origin: str, workflow_id: str, article_ref: str | None):
         store = app.state.store
+        poll = origin == "poll"
+        retries = 0
         try:
             while True:
                 await app.state.queue_open.wait()
+                # Probe before taking a slot: a slow or missing model server must not
+                # hold an execution slot ahead of other queued work.
+                if poll:
+                    if await model_ready() == "model_unavailable":
+                        await model_wait()
+                        continue
+                    ready_at = ready_clock()
                 async with app.state.semaphore:
                     # A pause can arrive while this task waits for a slot.
                     if app.state.queue_paused:
                         continue
+                    # After a long wait for the slot the answer may be stale: give
+                    # the slot back and probe again rather than start on it.
+                    if (poll and ready_clock() - ready_at
+                            > POLL_READY_MAX_AGE_SECONDS):
+                        continue
+                    if poll and workflow_id != app.state.workflow["id"]:
+                        if not store.withdraw_queued_run(run_id):
+                            run = store.run(run_id)
+                            if run and run["status"] == "queued":
+                                store.fail_run(run_id, "interrupted")
+                        return
                     if not store.start_run(run_id):
                         return
 
                     async def on_step(step):
                         store.append_step(run_id, step)
 
-                    result = await app.state.audit_engine.run(
-                        request, on_step=on_step, prompts=definition["prompts"],
-                        models=definition["models"])
-                    store.complete_run(run_id, result)
-                    return
+                    try:
+                        result = await app.state.audit_engine.run(
+                            request, on_step=on_step,
+                            prompts=definition["prompts"],
+                            models=definition["models"])
+                        failed = (result["response"].get("verdict")
+                                  == "AUDIT_FAILED")
+                    except Exception:
+                        # Never retain raw engine errors, even during outages.
+                        result, failed = None, True
+                    # An outage is judged by the models this run used, not by the
+                    # current assignments, which an operator may have changed.
+                    if (poll and failed and retries < POLL_INFRA_RETRIES
+                            and not await models_listed(definition)):
+                        if not store.requeue_run(run_id):
+                            return
+                        retries += 1
+                    else:
+                        if result is None:
+                            store.fail_run(run_id)
+                        else:
+                            store.complete_run(run_id, result)
+                        if poll:
+                            await app.state.poller.record_run_outcome(
+                                failed=failed, article_ref=article_ref)
+                        return
+                # Re-queued after an outage: wait outside the slot, then check the
+                # current models and workflow again before restarting.
+                await model_wait()
         except asyncio.CancelledError:
             if run_id in app.state.operator_cancels:
                 store.cancel_run(run_id)
+            elif poll:
+                store.requeue_run(run_id)
             else:
                 store.fail_run(run_id, "interrupted")
             raise
         except Exception:
             # Never store or log raw exception text; model/server exceptions can
             # contain article content, prompts or authorization information.
-            store.fail_run(run_id)
+            run = store.run(run_id)
+            if run and run["status"] in {"queued", "running"}:
+                store.fail_run(run_id)
+                if poll:
+                    await app.state.poller.record_run_outcome(
+                        failed=True, article_ref=article_ref)
 
-    def submit(body: RunInput | None, category: str, origin: str, article_ref: str | None = None):
-        workflow = app.state.workflow
-        run = app.state.store.create_run(
-            workflow_id=workflow["id"], category=category, origin=origin,
-            input=body.model_dump(mode="json", include={"removed_article", "similar_articles"}) if body else {},
-            label=body.label if body else None,
-            expected_verdict=body.expected_verdict.value if body and body.expected_verdict else None,
-            synthetic=not settings.model_enabled, article_ref=article_ref)
-        request = AuditRequest.model_validate(run["input"])
-        task = asyncio.create_task(execute_run(run["id"], request, workflow["definition"]))
+    def schedule_run(run: dict, request: AuditRequest, definition: dict):
+        task = asyncio.create_task(execute_run(
+            run["id"], request, definition, run["origin"], run["workflow_id"],
+            run["article_ref"]))
         app.state.tasks.add(task)
         app.state.run_tasks[run["id"]] = task
 
@@ -606,6 +765,20 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 completed.exception()
 
         task.add_done_callback(task_finished)
+
+    def submit(body: RunInput | None, category: str, origin: str,
+               article_ref: str | None = None):
+        workflow = app.state.workflow
+        run = app.state.store.create_run(
+            workflow_id=workflow["id"], category=category, origin=origin,
+            input=body.model_dump(mode="json", include={
+                "removed_article", "similar_articles"}) if body else {},
+            label=body.label if body else None,
+            expected_verdict=(body.expected_verdict.value
+                              if body and body.expected_verdict else None),
+            synthetic=not settings.model_enabled, article_ref=article_ref)
+        request = AuditRequest.model_validate(run["input"])
+        schedule_run(run, request, workflow["definition"])
         return lean_result(run)
 
     async def cancel_active_run(run_id: str) -> dict | None:
@@ -681,6 +854,14 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         client = archive_client()
         return getattr(client, "state", "unchecked") if client and client.enabled else "disabled"
 
+    async def archive_bound():
+        # Settings are fixed for this process. Refusals must remain retryable.
+        if not app.state.archive_address_bound:
+            app.state.archive_address_bound = await store_in_thread(
+                app.state.store.claim_archive_address,
+                archive_address_key(settings.archive_base_url))
+        return app.state.archive_address_bound
+
     def archive_unavailable():
         state = archive_state()
         reason = "not_configured" if state == "disabled" else state
@@ -694,12 +875,14 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return result
 
     @app.get("/api/articles", response_model=ArticleList)
-    async def articles(status: ArticleStatus | None = None, verdict: Verdict | None = None,
+    async def articles(needs_human_check: bool | None = None,
+                       status: ArticleStatus | None = None, verdict: Verdict | None = None,
                        category: Literal["live", "benchmark"] | None = None,
                        q: str | None = Query(default=None, max_length=200),
                        limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
         return app.state.store.articles(status=status, verdict=verdict.value if verdict else None,
-                                         category=category, q=q, limit=limit, offset=offset)
+                                         category=category, q=q, limit=limit, offset=offset,
+                                         needs_human_check=needs_human_check)
 
     @app.post("/api/articles/import", response_model=ArticleImported,
               responses={409: {"model": SafeErrorResponse}})
@@ -716,22 +899,40 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
             # The archive's audit listing filters on Unix seconds, never ISO dates.
             end = int(datetime.now(timezone.utc).timestamp())
             try:
-                items = await client.audits_created_between(end - days * 86400, end)
+                if not await archive_bound():
+                    return JSONResponse(status_code=409,
+                                        content={"error": {"code": "archive_changed"}})
+                start = end - days * 86400
+                items = await client.audits_created_between(start, end, continue_past_cap=True)
+                reason = getattr(client, "listing_reason", None)
+                covered_from = getattr(client, "listing_covered_from", None)
             except Exception:
                 items = None
             if items is None:
                 return archive_unavailable()
-            return await store_in_thread(app.state.store.import_articles, items)
+            result = await store_in_thread(app.state.store.import_articles, items)
+            if reason is None or (reason == "archive_page_cap" and covered_from is not None):
+                fill_start = start if reason is None else max(start, covered_from)
+                await store_in_thread(
+                    app.state.store.fill_poll_gaps,
+                    datetime.fromtimestamp(fill_start, timezone.utc).isoformat(),
+                    datetime.fromtimestamp(end, timezone.utc).isoformat())
+                await app.state.poller.refresh_gaps()
+            return result
 
-    async def fill_archive_text(ref: str, result: dict, *, refresh=False) -> dict | None:
+    async def fill_archive_text(ref: str, result: dict, *, refresh=False,
+                                read_attempt: dict[str, bool] | None = None) -> dict | None:
         """Load missing text once; automatic audits explicitly refresh cached text.
 
         Failed reads share a bounded cooldown per ref/URL. Normal readers keep the saved
         article on failure; refresh callers receive None so stale text cannot be submitted.
+        read_attempt reports reaching the archive client after the locked cooldown check.
         """
         client = archive_client()
         if (ref.startswith("ka-") and (refresh or not result["content"])
                 and client is not None and client.enabled):
+            if not await archive_bound():
+                return None if refresh else result
             async with app.state.article_fill_lock:
                 identity = (ref, result["url"])
                 attempts = app.state.article_fill_attempts
@@ -742,22 +943,29 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 stored = False
                 readable = False
                 try:
+                    if read_attempt is not None:
+                        read_attempt["attempted"] = True
                     record = await client.get_article(result["archive_id"] or ref[3:])
                     if record is not None:
                         stored = app.state.store.fill_article(
                             ref, record, expected_url=result["url"],
                             expected_archive_id=result["archive_id"], refresh=refresh)
-                        readable = stored and bool(article_or_404(ref)["content"].strip())
+                        current = app.state.store.article_for_polling(ref) if stored else None
+                        readable = current is not None and bool(current["content"].strip())
                 except Exception:
                     # Keep saved metadata without exposing upstream content/errors.
                     pass
                 finally:
                     # Cancellation is retryable too, rather than poisoning this identity.
-                    attempts[identity] = (None if readable else
-                        app.state.article_fill_clock() + ARCHIVE_TEXT_RETRY_SECONDS)
+                    if readable:
+                        attempts[identity] = None
+                        app.state.article_fill_failures.pop(identity, None)
+                    else:
+                        archive_text_failed(app.state, identity)
                 if refresh and not stored:
                     return None
-            result = article_or_404(ref)
+            result = (app.state.store.article_for_polling(ref) if refresh
+                      else article_or_404(ref))
         elif refresh:
             return None
         return result
@@ -769,19 +977,33 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         return result
 
     @app.post("/api/articles/{ref}/audit", status_code=202, response_model=AuditResult,
-             responses=result_responses)
+             responses={**result_responses, 503: {"model": SafeErrorResponse}})
     async def article_audit(ref: str):
         # RequestGuards applies access rules before the route reads missing archive text.
         article = article_or_404(ref)
+        client = archive_client()
+        if client is not None and client.enabled and not await archive_bound():
+            return JSONResponse(status_code=409,
+                                content={"error": {"code": "archive_changed"}})
+        refusal, checked = await model_refusal()
+        if refusal:
+            return refusal
         await fill_archive_text(ref, article)
         async with app.state.article_lock:
+            # Assignments may change while the archive text is read; check what is submitted.
+            refusal, _ = await model_refusal(checked)
+            if refusal:
+                return refusal
             article = article_or_404(ref)
             # Store re-reads the article and checks for active work under the database writer lock.
             return submit(None, article["category"], "article", article_ref=ref)
 
     @app.post("/api/benchmarks/runs", status_code=202, response_model=AuditResult,
-             responses=result_responses)
+             responses={**result_responses, 503: {"model": SafeErrorResponse}})
     async def benchmark(body: RunInput):
+        refusal, _ = await model_refusal()
+        if refusal:
+            return refusal
         return submit(body, "benchmark", "benchmark")
 
     @app.post("/api/runs/{run_id}/reactions", status_code=201, response_model=Reaction)
