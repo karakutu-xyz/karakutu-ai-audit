@@ -472,6 +472,16 @@ UNUSED = ("a person's decision that a removal is censored was not used, because 
           'list holds another entry with the same article, title or address')
 
 
+def exhibit(number, slug, *, title='Invented exhibit', censored=False, **fields):
+    stamp = int(time.time()) - 100 + number
+    return current_audit(number, created_at=stamp, decision='censored' if censored else None,
+                         article=current_article(number, title=title, link=(
+                             f'https://news.example/{slug}')), **fields)
+
+
+MATCH = 'karacam-water-budget-reservoir'
+
+
 def term_rows(n, title, *, censored=False, stamp=None):
     stamp = stamp or int(time.time()) - 100
     return [current_audit(
@@ -652,20 +662,38 @@ async def test_a_decision_seen_only_in_a_later_tab_prevents_a_close(
         monkeypatch, archive_client, reply):
     """One audit moves from one tab to another while the list is being read."""
     before = neighbours()[0]
-    after = {**before, 'decision': 'censored'}
+    client = await archive_client(moving_tabs(
+        [before], [{**before, 'decision': 'censored'}]), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, reply), available=False, stays=True)
+    assert [m['decision'] for m in ev['prefiltered']] == [None]
+    assert UNUSED in ev['reason']
 
+
+@pytest.mark.parametrize('slug,title,shown,stays', [
+    (MATCH, 'Orchid show', [20], True),        # its new title is listed
+    (f'{MATCH}-2', 'Third show', [], True),    # its new address shares key terms
+    ('three', 'Third show', [], False),
+])
+async def test_a_later_read_counts_with_its_own_title_and_address(
+        monkeypatch, archive_client, slug, title, shown, stays):
+    first = exhibit(20, MATCH if shown else 'one', title='Orchid show')
+    moved = exhibit(21, 'two', title='Other show')
+    later = exhibit(21, slug if not shown else 'two', title=title, censored=True)
+    client = await archive_client(moving_tabs([first, moved], [later]), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
+    assert [m['audit_id'] for m in ev['prefiltered']] == shown
+    assert (UNUSED in ev['reason']) is stays
+
+
+def moving_tabs(before, after):
     def handle(request):
         if request.url.path == '/articles':
             return httpx.Response(404)
         if request.url.path != '/audits':
             return archive_handler()(request)
-        rows = {'to_review': [before], 'closed': [after]}.get(request.url.params['tab'], [])
+        rows = {'to_review': before, 'closed': after}.get(request.url.params['tab'], [])
         return listing_page(request, rows, workflow=CURRENT_TABS)
-
-    client = await archive_client(handle, contract='current')
-    ev = assert_screen(await graph(monkeypatch, client, reply), available=False, stays=True)
-    assert [m['decision'] for m in ev['prefiltered']] == [None]
-    assert UNUSED in ev['reason']
+    return handle
 
 
 async def test_ignored_terms_are_counted_beside_other_gaps_and_in_a_flag(
@@ -737,16 +765,6 @@ async def test_a_dropped_censored_duplicate_that_matches_itself_prevents_a_close
     ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
     assert len(ev['prefiltered']) == others
     assert (UNUSED in ev['reason']) is stays
-
-
-def exhibit(number, slug, *, title='Invented exhibit', censored=False, **fields):
-    stamp = int(time.time()) - 100 + number
-    return current_audit(number, created_at=stamp, decision='censored' if censored else None,
-                         article=current_article(number, title=title, link=(
-                             f'https://news.example/{slug}')), **fields)
-
-
-MATCH = 'karacam-water-budget-reservoir'
 
 
 @pytest.mark.parametrize('rows,shown', [

@@ -442,20 +442,8 @@ class KarakutuClient:
                             if audit_id in seen:
                                 continue
                             seen.add(audit_id)
-                    if contract == 'current' and isinstance(
-                            audit_id, (str, int, float)):
-                        if audit_id in seen_audits:
-                            # An audit can change tabs between two reads. The first
-                            # observation stays; a censored decision seen later is noted.
-                            if item.get('decision') == 'censored':
-                                for row in rows:
-                                    if (row['audit_id'] == audit_id
-                                            and row['decision'] != 'censored'):
-                                        row['censored_later'] = True
-                            continue
-                        seen_audits.add(audit_id)
                     item_status = audit_status_code(item.get('status'))
-                    rows.append({
+                    row = {
                         'audit_id': item.get('id'), 'article_id': art.get('id'),
                         'url': art.get('link') or '', 'title': art.get('title') or '',
                         'newspaper': newspaper_name(art.get('newspaper')),
@@ -464,7 +452,20 @@ class KarakutuClient:
                         'created_at': item.get('created_at'),
                         'updated_at': item.get('updated_at'),
                         'publish_date': art.get('publish_date'),
-                    })
+                    }
+                    if contract == 'current' and isinstance(
+                            audit_id, (str, int, float)):
+                        if audit_id in seen_audits:
+                            # An audit can change tabs between two reads. The first
+                            # observation stays; one decided censored later is kept beside it.
+                            if row['decision'] == 'censored':
+                                for first in rows:
+                                    if (first['audit_id'] == audit_id
+                                            and first['decision'] != 'censored'):
+                                        first['censored_later'] = row
+                            continue
+                        seen_audits.add(audit_id)
+                    rows.append(row)
                 if len(items) < 100:
                     if contract == 'current' and (
                             (first_total is not None

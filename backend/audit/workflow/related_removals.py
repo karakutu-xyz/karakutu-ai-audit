@@ -241,16 +241,12 @@ def term_matches(term: str, ctext: str) -> bool:
 
 # --- prefilter ------------------------------------------------------------------------------
 
-def is_censored(row: dict) -> bool:
-    """Decided censored by a person, also when only a later read of the listing said so."""
-    return row.get("decision") == "censored" or bool(row.get("censored_later"))
-
-
 def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, window_days: int = WINDOW_DAYS,
                       set_aside: Optional[List[Tuple[dict, dict]]] = None) -> List[dict]:
     """Rows created within ±window_days of the anchor, minus this article's own URL variants and
     same-title duplicates, de-duplicated by article id / URL / title (oldest first). Censored
-    rows dropped as duplicates are added to ``set_aside`` as (kept row, dropped row)."""
+    rows dropped as duplicates, and censored later reads of the same audit, are added to
+    ``set_aside`` as (kept row, dropped row)."""
     lo, hi = anchor_ts - window_days * 86400, anchor_ts + window_days * 86400
     own_title = fold(removed.title).strip()
     out: List[dict] = []
@@ -266,13 +262,15 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
             continue
         key = c.get("article_id") or normalize_url(url)
         kept = seen.get(key) or (seen.get(title_key) if title_key else None)
-        if kept is not None:
-            if set_aside is not None and is_censored(c):
-                set_aside.append((kept, c))
-            continue
-        seen[key] = c
-        seen[title_key] = c
-        out.append(c)
+        dropped = [c.get("censored_later")]
+        if kept is None:
+            seen[key] = seen[title_key] = kept = c
+            out.append(c)
+        else:
+            dropped.append(c)
+        if set_aside is not None:
+            set_aside.extend((kept, row) for row in dropped
+                             if row and row.get("decision") == "censored")
     return out
 
 
@@ -280,12 +278,12 @@ def misses_censored(cands: List[dict], set_aside: List[Tuple[dict, dict]],
                     shown: List[RelatedRemoval], terms: List[str], strong: Set[str]) -> bool:
     """Whether a person's censored decision was not used although it may belong to the subject.
 
-    That is so when a listed entry stands without the decision a later read of it had, when a
-    censored duplicate was dropped behind a listed entry, when an unlisted censored entry has a
-    listed address or title, or when a dropped censored duplicate shares two key terms or one name or
-    acronym with the article. Every entry is judged on its own, common terms included, so every
-    entry the prefilter could pick counts. ``terms`` holds names and words; a short name is in
-    it twice, because the prefilter also counts it as both.
+    That is so when a censored duplicate, or a censored later read of the same audit, was dropped
+    behind a listed entry, when an unlisted censored entry has a listed address or title, or when
+    a dropped one shares two key terms or one name or acronym with the article. Every entry is
+    judged on its own, common terms included, so every entry the prefilter could pick counts.
+    ``terms`` holds names and words; a short name is in it twice, because the prefilter also
+    counts it as both.
     """
     listed_keys = {(m.url, m.title, m.created_at) for m in shown}
 
@@ -299,11 +297,11 @@ def misses_censored(cands: List[dict], set_aside: List[Tuple[dict, dict]],
         return len(shared) >= 2 or not strong.isdisjoint(shared)
 
     dropped = [c for _, c in set_aside]
-    unlisted = dropped + [c for c in cands if is_censored(c) and not is_listed(c)]
+    unlisted = dropped + [c for c in cands
+                          if c.get("decision") == "censored" and not is_listed(c)]
     urls = {normalize_url(m.url) for m in shown}
     titles = {fold(m.title).strip() for m in shown} - {""}
-    return (any(c.get("censored_later") and is_listed(c) for c in cands)
-            or any(is_listed(kept) for kept, _ in set_aside)
+    return (any(is_listed(kept) for kept, _ in set_aside)
             or any(normalize_url(c["url"]) in urls or fold(c.get("title") or "").strip() in titles
                    for c in unlisted)
             or any(shares_terms(c) for c in dropped))
