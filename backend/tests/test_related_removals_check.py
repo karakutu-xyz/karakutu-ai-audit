@@ -469,7 +469,7 @@ async def test_no_token_is_a_gap(monkeypatch, archive_client):
 
 
 UNUSED = ("a person's decision that a removal is censored was not used, because the archive "
-          'list holds another entry with the same title or address')
+          'list holds another entry with the same article, title or address')
 
 
 def term_rows(n, title, *, censored=False, stamp=None):
@@ -737,3 +737,65 @@ async def test_a_dropped_censored_duplicate_that_matches_itself_prevents_a_close
     ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
     assert len(ev['prefiltered']) == others
     assert (UNUSED in ev['reason']) is stays
+
+
+def exhibit(number, slug, *, title='Invented exhibit', censored=False, **fields):
+    stamp = int(time.time()) - 100 + number
+    return current_audit(number, created_at=stamp, decision='censored' if censored else None,
+                         article=current_article(number, title=title, link=(
+                             f'https://news.example/{slug}')), **fields)
+
+
+MATCH = 'karacam-water-budget-reservoir'
+
+
+@pytest.mark.parametrize('rows,shown', [
+    # Two censored entries with one title: the second is dropped behind the listed first.
+    ([exhibit(20, MATCH, censored=True), exhibit(21, f'{MATCH}-2', censored=True)], [20]),
+    # The listed entry matches through its address only; the dropped one shares nothing itself.
+    ([exhibit(20, MATCH), exhibit(21, 'exhibit', censored=True)], [20]),
+    # Several dropped duplicates are judged one by one.
+    ([exhibit(20, 'exhibit'), *[exhibit(21 + i, f'{MATCH}-{i}', censored=True)
+                                for i in range(4)]], []),
+    ([exhibit(20, 'exhibit'), *[exhibit(21 + i, f'{MATCH}-{i}', censored=True)
+                                for i in range(9)]], []),
+    # Dropped behind an unlisted title, but the address is listed.
+    ([exhibit(20, 'one', title='Karaçam water budget'), exhibit(21, 'two'),
+      exhibit(22, 'one', censored=True)], [20]),
+])
+async def test_a_dropped_censored_duplicate_prevents_a_close(
+        monkeypatch, archive_client, rows, shown):
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client), available=False, stays=True)
+    assert [m['audit_id'] for m in ev['prefiltered']] == shown
+    assert UNUSED in ev['reason']
+
+
+async def test_a_dropped_duplicate_without_a_usable_number_keeps_the_flag(
+        monkeypatch, archive_client):
+    rows = [exhibit(20, 'one', title='Karaçam water budget', censored=True),
+            exhibit(21, 'exhibit'), {**exhibit(22, MATCH, censored=True), 'id': None}]
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1'), flag=True, stays=True)
+    assert ev['human_censored'] == [20] and UNUSED in ev['reason']
+
+
+async def test_a_dropped_duplicate_that_shares_one_name_prevents_a_close(
+        monkeypatch, archive_client):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        {'yeni dunya': 'Yeni Dünya'}, {'common'}, {'yeni dunya': 'bigram'}))
+    await _exhibit_slugs(monkeypatch, archive_client, 'yeni-dunya-report')
+
+
+async def test_a_short_recurring_name_counts_as_the_prefilter_counts_it(
+        monkeypatch, archive_client):
+    monkeypatch.setattr(rr, 'key_terms', lambda *args: (
+        {'kzb': 'Kzb'}, {'kzb', 'common'}, {'kzb': 'single'}))
+    await _exhibit_slugs(monkeypatch, archive_client, 'kzb-report')
+
+
+async def _exhibit_slugs(monkeypatch, archive_client, name):
+    for slug, stays in ((name, True), ('common-report', False)):
+        rows = [exhibit(20, 'exhibit'), exhibit(21, slug, censored=True)]
+        client = await archive_client(archive_handler(rows=rows), contract='current')
+        assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)

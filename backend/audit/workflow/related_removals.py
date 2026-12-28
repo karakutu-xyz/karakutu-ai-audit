@@ -23,7 +23,7 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      GENERIC_MAX candidates is dropped as generic for this window — which also defuses a
      publisher-wide pruning wave. Dropped strong names, or any dropped terms when nothing
      remains to show, leave the check incomplete. So does a human-censored
-     decision that is not used because another entry has the same title or address.
+     decision that is not used because another entry has the same article, title or address.
   4. MODEL CONFIRMATION: the local model sees the article (title, gist, text head, publish date)
      and up to MAX_TO_MODEL numbered prefiltered headlines. When more match, human-censored
      candidates take priority, then the oldest; the chosen list stays oldest first. A cut
@@ -275,33 +275,35 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
     return out
 
 
-def misses_censored(removed: Article, cands: List[dict], set_aside: List[Tuple[dict, dict]],
-                    shown: List[RelatedRemoval], *, text: str) -> bool:
-    """Whether a person's censored decision could not count although it may belong to the subject.
+def misses_censored(cands: List[dict], set_aside: List[Tuple[dict, dict]],
+                    shown: List[RelatedRemoval], terms: List[str], strong: Set[str]) -> bool:
+    """Whether a person's censored decision was not used although it may belong to the subject.
 
-    True when a listed entry stands, without that decision, for a censored one (a later read of
-    the same audit, a dropped duplicate, or an unlisted entry with the same address), or when a
-    dropped duplicate shares key terms itself.
+    That is so when a listed entry stands without the decision a later read of it had, when a
+    censored duplicate was dropped behind a listed entry, when an unlisted censored entry has a
+    listed address, or when a dropped censored duplicate shares two key terms or one name or
+    acronym with the article. Every entry is judged on its own, common terms included, so every
+    entry the prefilter could pick counts. ``terms`` holds names and words; a short name is in
+    it twice, because the prefilter also counts it as both.
     """
-    listed = {(m.url, m.title, m.created_at) for m in shown}
+    listed_keys = {(m.url, m.title, m.created_at) for m in shown}
 
     def is_listed(row):
-        return (row.get("url") or "", row.get("title") or "", row.get("created_at")) in listed
+        return (row.get("url") or "", row.get("title") or "",
+                row.get("created_at")) in listed_keys
 
-    plain = [c for c in cands if is_listed(c) and c.get("decision") != "censored"]
-    urls = {normalize_url(c["url"]) for c in plain}
-    if (any(is_censored(c) for c in plain)
-            or any(kept is c for kept, _ in set_aside for c in plain)
-            or any(is_censored(c) and not is_listed(c) and normalize_url(c["url"]) in urls
-                   for c in cands)):
-        return True
-    dropped = [c for kept, c in set_aside if not is_listed(kept)]
-    if not dropped:
-        return False
-    others = [c for c in cands if not any(kept is c for kept, _ in set_aside)]
-    rows = {(c["url"], c.get("title") or "", c.get("created_at")) for c in dropped}
-    return any((m.url, m.title, m.created_at) in rows
-               for m in prefilter(removed, others + dropped, text=text)[0])
+    def shares_terms(row):
+        text = candidate_text(row)
+        shared = [term for term in terms if term_matches(term, text)]
+        return len(shared) >= 2 or not strong.isdisjoint(shared)
+
+    dropped = [c for _, c in set_aside]
+    unlisted = dropped + [c for c in cands if is_censored(c) and not is_listed(c)]
+    urls = {normalize_url(m.url) for m in shown}
+    return (any(c.get("censored_later") and is_listed(c) for c in cands)
+            or any(is_listed(kept) for kept, _ in set_aside)
+            or any(normalize_url(c["url"]) in urls for c in unlisted)
+            or any(shares_terms(c) for c in dropped))
 
 
 def prefilter(removed: Article, cands: List[dict], *, text: Optional[str] = None
@@ -475,19 +477,20 @@ async def _confirm(
         picked = [picked[i] for i in sorted(first[:MAX_TO_MODEL])]
         gaps.append(f"only {MAX_TO_MODEL} of the {ev.matched} removals that share key terms "
                     "fit in the list for the model")
-    if misses_censored(removed, cands, set_aside, picked, text=prose):
+    _, stems, kinds = key_terms(removed.title, prose)
+    names = {term for term, kind in kinds.items() if kind in ("bigram", "acronym")}
+    if misses_censored(cands, set_aside, picked, [*ents, *stems], names):
         gaps.append("a person's decision that a removal is censored was not used, because the "
-                    "archive list holds another entry with the same title or address")
+                    "archive list holds another entry with the same article, title or address")
     ev.entities, ev.generic_dropped, ev.prefiltered = list(ents.values()), generic, picked
-    _, _, kinds = key_terms(removed.title, prose)
-    strong = [term for term in generic if kinds.get(term) in ("bigram", "acronym")]
+    strong = [term for term in generic if term in names]
     if strong or (generic and not picked):
         ordered = strong + [term for term in generic if term not in strong]
-        names = ", ".join(ents.get(term, term) for term in ordered[:5])
+        left_out = ", ".join(ents.get(term, term) for term in ordered[:5])
         if len(ordered) > 5:
-            names += f" and {len(ordered) - 5} more"
+            left_out += f" and {len(ordered) - 5} more"
         gaps.append(f"key terms that match more than {GENERIC_MAX} removals each were left "
-                    f"out ({names})")
+                    f"out ({left_out})")
     if not ev.prefiltered:
         terms = "the remaining key terms" if generic else "this article's key terms"
         ev.reason = (f"{len(cands)} other removal(s) in the archive within ±{WINDOW_DAYS} days; "

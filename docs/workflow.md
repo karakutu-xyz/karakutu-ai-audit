@@ -426,7 +426,9 @@ The check could not run when:
   6 removals and was dropped as too common. Or nothing was left to show the model and at least
   one key term had been dropped that way. Or a person's
   decision that a removal is censored was not used, because the archive list holds another entry
-  with the same title or address. The step's text names what was cut or dropped;
+  with the same article, title or address. For a dropped duplicate this counts when its counterpart
+  or its address was listed, or when it shares two key terms, or one name or acronym, with the
+  article. The step's text names what was cut or dropped;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
   the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token
@@ -477,8 +479,8 @@ such a conflict at a close.
 
 The related-removals conditions above were replayed offline on the 69 closes among 186 cases, with a
 stored archive listing and a stand-in model that finds nothing related. With a complete listing,
-7 of 62 closes became full audits when audited at the removal, and 13 of 59 when audited two
-weeks later, nearly all because key terms had been dropped. No list exceeded 15 candidates.
+8 of 62 closes became full audits when audited at the removal, and 17 of 59 when audited two
+weeks later, most of them because key terms had been dropped. No list exceeded 15 candidates.
 
 Relevance cannot separate
 discards that themselves expose a powerful party or touch a restricted subject; those need
