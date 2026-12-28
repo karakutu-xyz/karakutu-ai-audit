@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 import hashlib
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -49,9 +50,13 @@ def storage_unavailable(error) -> bool:
     if sqlstate:
         # Connection, rollback, resources, object in use, operator, system; read-only failover.
         return sqlstate[:2] in {"08", "40", "53", "55", "57", "58"} or sqlstate == "25006"
-    # SQLite reports a wrong statement as operational too, with primary code 1.
-    return (isinstance(error, (OperationalError, InterfaceError))
-            and getattr(error.orig, "sqlite_errorcode", 0) & 0xFF != 1)
+    if not isinstance(error, (OperationalError, InterfaceError)):
+        return False
+    if isinstance(error.orig, sqlite3.Error):
+        # Also operational: a wrong statement (primary code 1) and saved text that is no
+        # UTF-8, which Python reports itself, without a code.
+        return getattr(error.orig, "sqlite_errorcode", 1) & 0xFF != 1
+    return True
 
 
 def now() -> str:

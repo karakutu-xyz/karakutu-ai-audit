@@ -468,33 +468,45 @@ async def test_lost_run_without_a_usable_workflow_is_closed(service, monkeypatch
         assert statuses(app, [lost, other]) == ["failed", "succeeded"]
 
 
+@pytest.mark.parametrize("damage", [
+    "'\"fabricated\"'",  # Valid JSON of the wrong shape: the only one PostgreSQL accepts.
+    "'{'",
+    "CAST(X'22FF22' AS TEXT)",  # No UTF-8: the driver itself refuses to read it.
+    "replace(hex(zeroblob(50000)), '0', '[')",  # Too deeply nested to decode.
+], ids=["shape", "json", "utf8", "nested"])
 @pytest.mark.parametrize("route", ["recovery", "startup"])
 async def test_lost_run_with_unreadable_input_is_closed(
-        tmp_path, database_url, service, route):
+        tmp_path, database_url, service, route, damage):
     def saved(store):
         with store.engine.connect() as connection:
-            return connection.execute(select(Run.status, Run.error)
-                                      .where(Run.id == lost)).one()
+            return [connection.execute(select(Run.status, Run.error)
+                                       .where(Run.id == run_id)).one()
+                    for run_id in (lost, healthy)]
 
     app = service(FakeEngine())
     async with app.router.lifespan_context(app):
-        lost = submit(app, 1)
-        app.state.run_tasks[lost].cancel()
-        await drain(app)
         store = app.state.store
-        # Only SQLite can hold text that is no JSON; PostgreSQL gets a wrong shape.
-        text = "{" if store.engine.dialect.name == "sqlite" else '"fabricated"'
+        if "fabricated" not in damage and store.engine.dialect.name != "sqlite":
+            pytest.skip("PostgreSQL refuses to save this text")
+        lost, healthy = submit(app, 1), submit(app, 2)
+        for run_id in (lost, healthy):
+            app.state.run_tasks[run_id].cancel()
+        await drain(app)
         with store.engine.begin() as connection:
-            connection.exec_driver_sql(f"UPDATE runs SET input = '{text}'")
+            connection.exec_driver_sql(
+                f"UPDATE runs SET input = {damage} WHERE id = '{lost}'")
         if route == "recovery":
             await app.state.recover_poll_runs()
-            assert not app.state.run_tasks
-            assert saved(store).status == "failed"
+            # The damaged row comes first and must not hold back the next one.
+            assert set(app.state.run_tasks) == {healthy}
+            await drain(app)
+            assert [row.status for row in saved(store)] == ["failed", "succeeded"]
     restarted = create_app(settings(tmp_path, database_url=database_url), FakeEngine())
     async with restarted.router.lifespan_context(restarted):
-        assert not restarted.state.run_tasks
-        status, error = saved(restarted.state.store)
-        assert status == "failed" and error["code"] == "interrupted"
+        await drain(restarted)
+        damaged, other = saved(restarted.state.store)
+        assert damaged.status == "failed" and damaged.error["code"] == "interrupted"
+        assert other.status == "succeeded"
 
 
 async def test_failed_startup_does_not_hide_a_crash(
