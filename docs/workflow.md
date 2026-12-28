@@ -16,8 +16,8 @@
 evidence gives `INCONCLUSIVE` but the run called the model and got no usable answer,
 the engine ends the run as `AUDIT_FAILED` instead: nothing was analysed. This happens
 when the model server lists its model but answers no call and there is no page to
-compare. An answer is usable when it had the requested form, and for the plain-text
-related-removals call when that step could read it. Verdicts measured without the model
+compare. An answer is usable when it had the requested form and at least one requested
+field, and for the plain-text related-removals call when that step could read it. Verdicts measured without the model
 (`MOVED`, `NOT_REMOVED`) stand, one usable answer keeps the ordinary rules, and a run
 with a confirmed flag keeps its result so that a person still sees the flag.
 The pipeline also assembles the low-interest exit. First, the best live, measured same-publisher

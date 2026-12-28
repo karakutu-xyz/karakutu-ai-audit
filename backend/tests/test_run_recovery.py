@@ -3,14 +3,20 @@ import asyncio
 import os
 
 import pytest
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, exc
 from sqlalchemy.exc import OperationalError
 
 import audit.api as api
 from audit.api import create_app
 from audit.config import database_backend
-from test_api import FakeEngine, settings
+from audit.db import Store, storage_unavailable
+from test_api import FakeEngine, ModelEngine, settings
+from test_db import workflow
 from test_retries import article
+
+
+def outage_error():
+    return OperationalError("PRIVATE statement", {}, Exception("fabricated outage"))
 
 
 class Outage:
@@ -22,7 +28,7 @@ class Outage:
 
     def refuse(self, *_args):
         if self.down:
-            raise OperationalError("PRIVATE statement", {}, Exception("fabricated outage"))
+            raise outage_error()
 
 
 @pytest.fixture
@@ -78,14 +84,14 @@ async def test_outage_strands_nothing_and_costs_no_attempt(service):
         assert statuses(app, ids) == ["running", "queued", "queued"]
 
         await app.state.recover_poll_runs()
+        # No task has run yet: the lost attempt's saved step is gone before the restart.
+        assert store.run(ids[0])["steps"] == []
         assert set(app.state.run_tasks) == set(ids)
         await drain(app)
         assert statuses(app, ids) == ["succeeded"] * 3
         assert engine.peak == 1 and len(engine.received_models) == 4
         assert store.active_poll_runs() == 0 and store.runs()["total"] == 3
         assert poller.consecutive_run_failures == 0
-        # The interrupted attempt's saved step was cleared before the restart.
-        assert len(store.run(ids[0])["steps"]) == 1
 
 
 @pytest.mark.parametrize("method", ["start_run", "append_step", "complete_run"])
@@ -99,7 +105,7 @@ async def test_one_failed_write_is_not_a_failed_audit(service, monkeypatch, meth
         def once(*args, **kwargs):
             if not failures:
                 failures.append(1)
-                raise OperationalError("PRIVATE statement", {}, Exception("fabricated outage"))
+                raise outage_error()
             return real(*args, **kwargs)
 
         monkeypatch.setattr(store, method, once)
@@ -111,6 +117,96 @@ async def test_one_failed_write_is_not_a_failed_audit(service, monkeypatch, meth
         await drain(app)
         assert statuses(app, [run_id]) == ["succeeded"]
         assert store.runs()["total"] == 1
+
+
+@pytest.mark.parametrize("route", ["engine_raises", "engine_hides_a_failed_step"])
+async def test_outage_seen_only_inside_the_engine_is_not_a_failed_audit(
+        service, monkeypatch, route):
+    """The engine has its own database calls, and a graph may hide a callback's error."""
+    class Engine(FakeEngine):
+        async def run(self, request, on_step=None, **kwargs):
+            if self.received_models:
+                return await super().run(request, on_step=on_step, **kwargs)
+            self.received_models.append(None)
+            if route == "engine_raises":
+                raise outage_error()
+            try:
+                await on_step({"name": "classification"})
+            except OperationalError:
+                return {"response": {"verdict": "AUDIT_FAILED"}}
+            pytest.fail("The step write did not fail")
+
+    app = service(Engine())
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        if route == "engine_hides_a_failed_step":
+            real, failures = store.append_step, []
+
+            def once(*args):
+                if not failures:
+                    failures.append(1)
+                    raise outage_error()
+                return real(*args)
+
+            monkeypatch.setattr(store, "append_step", once)
+        run_id = submit(app, 1)
+        await drain(app)
+        assert statuses(app, [run_id]) == ["running"]
+        assert app.state.poller.consecutive_run_failures == 0
+        await app.state.recover_poll_runs()
+        await drain(app)
+        assert statuses(app, [run_id]) == ["succeeded"]
+
+
+async def test_a_waiting_run_is_restarted_without_a_growing_wait(service, monkeypatch):
+    """Only a restart of a run that had started makes the next one wait."""
+    app = service(FakeEngine())
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        real, failures = store.complete_run, []
+
+        def once(*args):
+            if not failures:
+                failures.append(1)
+                raise outage_error()
+            return real(*args)
+
+        monkeypatch.setattr(store, "complete_run", once)
+        app.state.queue_open.clear()
+        run_id = submit(app, 1)
+        for _ in range(5):
+            app.state.run_tasks[run_id].cancel()
+            await drain(app)
+            assert statuses(app, [run_id]) == ["queued"]
+            await app.state.recover_poll_runs()
+        app.state.queue_open.set()
+        await drain(app)
+        assert statuses(app, [run_id]) == ["running"]
+        await app.state.recover_poll_runs()
+        await drain(app)
+        assert statuses(app, [run_id]) == ["succeeded"]
+
+
+def test_only_an_unusable_database_counts_as_an_outage():
+    class ReadOnly(Exception):
+        sqlstate = "25006"
+
+    class TooComplex(Exception):
+        sqlstate = "54001"
+
+    database = create_engine("sqlite://")
+    with pytest.raises(exc.OperationalError) as unknown_column, database.connect() as connection:
+        connection.exec_driver_sql("SELECT invented")
+    database.dispose()
+    args = ("PRIVATE statement", {}, Exception("fabricated"))
+    assert all(map(storage_unavailable, [
+        exc.OperationalError(*args), exc.InterfaceError(*args), exc.TimeoutError(),
+        exc.InternalError("PRIVATE statement", {}, ReadOnly()),
+        exc.ProgrammingError(*args, connection_invalidated=True)]))
+    assert not any(map(storage_unavailable, [
+        exc.DataError(*args), exc.IntegrityError(*args), exc.ProgrammingError(*args),
+        exc.InternalError(*args), unknown_column.value,
+        exc.OperationalError("PRIVATE statement", {}, TooComplex()), ValueError("fabricated"), TimeoutError()]))
 
 
 async def test_recovery_never_starts_a_second_task(service):
@@ -145,7 +241,7 @@ async def test_row_saved_by_a_submission_that_failed_is_picked_up(service, monke
         real = store.run
 
         def unreadable(_run_id):
-            raise OperationalError("PRIVATE statement", {}, Exception("fabricated outage"))
+            raise outage_error()
 
         monkeypatch.setattr(store, "run", unreadable)
         with pytest.raises(OperationalError):
@@ -158,24 +254,117 @@ async def test_row_saved_by_a_submission_that_failed_is_picked_up(service, monke
         assert store.runs()["items"][0]["status"] == "succeeded"
 
 
-async def test_result_that_can_never_be_saved_ends_after_three_restarts(service, monkeypatch):
+async def test_repeated_outages_wait_longer_and_never_fail_the_audit(service, monkeypatch):
     engine = FakeEngine()
     app = service(engine)
+    clock = [0]
+    app.state.run_recovery_clock = lambda: clock[0]
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        real = store.complete_run
+
+        def refuse(*_args):
+            raise outage_error()
+
+        monkeypatch.setattr(store, "complete_run", refuse)
+        run_id = submit(app, 1)
+        await drain(app)
+        await app.state.recover_poll_runs()  # The first restart is immediate.
+        await drain(app)
+        for runs, wait in enumerate([120, 240, 480, 960, 1920, 3600, 3600], start=2):
+            clock[0] += wait - 1
+            await app.state.recover_poll_runs()
+            assert not app.state.run_tasks and len(engine.received_models) == runs
+            clock[0] += 1
+            await app.state.recover_poll_runs()
+            await drain(app)
+            assert len(engine.received_models) == runs + 1
+        assert statuses(app, [run_id]) == ["running"]
+        assert app.state.poller.consecutive_run_failures == 0
+        monkeypatch.setattr(store, "complete_run", real)
+        clock[0] += 3600
+        await app.state.recover_poll_runs()
+        await drain(app)
+        assert statuses(app, [run_id]) == ["succeeded"]
+        await app.state.recover_poll_runs()
+        assert not app.state.poll_restarts
+
+
+async def test_recovery_keeps_the_limit_on_model_outage_retries(service, monkeypatch):
+    class Outages(ModelEngine):
+        async def run(self, *args, **kwargs):
+            result = await super().run(*args, **kwargs)
+            self.models_error = "models_unavailable"
+            return {**result, "response": {"verdict": "AUDIT_FAILED"}}
+
+    engine, delays = Outages(), []
+    app = service(engine, model_enabled=True)
+
+    async def models_return(seconds):
+        delays.append(seconds)
+        engine.models_error = None
+
+    app.state.model_wait_sleep = models_return
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        real, failures = store.complete_run, []
+
+        def once(*args):
+            if not failures:
+                failures.append(1)
+                raise outage_error()
+            return real(*args)
+
+        monkeypatch.setattr(store, "complete_run", once)
+        run_id = submit(app, 1)
+        await drain(app)
+        assert len(delays) == 3 and statuses(app, [run_id]) == ["running"]
+        engine.models_error = None
+        await app.state.recover_poll_runs()
+        await drain(app)
+        assert len(delays) == 3 and len(engine.received_models) == 5
+        assert statuses(app, [run_id]) == ["failed"]
+        assert app.state.poller.consecutive_run_failures == 1
+
+
+async def test_shutdown_keeps_a_lost_run_for_the_next_start(
+        tmp_path, database_url, service, monkeypatch):
+    app = service(FakeEngine())
     async with app.router.lifespan_context(app):
         store = app.state.store
 
         def refuse(*_args):
-            raise OperationalError("PRIVATE statement", {}, Exception("fabricated outage"))
+            raise outage_error()
 
         monkeypatch.setattr(store, "complete_run", refuse)
         run_id = submit(app, 1)
-        for _ in range(6):
-            await drain(app)
-            await app.state.recover_poll_runs()
-        assert statuses(app, [run_id]) == ["failed"]
-        assert len(engine.received_models) == 4
-        assert app.state.poller.consecutive_run_failures == 1
-        assert store.article("ka-1")["retry"]["attempts"] == 1
+        await drain(app)
+        assert statuses(app, [run_id]) == ["running"]
+    restarted = create_app(settings(tmp_path, database_url=database_url), FakeEngine())
+    async with restarted.router.lifespan_context(restarted):
+        await drain(restarted)
+        assert statuses(restarted, [run_id]) == ["succeeded"]
+
+
+async def test_failed_startup_does_not_hide_a_crash(
+        tmp_path, database_url, service, monkeypatch):
+    """A crash still uses its attempt, also when the next start stops half-way."""
+    store = Store(database_url)
+    workflow(store)
+    article(store, 1)
+    run_id = store.create_run(workflow_id="wf_test", category="live", origin="poll",
+                              input={}, article_ref="ka-1")["id"]
+    store.start_run(run_id)
+    app = service(FakeEngine())
+    with monkeypatch.context() as patch:
+        def refuse(*_args):
+            raise RuntimeError("fabricated startup failure")
+        patch.setattr(Store, "sync_prompt_defaults", refuse)
+        with pytest.raises(RuntimeError):
+            async with app.router.lifespan_context(app):
+                pass
+    assert store.run(run_id)["status"] == "running"
+    store.close()
 
 
 async def test_only_unfinished_automatic_runs_are_restarted(service):

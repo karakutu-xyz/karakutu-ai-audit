@@ -35,11 +35,19 @@ from audit.record import record_refusal
 
 
 def storage_unavailable(error) -> bool:
-    """Identify connection outages and read-only PostgreSQL failovers."""
-    return (isinstance(error, (OperationalError, InterfaceError, TimeoutError))
-            or isinstance(error, DBAPIError) and (
-                error.connection_invalidated
-                or getattr(error.orig, "sqlstate", None) == "25006"))
+    """True when the same statement can work once the database is usable again."""
+    if isinstance(error, TimeoutError):  # No pooled connection became free.
+        return True
+    if not isinstance(error, DBAPIError):
+        return False
+    sqlstate = getattr(error.orig, "sqlstate", None) or ""
+    # Both drivers also report some permanent faults as operational errors: SQLite's
+    # generic SQL error (primary code 1) and PostgreSQL's exceeded limits (class 54).
+    permanent = (getattr(error.orig, "sqlite_errorcode", 0) & 0xFF == 1
+                 or sqlstate.startswith("54"))
+    return (error.connection_invalidated
+            or sqlstate == "25006"  # Read-only while PostgreSQL fails over.
+            or isinstance(error, (OperationalError, InterfaceError)) and not permanent)
 
 
 def now() -> str:

@@ -1,6 +1,7 @@
 """Six-node LangGraph audit, with explicit evidence and model-call provenance."""
 import time
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, TypedDict
 from urllib.parse import urlsplit, urlunsplit
@@ -50,12 +51,23 @@ class State(TypedDict, total=False):
     low_interest: Any
 
 
+def usable_reply(call):
+    """True when a recorded model reply parsed and answered at least one requested field."""
+    parsed = call['parsed_output']
+    if call['error_type'] is not None or parsed is None:
+        return False
+    if isinstance(parsed, str):
+        return True
+    # Fields with defaults also accept `{}` or an unrelated object: read what was sent.
+    sent = json.loads(call['raw_completion']['choices'][0]['message']['content'])
+    return not parsed.keys().isdisjoint(sent)
+
+
 def model_gave_nothing(state):
     """True when the run called the model and no reply was usable."""
     # Related removals asks for plain text, so only that step can tell a usable reply.
     rejected = getattr(state.get('related'), 'model_failed', False)
-    usable = [call['error_type'] is None and call['parsed_output'] is not None
-              and not (rejected and step['name'] == 'related_removals')
+    usable = [usable_reply(call) and not (rejected and step['name'] == 'related_removals')
               for step in state['steps'] for call in step['model_calls']]
     return bool(usable) and not any(usable)
 

@@ -48,6 +48,7 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 POLL_MODEL_RETRY_SECONDS = 60
 POLL_INFRA_RETRIES = 3
 RUN_RECOVERY_SECONDS = 60
+RUN_RECOVERY_MAX_WAIT_SECONDS = 3600
 # A readiness answer older than this when a slot frees is probed again.
 POLL_READY_MAX_AGE_SECONDS = 5
 MODEL_DISCOVERY_RETRY_SECONDS = 10
@@ -268,7 +269,10 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         app.state.store = store
         app.state.tasks = set()
         app.state.run_tasks = {}
+        # Per run, in this process: outage restarts with the earliest next one, and
+        # re-queues after a model outage. Both outlive the task that a restart replaces.
         app.state.poll_restarts = {}
+        app.state.poll_model_retries = {}
         app.state.recovery_task = None
         app.state.operator_cancels = set()
         app.state.cancel_lock = asyncio.Lock()
@@ -321,6 +325,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                 task.cancel()
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
+            if app.state.recovery_task is not None:  # Only after a complete startup.
+                requeue_lost_runs()
             lock = getattr(app.state, "article_import_lock", None)
             if lock is not None:
                 async with lock:
@@ -666,7 +672,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                           origin: str, workflow_id: str, article_ref: str | None):
         store = app.state.store
         poll = origin == "poll"
-        retries = 0
+        retries = app.state.poll_model_retries
         step_storage_error = None
         try:
             while True:
@@ -722,11 +728,11 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                         raise step_storage_error
                     # An outage is judged by the models this run used, not by the
                     # current assignments, which an operator may have changed.
-                    if (poll and failed and retries < POLL_INFRA_RETRIES
+                    if (poll and failed and retries.get(run_id, 0) < POLL_INFRA_RETRIES
                             and not await models_listed(definition)):
                         if not store.requeue_run(run_id):
                             return
-                        retries += 1
+                        retries[run_id] = retries.get(run_id, 0) + 1
                     else:
                         if result is None:
                             store.fail_run(run_id)
@@ -802,36 +808,44 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
         except Exception:
             return
         restarts = app.state.poll_restarts
+        clock = getattr(app.state, "run_recovery_clock", time.monotonic)
         active_ids = {run_id for run_id, _ in rows}
-        for run_id in set(restarts) - active_ids:
-            restarts.pop(run_id, None)
+        for counts in (restarts, app.state.poll_model_retries):
+            for run_id in set(counts) - active_ids - set(app.state.run_tasks):
+                del counts[run_id]
         for run_id, status in rows:
             try:
                 # No await between ownership check and scheduling: overlapping
                 # recovery and submissions must never create two tasks for a row.
                 if run_id in app.state.run_tasks:
                     continue
-                if status == "running" and restarts.get(run_id, 0) >= POLL_INFRA_RETRIES:
-                    run = store.run(run_id)
-                    if run is None or run["status"] not in {"queued", "running"}:
-                        restarts.pop(run_id, None)
-                        continue
-                    store.fail_run(run_id)
-                    restarts.pop(run_id, None)
-                    await app.state.poller.record_run_outcome(
-                        failed=True, article_ref=run["article_ref"])
+                # An outage is never recorded as a failed audit, however often it
+                # returns; growing waits keep such a run from holding the model.
+                count, earliest = restarts.get(run_id, (0, 0))
+                if status == "running" and count and clock() < earliest:
                     continue
                 if not store.requeue_run(run_id):
-                    restarts.pop(run_id, None)
                     continue
                 if status == "running":
-                    restarts[run_id] = restarts.get(run_id, 0) + 1
+                    wait = min(RUN_RECOVERY_SECONDS * 2 ** min(count + 1, 12),
+                               RUN_RECOVERY_MAX_WAIT_SECONDS)
+                    restarts[run_id] = (count + 1, clock() + wait)
                 resume_run(run_id)
             except Exception as exc:
                 if storage_unavailable(exc):
                     return
                 # One unusable saved row must not strand the remaining work.
                 continue
+
+    def requeue_lost_runs():
+        """At shutdown no run has a task: keep lost ones for the next start."""
+        try:
+            for run_id, status in app.state.store.unfinished_poll_runs():
+                if status == "running":
+                    app.state.store.requeue_run(run_id)
+        except Exception:
+            # Still unusable: startup records what is left as interrupted.
+            pass
 
     async def recovery_loop():
         while True:

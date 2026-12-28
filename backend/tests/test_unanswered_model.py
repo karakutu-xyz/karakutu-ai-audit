@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from openai import InternalServerError
 
 import audit.db as db
 from audit.api import create_app
@@ -11,7 +12,7 @@ from audit.domain import Article, AuditRequest
 from audit.engine import AuditEngine
 from audit.search.base import SearchResult
 from audit.search.fetch import LivePage
-from audit.workflow import related_removals, relevance, similarity, source
+from audit.workflow import classification, related_removals, relevance, similarity, source
 from relevance_helpers import decided
 from test_api import await_run_tasks, settings
 from test_model_profiles import client_for, completion
@@ -74,11 +75,13 @@ def schema_of(body):
 @pytest.mark.parametrize("reply", [
     refuse,
     lambda body: completion(body, ["unexpected", "shape"]),
+    lambda body: completion(body, {}),
+    lambda body: completion(body, {"error": "not answering"}),
     lambda body: httpx.Response(200, json={
         "id": "fabricated", "object": "chat.completion", "created": 0, "model": body["model"],
         "choices": [{"index": 0, "finish_reason": "stop",
                      "message": {"role": "assistant", "content": ""}}]}),
-], ids=["http_500", "wrong_shape", "empty"])
+], ids=["http_500", "wrong_shape", "no_field", "unrelated_field", "empty"])
 async def test_no_usable_model_answer_is_a_failed_audit(reply):
     result = await audit(reply)
     calls = [call for step in result["steps"] for call in step["model_calls"]]
@@ -91,12 +94,15 @@ async def test_no_usable_model_answer_is_a_failed_audit(reply):
     assert len(result["steps"]) == len(result["response"]["stages"]) == 6
 
 
-async def test_one_usable_answer_keeps_the_inconclusive_rule():
+@pytest.mark.parametrize("answer", [
+    {"source_kind": "unknown", "source_name": "", "source_url": "", "attribution_quote": ""},
+    {"source_kind": "unknown"},
+])
+async def test_one_usable_answer_keeps_the_inconclusive_rule(answer):
     def reply(body):
         if schema_of(body) != "source":
             return refuse(body)
-        return completion(body, {"source_kind": "unknown", "source_name": "",
-                                 "source_url": "", "attribution_quote": ""})
+        return completion(body, answer)
 
     result = await audit(reply)
     calls = [call for step in result["steps"] for call in step["model_calls"]]
@@ -167,15 +173,22 @@ async def test_answers_measured_without_the_model_stand(monkeypatch):
             relocated_to=copy, relocation_old_in_new=0.99, relocation_new_in_old=0.99,
             reason="Invented measured copy")
 
+    async def unclassified(_article, agents, _catalog):
+        with pytest.raises(InternalServerError):
+            await agents.coarse.run("Invented text")
+        return classification.ClassificationOutcome(explanation="Invented failure")
+
     async def live(url, title=""):
         return LivePage(url=url, final_url=url, status=200, title=title, text=PROSE)
 
     monkeypatch.setattr(source, "probe_removed_url", live)
-    result = await audit(refuse)
-    assert result["response"]["verdict"] == "NOT_REMOVED"
-    monkeypatch.setattr(similarity, "run", moved)
-    result = await audit(refuse)
-    assert result["response"]["verdict"] == "MOVED"
+    monkeypatch.setattr(classification, "run", unclassified)
+    for verdict in ("NOT_REMOVED", "MOVED"):
+        result = await audit(refuse)
+        assert result["response"]["verdict"] == verdict
+        calls = [call for step in result["steps"] for call in step["model_calls"]]
+        assert calls and all(call["error_type"] for call in calls)
+        monkeypatch.setattr(similarity, "run", moved)
 
 
 async def test_failed_automatic_runs_retry_pause_and_leave_no_record(
