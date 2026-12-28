@@ -456,13 +456,14 @@ class KarakutuClient:
                     if contract == 'current' and isinstance(
                             audit_id, (str, int, float)):
                         if audit_id in seen_audits:
-                            # An audit can change tabs between two reads. The first
-                            # observation stays; one decided censored later is kept beside it.
+                            # The first observation stays. A different one that is
+                            # censored shows that the list changed while it was read.
                             if row['decision'] == 'censored':
                                 for first in rows:
-                                    if (first['audit_id'] == audit_id
-                                            and first['decision'] != 'censored'):
-                                        first['censored_later'] = row
+                                    if first['audit_id'] == audit_id and any(
+                                            first[k] != row[k] for k in
+                                            ('decision', 'article_id', 'title', 'url')):
+                                        first['censored_later'] = True
                             continue
                         seen_audits.add(audit_id)
                     rows.append(row)

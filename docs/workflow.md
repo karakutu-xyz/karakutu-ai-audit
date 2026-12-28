@@ -420,15 +420,19 @@ The check could not run when:
   `group_truncated` is set, or `total` is above the number of entries). The window may then sit around the wrong time. An article that is
   not in the archive (404 or 410) is not a failed read: its window sits around the time of the
   audit and the check counts;
-- it saw only part of the candidates. More than 15 removals shared key terms, so not all were
-  listed for the model (those a person decided censored are chosen first, then the oldest; the
-  list itself stays oldest first, and `matched` holds the number before the cut). Or a two-word name or acronym of the article matched more than
-  6 removals and was dropped as too common. Or nothing was left to show the model and at least
-  one key term had been dropped that way. Or a person's
-  decision that a removal is censored was not used, because the archive list holds another entry
-  with the same article, title or address. For a dropped duplicate this counts when its counterpart,
-  its title or its address was listed, or when it shares two key terms, or one name or acronym, with the
-  article. The step's text names what was cut or dropped;
+- it saw only part of the candidates. The step's text then says which of these happened:
+  - More than 15 removals shared key terms, so not all were listed for the model. Those a person
+    decided censored are chosen first, then the oldest; the list itself stays oldest first, and
+    `matched` holds the number before the cut.
+  - A two-word name or acronym of the article matched more than 6 removals and was dropped as too
+    common, or nothing was left to show the model and at least one key term had been dropped
+    that way.
+  - A person's decision that a removal is censored was not used, because the archive list holds
+    another entry with the same article, title or address. For a dropped duplicate this counts
+    when its counterpart, its title or its address was listed, or when it shares two key terms,
+    or one name or acronym, with the article.
+  - The list returned a removal twice, the second time decided censored and with another
+    decision, article, title or address than the first;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from
   the list shown, or is exactly `NONE`. Numbers win over the word "none" and numbers outside
   the list are ignored, so a reply with only such numbers is unusable. A reply cut off by the token

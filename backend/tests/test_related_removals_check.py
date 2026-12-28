@@ -479,6 +479,8 @@ def exhibit(number, slug, *, title='Invented exhibit', censored=False, **fields)
                              f'https://news.example/{slug}')), **fields)
 
 
+CHANGED = ("a removal that a person decided censored changed while the archive's audit "
+           'list was being read')
 MATCH = 'karacam-water-budget-reservoir'
 
 
@@ -666,23 +668,26 @@ async def test_a_decision_seen_only_in_a_later_tab_prevents_a_close(
         [before], [{**before, 'decision': 'censored'}]), contract='current')
     ev = assert_screen(await graph(monkeypatch, client, reply), available=False, stays=True)
     assert [m['decision'] for m in ev['prefiltered']] == [None]
-    assert UNUSED in ev['reason']
+    assert CHANGED in ev['reason']
 
 
-@pytest.mark.parametrize('slug,title,shown,stays', [
-    (MATCH, 'Orchid show', [20], True),        # its new title is listed
-    (f'{MATCH}-2', 'Third show', [], True),    # its new address shares key terms
-    ('three', 'Third show', [], False),
+@pytest.mark.parametrize('first,later,stays', [
+    ({}, {'title': 'Third show'}, True),
+    ({'censored': True}, {'title': 'Third show'}, True),
+    ({'censored': True}, {'slug': 'three'}, True),
+    ({'slug': ''}, {}, True),
+    ({'censored': True}, {}, False),
 ])
-async def test_a_later_read_counts_with_its_own_title_and_address(
-        monkeypatch, archive_client, slug, title, shown, stays):
-    first = exhibit(20, MATCH if shown else 'one', title='Orchid show')
-    moved = exhibit(21, 'two', title='Other show')
-    later = exhibit(21, slug if not shown else 'two', title=title, censored=True)
-    client = await archive_client(moving_tabs([first, moved], [later]), contract='current')
+async def test_a_censored_removal_that_changes_during_the_listing_prevents_a_close(
+        monkeypatch, archive_client, first, later, stays):
+    entry = {'slug': 'two', 'title': 'Other show'}
+    before = exhibit(21, **{**entry, **first})
+    if first.get('slug') == '':
+        before['article']['link'] = None
+    after = exhibit(21, **{**entry, 'censored': True, **later})
+    client = await archive_client(moving_tabs([before], [after]), contract='current')
     ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
-    assert [m['audit_id'] for m in ev['prefiltered']] == shown
-    assert (UNUSED in ev['reason']) is stays
+    assert (CHANGED in ev['reason']) is stays
 
 
 def moving_tabs(before, after):
