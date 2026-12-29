@@ -1,43 +1,22 @@
 import { Fragment, useState } from "react";
 import type { Run, Workflow } from "../../types";
-import { duration } from "../../format";
+import { duration, humanize } from "../../format";
 import { StatusChip } from "../../components/StatusChip";
 import { Json } from "../../components/Json";
 import { Icon } from "../../components/Icon";
 import { Evidence } from "./Evidence";
 import { ModelCalls } from "./ModelCalls";
 
-const steps = [
-  ["classification", "Classify"],
-  ["similarity", "Find a moved copy"],
-  ["relevance", "Screen public interest"],
-  ["related_removals", "Check related removals"],
-  ["source", "Verify the source"],
-  ["web_search", "Find independent evidence"],
-];
-
 export function StepTable({
   run,
-  workflow,
 }: {
   run: Run;
-  workflow: Workflow | null;
+  workflow?: Workflow | null;
 }) {
   const [expanded, setExpanded] = useState<string[]>([]);
-  // Preserve any additional historical records after the six canonical steps.
-  const definitions = [
-    ...steps.map(([name, title]) => ({ name, title })),
-    ...(workflow?.definition.steps ?? []).filter(
-      (def) => !steps.some(([name]) => name === def.name),
-    ),
-    ...run.steps
-      .filter(
-        (step) =>
-          !steps.some(([name]) => name === step.name) &&
-          !workflow?.definition.steps.some((def) => def.name === step.name),
-      )
-      .map((step) => ({ name: step.name, title: step.name })),
-  ];
+  const definitions = run.summary?.steps ?? run.steps.map((step) => ({
+    name: step.name, title: humanize(step.name), status: step.status,
+  }));
 
   function toggle(name: string) {
     setExpanded((items) =>
@@ -91,14 +70,6 @@ export function StepTable({
               const reason =
                 explanation ||
                 (typeof output?.reason === "string" ? output.reason : "");
-              const details = output?.details as Record<string, unknown> | undefined;
-              const stopped = run.status === "cancelled" &&
-                step?.status === "failed" && details?.error_type === "CancelledError";
-              const storyStatus = run.summary?.steps.find(
-                (item) => item.name === definition.name,
-              )?.status;
-              const status = storyStatus ?? (stopped ? "stopped" : step?.status) ??
-                (run.status === "cancelled" ? "pending" : "waiting");
               const open = expanded.includes(definition.name);
               return (
                 <Fragment key={definition.name}>
@@ -123,7 +94,7 @@ export function StepTable({
                       </button>
                     </th>
                     <td>
-                      <StatusChip status={status} />
+                      <StatusChip status={definition.status} />
                       {step?.status === "skipped" && (
                         <p className="step-reason">
                           {reason || "No skip reason was recorded."}

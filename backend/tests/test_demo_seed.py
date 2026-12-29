@@ -65,7 +65,7 @@ def test_counts_and_domain_contracts(seeded):
         assert detail.synthetic == (detail.id == "run_demo_disabled")
         assert detail.model == {"name": f"demo-model-{detail.workflow_id[-1]}", "enabled": not detail.synthetic}
         if detail.finished_at and detail.status not in {"failed", "cancelled"}:
-            assert [s.name.value for s in detail.steps] == NAMES
+            assert [s.name for s in detail.steps] == NAMES
         if detail.output:
             assert [s.output for s in detail.steps] == [s.model_dump(mode="json") for s in detail.output.stages]
         for index, step in enumerate(detail.steps):

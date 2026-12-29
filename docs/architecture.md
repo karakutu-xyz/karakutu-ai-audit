@@ -60,8 +60,10 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    The wrapper stores the step's input, output, model calls, evidence and duration as soon as
    the step ends, so a reviewer can watch a run progress.
 4. When a step stops the audit early, the remaining steps are still recorded as skipped. Every
-   run that completes, including `AUDIT_FAILED`, shows all six steps. An interrupted or
-   operator-cancelled run keeps the steps saved so far.
+   run completed by the current engine, including `AUDIT_FAILED`, records all six steps.
+   Saved runs display their own workflow's names, titles and order, followed by any
+   additional recorded steps. An interrupted or operator-cancelled run keeps the
+   steps saved so far.
 5. The engine picks the verdict (next section). The run ends `succeeded`, or `failed` when the
    verdict is `AUDIT_FAILED`.
 6. An operator may stop a queued/running audit as terminal `cancelled`, without a
