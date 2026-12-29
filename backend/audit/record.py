@@ -12,17 +12,17 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from audit.domain import (
-    ALERT_VERDICTS, AuditFlag, GeographicScope, StageName, StageOutcome, Verdict, needs_human_check,
+    ALERT_VERDICTS, AuditFlag, GeographicScope, Verdict, needs_human_check,
 )
 
-SCHEMA_VERSION = "2.1"
+SCHEMA_VERSION = "2.2"
 # Automated results go live marked experimental (decision 2026-12-17);
 # run.workflow_id names the workflow version that produced each one.
 EXPERIMENTAL: Literal[True] = True
 # UTF-8 content budget: article URL 8192 B, two identities of 512 B each, findings
-# 2000 B, six 300 B summaries, gist 300 B, twelve 120 B tag fields (five topics + genre),
-# sixteen 512 B evidence URLs, five 120 B reasons: 23,548 B before JSON overhead.
-# JSON escaping/metadata can expand this; the serialized 32 KiB check is authoritative.
+# 2000 B, gist 300 B, twelve 120 B tag fields (five topics + genre),
+# sixteen 512 B evidence URLs and five 120 B reasons, plus 300 B per step summary.
+# Step count and JSON escaping/metadata are bounded by the serialized 32 KiB check.
 RESULT_MAX_BYTES = 32768
 ARTICLE_URL_MAX_BYTES = 8192
 ARTICLE_ID_MAX_BYTES = 512
@@ -105,8 +105,8 @@ class Classification(FixedObject):
 
 
 class StageSummary(FixedObject):
-    stage: StageName
-    outcome: StageOutcome
+    stage: str
+    outcome: str
     summary: str = Field(max_length=300)
 
 
@@ -136,7 +136,7 @@ class Error(FixedObject):
 class AuditResult(FixedObject):
     model_config = ConfigDict(populate_by_name=True)
     schema_name: Literal["karakutu-ai-audit/audit-result"] = Field(alias="schema")
-    schema_version: Literal["2.1"]
+    schema_version: Literal["2.2"]
     record_id: RecordId | None
     lineage: Lineage | None
     article: ArticleIdentity
@@ -147,7 +147,7 @@ class AuditResult(FixedObject):
     needs_human_check: bool
     findings: str | None = Field(max_length=2000)
     classification: Classification | None
-    stages: list[StageSummary] = Field(max_length=6)
+    stages: list[StageSummary]
     evidence: Evidence | None
     error: Error | None
     notice: Literal[NOTICE]
@@ -434,10 +434,9 @@ def _build_result(run, *, lineage, revision, secret_values) -> dict:
         "needs_human_check": needs_human_check(output.get("verdict"), output.get("flags") or []),
         "findings": output.get("findings"),
         "classification": classification,
-        "stages": [{"stage": stage.value,
-                    "outcome": stages.get(stage.value, {}).get("outcome", "inconclusive"),
-                    "summary": " ".join(_text(stages.get(stage.value, {}).get("explanation")).split())}
-                   for stage in StageName] if output else [],
+        "stages": [{"stage": stage["stage"], "outcome": stage["outcome"],
+                    "summary": " ".join(_text(stage.get("explanation")).split())}
+                   for stage in _items(output.get("stages"))],
         "evidence": {
             "relocated_to": _url(relocation.get("relocated_to")),
             "old_in_new": _share(relocation.get("old_in_new")),

@@ -438,7 +438,7 @@ def test_low_interest_floor_and_best_partial(old_in_new, verdict):
     assert _best_partial_relocation(sim) == best
     response = low_interest_response(sim)
     assert response.verdict is verdict
-    assert response.short_circuited_at is StageName.RELEVANCE
+    assert response.short_circuited_at == StageName.RELEVANCE
     assert response.flags == []
     assert best.url in response.findings
     assert "https://paper.example/less" not in response.findings

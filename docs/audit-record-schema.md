@@ -24,7 +24,7 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | Field | Contents |
 | --- | --- |
 | `schema` | Always `karakutu-ai-audit/audit-result`. |
-| `schema_version` | Always `"2.1"`. |
+| `schema_version` | Always `"2.2"`. |
 | `record_id` | `run_<32 hex>.r<revision>` for a record; null otherwise. |
 | `lineage` | Initial, re-audit or correction relationship; null without a record. |
 | `article` | Local `ref`, nullable `archive_id`, original `url`, and `content_sha256` of the exact submitted text before redaction. No title or text. |
@@ -35,7 +35,7 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | `needs_human_check` | `true` when a person must check the article (below). |
 | `findings` | Stored findings, capped at 2,000 UTF-8 bytes, or null. |
 | `classification` | Stored `subject_tags` (notation and label), `genre`, `geographic_scope`, and `gist` capped at 300 UTF-8 bytes; null when absent. |
-| `stages` | Six summaries in pipeline order: `stage`, `outcome`, `summary`. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
+| `stages` | Stored output steps in their recorded order: plain-string `stage` and `outcome`, and `summary`. Missing steps are absent; the count is bounded by the 32 KiB record limit. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
 | `evidence` | Typed facts from stored output stage `details`, described below; null without output. |
 | `error` | Always null in records. API results retain the stored fixed `audit_failed`, `interrupted` or `cancelled` code and message. |
 | `notice` | The fixed machine-triage notice, unchanged. No verdict, including `POSSIBLE_CENSORSHIP`, is a finding of censorship; a person decides on independent evidence. |
@@ -98,10 +98,9 @@ Classification retains at most five subject tags. A cut text ends with `…`.
 A typical result is a few KB. The article URL is at most 8,192 UTF-8 bytes;
 submission validation rejects longer URLs with 422. The store accepts unbounded archive
 identities, so results cap each of `article.ref` and `article.archive_id` at 512 UTF-8
-bytes, refusing longer identities with `too_large` rather than cutting them. Together,
-the URL, both identities, findings, six summaries, gist, twelve tag fields (five topics
-and a genre), sixteen evidence URLs and five reasons allow at most 23,548 content bytes.
-JSON escaping and metadata add overhead; `build_result` enforces the hard
+bytes, refusing longer identities with `too_large` rather than cutting them.
+Each recorded step adds its name, outcome and bounded summary; there is no fixed
+step-count limit. JSON escaping and metadata add overhead; `build_result` enforces the hard
 `RESULT_MAX_BYTES` limit of **32,768 UTF-8 JSON bytes** on every outgoing result and
 record. Oversized older rows are withheld with `too_large`.
 
@@ -200,11 +199,13 @@ bytes already held in permanent storage.
 
 ## Versioning
 
-Version 2 is a new major contract. Version 2.1 adds the required `experimental` and
-`needs_human_check` fields; no 2.0 record was ever posted, so the v2 schema file describes
-2.1 only. Before any 2.1 record was posted, records were narrowed to succeeded runs:
-`run.status` is always `succeeded`, `error` always null, and `verdict` a real
-verdict (neither null nor `AUDIT_FAILED`). The API result remains nullable.
+Version 2 is a new major contract. Version 2.1 added the required `experimental`
+and `needs_human_check` fields. Version 2.2 keeps the saved output's steps in order,
+accepts plain-string step names and outcomes, and removes the fixed step-count limit.
+No record was ever posted, so the v2 schema file describes 2.2 only and keeps its
+v2 filename and `$id`. Records are limited to succeeded runs: `run.status` is always
+`succeeded`, `error` always null, and `verdict` a real verdict (neither null nor
+`AUDIT_FAILED`). The API result remains nullable.
 The schema also encodes the `needs_human_check` rule. Version 1 was never posted and is removed outright;
 there is no compatibility serializer or parallel old schema. A future major change that
 removes or changes fields needs a new schema file and `$id`. A minor change can add

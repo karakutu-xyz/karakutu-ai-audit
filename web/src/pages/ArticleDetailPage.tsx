@@ -34,11 +34,11 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
   const run = detail.data?.id === latest?.id ? detail.data : null;
   const summary = run?.summary ?? latest?.summary;
   const running = !!latest && pending(run?.status ?? latest.status);
-  const recorded = run?.steps.length ?? summary?.steps.filter(
-    (step) => !["pending", "running"].includes(step.status),
-  ).length ?? 0;
-  const progress = Math.min(recorded + 1, 6);
-  const done = Math.min(recorded, 6);
+  const steps = summary?.steps ?? [];
+  const total = steps.length;
+  const done = steps.filter((step) => !["pending", "running"].includes(step.status)).length;
+  const active = steps.findIndex((step) => step.status === "running");
+  const progress = active >= 0 ? active + 1 : Math.min(done + 1, total);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const controller = useRef<AbortController | null>(null);
@@ -145,8 +145,12 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                 {running ? (
                   <>
                     <h2 className="verdict-headline">Audit in progress</h2>
-                    <p role="status">Step {progress} of 6 · {humanize(latest.status)}</p>
-                    <progress aria-label="Audit progress" max={6} value={done} />
+                    <p role="status">
+                      {total > 0 && `Step ${progress} of ${total} · `}
+                      {humanize(latest.status)}
+                    </p>
+                    {total > 0 && <progress aria-label="Audit progress"
+                      max={total} value={done} />}
                   </>
                 ) : summary ? (
                   <>
@@ -203,7 +207,8 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
             <button className="button primary article-audit-button"
               disabled={running || submitting}
               onClick={startAudit}>
-              {running ? `Audit running · step ${progress} of 6`
+              {running ? total > 0 ? `Audit running · step ${progress} of ${total}`
+                : "Audit running"
                 : submitting ? "Starting audit…"
                   : latest ? "Re-run audit" : "Run first audit"}
             </button>

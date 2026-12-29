@@ -164,7 +164,7 @@ async def test_real_engine_record_excludes_private_payloads(tmp_path, validator)
     assert record["record_id"] == run["id"] + ".r0"
     assert record["lineage"] == {"kind": "initial"}
     assert record["schema"] == "karakutu-ai-audit/audit-result"
-    assert record["schema_version"] == "2.1"
+    assert record["schema_version"] == "2.2"
     assert record["notice"] == NOTICE
     assert record["verdict"] == run["output"]["verdict"]
     assert record["findings"] == run["output"]["findings"]
@@ -594,6 +594,7 @@ async def test_result_checks_serialized_size_after_json_escaping(finished_run):
 
 
 async def test_legacy_and_lean_step_inputs_have_identical_projections(finished_run):
+    from audit.provenance import STEPS
     from audit.run_summary import summarize_run
     from audit.schemas import RunStep
 
@@ -608,7 +609,7 @@ async def test_legacy_and_lean_step_inputs_have_identical_projections(finished_r
         RunStep.model_validate(step)
     assert build_result(legacy) == build_result(lean)
     assert build_record(legacy, workflow) == build_record(lean, workflow)
-    assert summarize_run(legacy) == summarize_run(lean)
+    assert summarize_run(legacy, STEPS) == summarize_run(lean, STEPS)
 
 
 @pytest.mark.parametrize("verdict,flags,expected", [

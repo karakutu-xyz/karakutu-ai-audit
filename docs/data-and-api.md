@@ -740,9 +740,11 @@ dropped, and the next detail read fetches again.
 
 Both run detail/export and article run history compute `summary` on read, never
 persist it. `RunStory` contains verdict, fixed verdict label/headline, up to three
-short factual flag sentences, six step lines in engine order, failed/skipped titles
-and a human-review note. Long findings are available separately and are never pasted
-into the summary. Step lines retain stored explanations (at most 500 characters,
+short factual flag sentences, step lines, failed/skipped titles and a human-review
+note. Step names, titles and order come from the workflow saved with the run; a
+recorded step it does not name follows with a readable name, and a workflow without a
+step list leaves just the recorded steps. Long findings are available separately and
+are never pasted into the summary. Step lines retain stored explanations (at most 500 characters,
 including an ellipsis when truncated), stored skip reasons, outcomes and execution
 status; a running audit marks the next unrecorded step running and subsequent steps
 pending. Queued runs have pending steps. Failed executions without a verdict receive
