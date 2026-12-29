@@ -937,6 +937,12 @@ class Store:
         result["reactions"] = [self._reaction(item) for item in reactions]
         return result
 
+    @staticmethod
+    def _workflow_steps(session: Session, workflow_id: str) -> list[dict]:
+        """The step list saved with a workflow, without loading its large source snapshot."""
+        return session.scalar(select(Workflow.snapshot["definition"]["steps"]).where(
+            Workflow.id == workflow_id)) or []
+
     def run(self, run_id: str) -> dict | None:
         with Session(self.engine) as session:
             row = session.get(Run, run_id)
@@ -947,7 +953,7 @@ class Store:
                 select(ArticleRow.archive_id).where(ArticleRow.ref == row.article_ref)
             ) if row.article_ref else None
             from audit.run_summary import summarize_run
-            result["summary"] = summarize_run(result)
+            result["summary"] = summarize_run(result, self._workflow_steps(session, row.workflow_id))
             return result
 
     def previous_record_run_id(self, run: dict) -> str | None:
@@ -1099,11 +1105,15 @@ class Store:
             summary["removed_at"] = readable_removed_at(summary["removed_at"])
             runs = session.scalars(select(Run).where(Run.article_ref == ref)
                                    .order_by(Run.created_at.desc(), Run.id.desc())).all()
+            workflow_steps = {workflow_id: self._workflow_steps(session, workflow_id)
+                              for workflow_id in {row.workflow_id for row in runs}}
             history = []
             for row in runs:
                 values = {key: getattr(row, key) for key in ("id", "status", "verdict", "created_at",
                           "finished_at", "origin", "category", "workflow_id", "label")}
-                values["summary"] = summarize_run({**values, "steps": row.steps, "output": row.output})
+                values["summary"] = summarize_run(
+                    {**values, "steps": row.steps, "output": row.output},
+                    workflow_steps[row.workflow_id])
                 history.append(values)
             return {**summary, **{key: getattr(article, key) for key in
                     ("content", "language", "archive_id", "snapshot")}, "runs": history}

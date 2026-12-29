@@ -467,8 +467,9 @@ async def test_external_task_cancellation_records_in_progress_stage(monkeypatch)
         await engine.close()
     assert seen[0]['status'] == 'failed'
     assert seen[0]['model_calls'][0]['raw_completion']['message'] == 'in progress'
+    from audit.provenance import STEPS
     from audit.run_summary import summarize_run
-    story = summarize_run({"status": "cancelled", "steps": seen})
+    story = summarize_run({"status": "cancelled", "steps": seen}, STEPS)
     assert seen[0]["output"]["details"]["error_type"] == "CancelledError"
     assert story["steps"][0]["status"] == "stopped"
     # A person stopped the run; the stored step and the story must not blame the model.

@@ -530,8 +530,9 @@ components:
           type: array
         short_circuited_at:
           anyOf:
-          - $ref: '#/components/schemas/StageName'
+          - type: string
           - type: "null"
+          title: Short Circuited At
         stages:
           items:
             $ref: '#/components/schemas/StageResult'
@@ -612,13 +613,12 @@ components:
           title: Schema
           type: string
         schema_version:
-          const: "2.1"
+          const: "2.2"
           title: Schema Version
           type: string
         stages:
           items:
             $ref: '#/components/schemas/StageSummary'
-          maxItems: 6
           title: Stages
           type: array
         verdict:
@@ -2086,7 +2086,8 @@ components:
           title: Model Calls
           type: array
         name:
-          $ref: '#/components/schemas/StageName'
+          title: Name
+          type: string
         output:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -2413,7 +2414,7 @@ components:
       title: ServiceStatus
       type: object
     StageName:
-      description: The six steps, in pipeline order (AuditResponse.stages is always this order).
+      description: The six steps executed by the current audit pipeline, in order.
       enum:
       - classification
       - similarity
@@ -2422,13 +2423,6 @@ components:
       - source
       - web_search
       title: StageName
-      type: string
-    StageOutcome:
-      enum:
-      - pass
-      - fail
-      - inconclusive
-      title: StageOutcome
       type: string
     StageResult:
       properties:
@@ -2447,13 +2441,15 @@ components:
           title: Explanation
           type: string
         outcome:
-          $ref: '#/components/schemas/StageOutcome'
+          title: Outcome
+          type: string
         skipped:
           default: false
           title: Skipped
           type: boolean
         stage:
-          $ref: '#/components/schemas/StageName'
+          title: Stage
+          type: string
       required:
       - stage
       - outcome
@@ -2464,9 +2460,11 @@ components:
       additionalProperties: false
       properties:
         outcome:
-          $ref: '#/components/schemas/StageOutcome'
+          title: Outcome
+          type: string
         stage:
-          $ref: '#/components/schemas/StageName'
+          title: Stage
+          type: string
         summary:
           maxLength: 300
           title: Summary
@@ -2485,14 +2483,11 @@ components:
           - type: "null"
           title: Line
         name:
-          $ref: '#/components/schemas/StageName'
+          title: Name
+          type: string
         outcome:
           anyOf:
-          - enum:
-            - pass
-            - fail
-            - inconclusive
-            type: string
+          - type: string
           - type: "null"
           title: Outcome
         status:
@@ -2573,8 +2568,8 @@ components:
             maxItems: 2
             minItems: 2
             prefixItems:
-            - $ref: '#/components/schemas/StageName'
-            - $ref: '#/components/schemas/StageName'
+            - type: string
+            - type: string
             type: array
           title: Edges
           type: array
@@ -2668,7 +2663,8 @@ components:
           title: Description
           type: string
         name:
-          $ref: '#/components/schemas/StageName'
+          title: Name
+          type: string
         title:
           title: Title
           type: string

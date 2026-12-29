@@ -305,16 +305,9 @@ export type ArticleStatus =
   | "cancelled";
 export type Verdict = (typeof verdictValues)[number];
 export const VERDICTS: readonly string[] = verdictValues;
-export type StageName =
-  | "classification"
-  | "similarity"
-  | "relevance"
-  | "related_removals"
-  | "source"
-  | "web_search";
 
 export interface StepLine {
-  name: StageName;
+  name: string;
   title: string;
   status:
     | "completed"
@@ -323,7 +316,7 @@ export interface StepLine {
     | "pending"
     | "running"
     | "stopped";
-  outcome: "pass" | "fail" | "inconclusive" | null;
+  outcome: string | null;
   line: string | null;
 }
 
@@ -438,7 +431,7 @@ export interface ResultEvidence {
 
 export interface AuditResult {
   schema: "karakutu-ai-audit/audit-result";
-  schema_version: "2.1";
+  schema_version: "2.2";
   record_id: string | null;
   lineage: ResultLineage | null;
   article: { ref: string | null; archive_id: string | null;
@@ -451,7 +444,7 @@ export interface AuditResult {
   needs_human_check: boolean;
   findings: string | null;
   classification: ResultClassification | null;
-  stages: { stage: StageName; outcome: "pass" | "fail" | "inconclusive";
+  stages: { stage: string; outcome: string;
     summary: string }[];
   evidence: ResultEvidence | null;
   error: {

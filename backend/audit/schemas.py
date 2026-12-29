@@ -246,7 +246,7 @@ class ServiceStatus(BaseModel):
 
 
 class WorkflowStep(BaseModel):
-    name: StageName
+    name: str
     title: str
     description: str
 
@@ -263,7 +263,7 @@ class WorkflowDefinition(BaseModel):
     prompts: dict[str, str] = Field(default_factory=dict)
     format_version: int
     steps: list[WorkflowStep]
-    edges: list[tuple[StageName, StageName]]
+    edges: list[tuple[str, str]]
     settings: dict[str, JsonValue]
     sources: dict[str, str]
     dependencies: dict[str, str]
@@ -306,7 +306,7 @@ class RunSummary(BaseModel):
 
 class RunStep(BaseModel):
     """One durable node record, including flexible exact model and evidence I/O."""
-    name: StageName
+    name: str
     status: Literal["completed", "failed", "skipped"]
     input: dict[str, JsonValue]
     output: dict[str, JsonValue]
@@ -322,10 +322,10 @@ class RunError(BaseModel):
 
 
 class StepLine(BaseModel):
-    name: StageName
+    name: str
     title: str
     status: Literal["completed", "failed", "skipped", "pending", "running", "stopped"]
-    outcome: Literal["pass", "fail", "inconclusive"] | None
+    outcome: str | None
     line: str | None
 
 

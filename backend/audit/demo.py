@@ -194,7 +194,7 @@ class _Trace:
     state: dict = field(default_factory=dict)
 
     def add(self, result: StageResult, *, calls=(), evidence=(), extra=None):
-        name = result.stage.value
+        name = result.stage
         assert name == NAMES[len(self.steps)]
         catalog = ConceptCatalog.from_json(extra['catalog']) if extra else None
         context = SimpleNamespace(synthetic=False, catalog=catalog,

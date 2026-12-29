@@ -213,7 +213,7 @@ const baseRun = {
 
 function resultFixture(run = baseRun) {
   return {
-    schema: "karakutu-ai-audit/audit-result", schema_version: "2.1",
+    schema: "karakutu-ai-audit/audit-result", schema_version: "2.2",
     record_id: null, lineage: null,
     article: { ref: "ref_fictional", archive_id: null,
       url: "https://news.example/fictional", content_sha256: "a".repeat(64) },
@@ -440,21 +440,14 @@ test("run detail presents ordered, collapsed exact records and restores its ledg
     1,
   );
   let previous = -1;
-  for (const title of [
-    "Classify",
-    "Find a moved copy",
-    "Screen public interest",
-    "Check related removals",
-    "Verify the source",
-    "Find independent evidence",
-  ]) {
+  for (const title of ["Similarity", "Classification"]) {
     const position = html.indexOf(title);
     assert.ok(position > previous);
     previous = position;
   }
   assert.ok(html.includes('aria-expanded="false"'));
   assert.ok(html.includes('aria-controls="step-similarity"'));
-  assert.ok(html.includes('aria-label="Find a moved copy"'));
+  assert.ok(html.includes('aria-label="Similarity"'));
   assert.ok(html.includes('id="step-similarity" hidden=""'));
   assert.ok(!html.includes("<summary>Exact input JSON</summary>"));
   assert.ok(!html.includes("<summary>Exact output JSON</summary>"));
@@ -1993,7 +1986,7 @@ function articleDetailHarness(initial = fictionalArticle()) {
   };
 }
 
-test("cancelled runs have a neutral status, no verdict and pending steps", () => {
+test("cancelled runs have a neutral status and no invented steps or verdict", () => {
   const { RunsPage } = load(path.join(root, "pages/RunsPage.tsx"));
   const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
   const cancelled = {
@@ -2018,7 +2011,7 @@ test("cancelled runs have a neutral status, no verdict and pending steps", () =>
   assert.ok(html.includes("Stopped by a person"));
   assert.ok(html.includes("This is not a result"));
   assert.ok(html.includes('class="chip status-chip">Cancelled'));
-  assert.equal((html.match(/>Pending</g) ?? []).length, 6);
+  assert.equal((html.match(/>Pending</g) ?? []).length, 0);
   assert.ok(!html.includes("Pending verdict"));
   assert.ok(!html.includes('class="chip verdict-'));
   assert.ok(!html.includes("Expected verdict:"));
@@ -2246,7 +2239,8 @@ test("article view shows first audit, re-run, running progress and one review no
     ] }) }], run_count: 1 }));
   html = harness.render();
   assert.ok(html.includes("Audit in progress"));
-  assert.ok(html.includes("Audit running · step 2 of 6"));
+  assert.ok(html.includes("Audit running · step 2 of 2"));
+  assert.ok(html.includes('max="2" value="1"'));
   assert.ok(html.includes('disabled=""'));
   harness.unmount();
 });
@@ -2508,7 +2502,9 @@ test("article POST presents the accepted run immediately and preserves history",
   assert.equal(harness.article.runs[1].id, old.id);
   assert.equal(harness.article.run_count, 2);
   assert.equal(harness.refreshes, 1);
-  assert.ok(html.includes("Audit running · step 1 of 6"));
+  assert.ok(html.includes("Audit running"));
+  assert.ok(!html.includes("Audit running · step"));
+  assert.ok(!html.includes("<progress"));
   harness.unmount();
 });
 
@@ -2836,7 +2832,7 @@ test("cancelled detail shows neutral stopped steps while exact history stays fai
       summary: {
         verdict_label: "Stopped by a person",
         headline: "A person stopped this audit before it finished. This is not a result.",
-        steps: [{ name: "classification", status: "stopped" }],
+        steps: [{ name: "classification", title: "Classify", status: "stopped" }],
       },
     },
     error: "", refresh() {},
@@ -2846,8 +2842,30 @@ test("cancelled detail shows neutral stopped steps while exact history stays fai
   assert.ok(html.includes('class="chip status-chip">Stopped'));
   assert.ok(!html.includes("verdict-failure"));
   assert.ok(!html.includes('class="chip verdict-'));
-  assert.equal((html.match(/>Pending</g) ?? []).length, 5);
+  assert.equal((html.match(/>Pending</g) ?? []).length, 0);
   assert.equal(step.status, "failed");
+});
+
+test("step table uses only the saved summary's steps, titles and order", () => {
+  const { StepTable } = load(path.join(root, "features/steps/StepTable.tsx"));
+  const steps = [
+    { name: "web_search", title: "Find independent evidence", outcome: "pass" },
+    { name: "photo_check", title: "Compare photos", outcome: "match" },
+    { name: "classification", title: "Classify", outcome: "pass" },
+  ].map((step) => ({ ...step, status: "completed", line: "Fictional check." }));
+  const run = { status: "succeeded", summary: fictionalStory({ steps }),
+    steps: [...steps].reverse().map(({ name, outcome }) => ({
+      name, status: "completed", output: { outcome }, input: {},
+      duration_ms: 1, model_calls: [], evidence: [],
+    })) };
+  const html = render(StepTable, { run });
+  const titles = [...html.matchAll(/class="step-toggle"[^>]*aria-label="([^"]+)"/g)]
+    .map((match) => match[1]);
+  assert.deepEqual(titles, steps.map((step) => step.title));
+  assert.equal((html.match(/scope="row"/g) ?? []).length, 3);
+  assert.equal((html.match(/>Completed</g) ?? []).length, 3);
+  assert.ok(!/waiting|pending/i.test(html));
+  assert.ok(html.includes('id="step-photo_check"'));
 });
 
 test("step input accepts saved shapes beside exact system and user messages", () => {

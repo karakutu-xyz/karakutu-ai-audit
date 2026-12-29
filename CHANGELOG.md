@@ -15,6 +15,8 @@
   restart, and an outage uses no retry attempt and does not count toward the failure
   streak. If the database is still down when the service stops, a run that was `running`
   uses one attempt at the next start, as before.
+- Keep saved runs readable with their own workflow steps, titles and order; audit
+  record 2.2 preserves recorded steps and accepts historical names and outcomes.
 
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with

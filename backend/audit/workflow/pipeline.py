@@ -34,9 +34,6 @@ from audit.workflow.similarity import SimilarCandidate, SimilarityEvidence
 from audit.workflow.web_search import candidate_counts, search_failure_note
 
 
-ORDER = [StageName.CLASSIFICATION, StageName.SIMILARITY, StageName.RELEVANCE,
-         StageName.RELATED_REMOVALS, StageName.SOURCE, StageName.WEB_SEARCH]
-
 # Share of the removed text (old_in_new) a measured same-publisher copy must hold
 # for LIKELY_MOVED at the low-interest exit; starting value, to be set from the benchmark.
 LOW_INTEREST_RELOCATION_FLOOR = 0.50

@@ -108,15 +108,14 @@ Either way the workflow fingerprint changes. A prompt change changes verdicts, s
 benchmark before and after and say what moved. Prompt examples must be made up. The full
 procedure is in [Change a prompt or rule](workflow.md#change-a-prompt-or-rule).
 
-## Add a workflow step
+## Add, rename or remove a workflow step
 
 Steps are wired in several places. Follow an existing step such as `relevance` and change:
 
 1. A new module in [`backend/audit/workflow/`](../backend/audit/workflow) with a `run`
    function that returns its evidence.
 2. The step name: `StageName` in [`domain.py`](../backend/audit/domain.py#L42), `NAMES` and the
-   `_execute` branch in [`engine.py`](../backend/audit/engine.py#L259), `ORDER` in
-   [`pipeline.py`](../backend/audit/workflow/pipeline.py#L27), and `STEPS` in
+   `_execute` branch in [`engine.py`](../backend/audit/engine.py#L259), and `STEPS` in
    [`provenance.py`](../backend/audit/provenance.py).
 3. If the step calls a model: its prompt in `prompts.py` and `prompt_registry.py`, its agent in
    [`agents.py`](../backend/audit/workflow/agents.py), its name in `MODEL_STEPS` in
@@ -130,7 +129,9 @@ Steps are wired in several places. Follow an existing step such as `relevance` a
    demo run.
 6. Tests in `test_workflow_engine.py` and `test_demo_seed.py`, and the step table in [the workflow guide](workflow.md).
 
-The UI draws steps from the run data, so it usually needs no change.
+Saved runs keep the names, titles and order of the workflow saved with them, so
+nothing in the UI or API models needs a change. `STEPS` in `provenance.py` is the
+only place with titles. A step with its own evidence lines needs `evidenceSummary.ts`.
 
 ## Change the API or the database
 
