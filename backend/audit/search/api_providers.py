@@ -187,7 +187,9 @@ class BraveSearchProvider(APISearchProvider):
         if not isinstance(payload, dict):
             return None
         if payload.get('type') == 'ErrorResponse' or payload.get('error'):
-            raise ProviderError  # Brave's error body, whatever status carried it.
+            # The documented error shape is never an empty answer. Errors are documented with
+            # other statuses only; this is a safe reading, not an observed answer.
+            raise ProviderError
         if 'web' not in payload:
             return []  # Brave omits this entire section when nothing matched.
         web = payload['web']
