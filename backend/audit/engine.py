@@ -1,6 +1,7 @@
 """Six-node LangGraph audit, with explicit evidence and model-call provenance."""
 import time
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, TypedDict
 from urllib.parse import urlsplit, urlunsplit
@@ -12,7 +13,9 @@ from openai import AsyncOpenAI
 
 from audit import evidence, step_inputs
 from audit.config import MODEL_STEPS
-from audit.domain import AuditRequest, AuditResponse, StageResult, StageName, StageOutcome, AuditFlag
+from audit.domain import (
+    AuditRequest, AuditResponse, StageResult, StageName, StageOutcome, AuditFlag, Verdict,
+)
 from audit.model import trace
 from audit.jsonsafe import json_safe
 from audit.clients.karakutu import KarakutuClient
@@ -46,6 +49,27 @@ class State(TypedDict, total=False):
     failure: Any
     short_circuit: Any
     low_interest: Any
+
+
+def usable_reply(call):
+    """True when a recorded model reply parsed and answered at least one requested field."""
+    parsed = call['parsed_output']
+    if call['error_type'] is not None or parsed is None:
+        return False
+    if isinstance(parsed, str):
+        return True
+    # Fields with defaults also accept `{}` or an unrelated object: read what was sent.
+    sent = json.loads(call['raw_completion']['choices'][0]['message']['content'])
+    return not parsed.keys().isdisjoint(sent)
+
+
+def model_gave_nothing(state):
+    """True when the run called the model and no reply was usable."""
+    # Related removals asks for plain text, so only that step can tell a usable reply.
+    rejected = getattr(state.get('related'), 'model_failed', False)
+    usable = [usable_reply(call) and not (rejected and step['name'] == 'related_removals')
+              for step in state['steps'] for call in step['model_calls']]
+    return bool(usable) and not any(usable)
 
 
 def safe_endpoint(value):
@@ -387,25 +411,23 @@ class AuditEngine:
                 raise asyncio.CancelledError() from None
         stages = state['stage_results']
         cls = state.get('classification')
-        if state.get('failure'):
-            response = pipeline._audit_failed(state['failure'], stages=stages, classification=cls)
-            if state.get('related') and state['related'].kept_unchecked:
-                response.findings += (
-                    " The public-interest screen had judged this article out of scope, but the "
-                    f"related-removals check could not run ({state['related'].reason}), so the "
-                    "article had stayed in the audit.")
-        elif state.get('low_interest'):
+        failure = state.get('failure')
+        if not failure and state.get('low_interest'):
             response = pipeline._low_interest_response(
                 state['similarity'], state['relevance'], state['related'],
                 stages=stages, classification=cls,
             )
-        else:
+        elif not failure:
             web = state['web']
             src = state.get('source')
             if src and src.dead_source and not any(normalize_url(d.url) == normalize_url(src.dead_source.url) for d in web.dead_same_story):
                 web.dead_same_story.insert(0, src.dead_source)
             verdict, findings = pipeline._decide(web)
             flags = state['flags']
+            # A confirmed flag needs a person, and a failed run would hide it.
+            if verdict == Verdict.INCONCLUSIVE and not flags and model_gave_nothing(state):
+                failure = (web_search.search_failure_note(web)
+                           + 'The analysis model gave no usable answer')
             if AuditFlag.SOURCE_DEAD in flags:
                 who = f' ({src.source_name})' if src.source_name else ''
                 findings += f" RED FLAG (SOURCE_DEAD): the source this article itself credits{who}, {src.dead_source.url}, answers {src.dead_source.reason.replace('cited source — ', '')} — the origin copy of the story is gone too. This is a pointer for a human reviewer, not a finding of censorship."
@@ -420,4 +442,11 @@ class AuditEngine:
                     f"({state['related'].reason}), so the article stayed in the audit."
                 )
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
+        if failure:
+            response = pipeline._audit_failed(failure, stages=stages, classification=cls)
+            if state.get('related') and state['related'].kept_unchecked:
+                response.findings += (
+                    " The public-interest screen had judged this article out of scope, but the "
+                    f"related-removals check could not run ({state['related'].reason}), so the "
+                    "article had stayed in the audit.")
         return {'response':dump(response), 'steps':state['steps'], 'model':{'name':self.public_config['model_name'], 'enabled':not self.synthetic}, 'synthetic':self.synthetic}

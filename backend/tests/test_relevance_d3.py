@@ -549,7 +549,9 @@ async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
         result = await engine.run(AuditRequest(removed_article=ARTICLE))
     finally:
         await engine.close()
-    assert result["response"]["verdict"] == "INCONCLUSIVE"
+    # Relevance is the only step here that calls the model: without its answer there is none.
+    assert result["response"]["verdict"] == (
+        "AUDIT_FAILED" if mode in {"model_error", "invalid_json"} else "INCONCLUSIVE")
     assert reached == ["source", "web_search"]
     assert all(step["status"] == "completed" for step in result["steps"])
     step = result["steps"][2]
