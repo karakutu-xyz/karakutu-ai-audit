@@ -130,7 +130,8 @@ class APISearchProvider(BaseSearchProvider):
                                                  ) as response:
                             if response.status_code in {401, 403, 429}:
                                 self._pacing.refused(response.headers.get('Retry-After')
-                                                     if response.status_code == 429 else None)
+                                                     if response.status_code == 429 else None,
+                                                     memory)
                                 return fail('HTTPStatusError', 'rejected', remember=True)
                             response.raise_for_status()
                             body = await self._read_body(response)
@@ -148,18 +149,19 @@ class APISearchProvider(BaseSearchProvider):
                 record_results(event, results, retains_results=False)
                 return results, False
         except Exception as exc:
-            # Query-specific 4xx responses still mark health refused and count toward
-            # the breaker, but later queries in this audit may try again.
+            # Query-specific 4xx responses still mark health refused, but later queries in
+            # this audit may try again. An audit counts once toward the breaker: one article
+            # with refused queries must not stop the search for every other audit.
             if (isinstance(exc, httpx.HTTPStatusError)
                     and 400 <= exc.response.status_code < 500):
-                self._pacing.refused(None)
+                self._pacing.refused(None, memory)
                 return fail(type(exc).__name__, 'rejected')
             if isinstance(exc, ProviderError):
-                self._pacing.refused(None)
+                self._pacing.refused(None, memory)
             else:
                 # Non-refusal failures break the consecutive-refusal streak;
                 # only successful answers clear all breaker state.
-                self._pacing.refusals = 0
+                self._pacing.end_streak()
             # Exception messages/HTTP request URLs can contain Mojeek's API key.
             return fail(type(exc).__name__,
                         'unreachable' if isinstance(exc, (httpx.TransportError, TimeoutError))
@@ -184,6 +186,8 @@ class BraveSearchProvider(APISearchProvider):
     def _hits(self, payload):
         if not isinstance(payload, dict):
             return None
+        if payload.get('type') == 'ErrorResponse' or payload.get('error'):
+            raise ProviderError  # Brave's error body, whatever status carried it.
         if 'web' not in payload:
             return []  # Brave omits this entire section when nothing matched.
         web = payload['web']
