@@ -66,6 +66,7 @@ def test_summary_uses_saved_steps_and_appends_recorded_steps(saved_run):
     assert run == original
     # Output-only older runs keep the same names, titles and status.
     assert_story(summarize_run({**run, "steps": []}, STEPS))
+    assert_story(summarize_run({**run, "steps": run["steps"][:2]}, STEPS))
     # Without a saved step list, the run's own records name the steps, in their order.
     assert [(step["name"], step["title"]) for step in summarize_run(run, [])["steps"]] == [
         ("classification", "Classification"), ("photo_check", "Photo check"),

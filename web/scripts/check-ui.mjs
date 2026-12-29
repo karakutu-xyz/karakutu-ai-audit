@@ -2242,6 +2242,12 @@ test("article view shows first audit, re-run, running progress and one review no
   assert.ok(html.includes("Audit running · step 2 of 2"));
   assert.ok(html.includes('max="2" value="1"'));
   assert.ok(html.includes('disabled=""'));
+  // The number is the running step's place, also when a later one is already recorded.
+  harness.setArticle(fictionalArticle({ runs: [{ ...latest,
+    status: "running", summary: fictionalStory({ steps: [
+      { ...summary.steps[1], status: "running" }, ...summary.steps.slice(0, 1),
+    ] }) }], run_count: 1 }));
+  assert.ok(harness.render().includes("Audit running · step 1 of 2"));
   harness.unmount();
 });
 

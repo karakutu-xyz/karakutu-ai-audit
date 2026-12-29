@@ -37,7 +37,7 @@ def summarize_run(run: dict, workflow_steps: list[dict]) -> dict:
     # A recorded step its workflow does not name still appears, after the named ones.
     named = {spec["name"] for spec in workflow_steps}
     unnamed = [{"name": name, "title": name.replace("_", " ").capitalize()}
-               for name in recorded or stages if name not in named]
+               for name in dict.fromkeys([*recorded, *stages]) if name not in named]
     for spec in [*workflow_steps, *unnamed]:
         record = recorded.get(spec["name"])
         stage = record.get("output", {}) if record else stages.get(spec["name"], {})

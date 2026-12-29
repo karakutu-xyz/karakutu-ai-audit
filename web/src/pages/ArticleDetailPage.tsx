@@ -34,12 +34,11 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
   const run = detail.data?.id === latest?.id ? detail.data : null;
   const summary = run?.summary ?? latest?.summary;
   const running = !!latest && pending(run?.status ?? latest.status);
-  const recorded = run?.steps.length ?? summary?.steps.filter(
-    (step) => !["pending", "running"].includes(step.status),
-  ).length ?? 0;
-  const total = summary?.steps.length ?? 0;
-  const progress = Math.min(recorded + 1, total);
-  const done = Math.min(recorded, total);
+  const steps = summary?.steps ?? [];
+  const total = steps.length;
+  const done = steps.filter((step) => !["pending", "running"].includes(step.status)).length;
+  const active = steps.findIndex((step) => step.status === "running");
+  const progress = active >= 0 ? active + 1 : Math.min(done + 1, total);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const controller = useRef<AbortController | null>(null);
