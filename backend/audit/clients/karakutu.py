@@ -317,7 +317,7 @@ class KarakutuClient:
         negotiated = self.audit_contract
         contract = negotiated or ('legacy' if statuses else 'current')
         partitions = iter(statuses if contract == 'legacy' else AUDIT_TABS)
-        seen_audits = set()
+        seen_audits = {}  # audit id -> its rows so far
         first_request = True
         while (partition := next(partitions, None)) is not None:
             status = partition if contract == 'legacy' else None
@@ -454,18 +454,17 @@ class KarakutuClient:
                         'publish_date': art.get('publish_date'),
                     }
                     if isinstance(audit_id, (str, int, float)):
-                        if audit_id in seen_audits:
-                            # A different later observation that is censored shows
-                            # that the list changed while it was read.
-                            if row['decision'] == 'censored':
-                                for first in rows:
-                                    if first['audit_id'] == audit_id and any(
-                                            first[k] != row[k] for k in
-                                            ('decision', 'article_id', 'title', 'url')):
-                                        first['censored_later'] = True
-                            if contract == 'current':
-                                continue  # the first observation stays
-                        seen_audits.add(audit_id)
+                        earlier = seen_audits.setdefault(audit_id, [])
+                        # A different later observation that is censored shows that
+                        # the list changed while it was read.
+                        if row['decision'] == 'censored':
+                            for first in earlier:
+                                if any(first[k] != row[k] for k in
+                                       ('decision', 'article_id', 'title', 'url')):
+                                    first['censored_later'] = True
+                        if earlier and contract == 'current':
+                            continue  # the first observation stays
+                        earlier.append(row)
                     rows.append(row)
                 if len(items) < 100:
                     if contract == 'current' and (
