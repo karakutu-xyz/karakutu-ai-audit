@@ -33,6 +33,7 @@ from audit.config import database_backend
 from audit.domain import ALERT_VERDICTS, needs_human_check
 from audit.retries import retry_due, retry_state
 from audit.record import record_refusal
+from audit.schemas import WorkflowStep
 
 
 def storage_unavailable(error) -> bool:
@@ -939,9 +940,13 @@ class Store:
 
     @staticmethod
     def _workflow_steps(session: Session, workflow_id: str) -> list[dict]:
-        """The step list saved with a workflow, without loading its large source snapshot."""
-        return session.scalar(select(Workflow.snapshot["definition"]["steps"]).where(
-            Workflow.id == workflow_id)) or []
+        """The step list saved with a workflow; empty when it is missing or unreadable."""
+        try:
+            snapshot = session.scalar(select(Workflow.snapshot).where(Workflow.id == workflow_id))
+            return [WorkflowStep.model_validate(step).model_dump()
+                    for step in snapshot["definition"]["steps"]]
+        except (KeyError, TypeError, ValueError):  # ValidationError is a ValueError.
+            return []
 
     def run(self, run_id: str) -> dict | None:
         with Session(self.engine) as session:

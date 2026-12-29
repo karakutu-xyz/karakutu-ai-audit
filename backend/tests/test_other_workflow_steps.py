@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 import pytest
+from sqlalchemy import text
 
 from audit.api import create_app
 from audit.db import Store
@@ -92,6 +93,21 @@ def test_saved_story_routes_keep_workflow_titles_and_order(saved_run, route):
         assert [stage["stage"] for stage in body["output"]["stages"]] == RECORDED
         assert body["output"]["stages"][1]["outcome"] == "match"
         assert_story(body["summary"])
+
+
+@pytest.mark.parametrize("snapshot", [
+    "{broken", "null", "{}", '{"definition": {"steps": null}}', '{"definition": {"steps": [{}]}}',
+    '{"definition": {"steps": [{"name": [], "title": "Test", "description": ""}]}}'])
+def test_story_falls_back_when_the_saved_workflow_is_damaged(saved_run, snapshot):
+    client, run, workflow = saved_run
+    with client.app.state.store.engine.begin() as connection:
+        connection.execute(text("UPDATE workflows SET snapshot = :snapshot WHERE id = :id"),
+                           {"id": workflow["id"], "snapshot": snapshot})
+    details = client.get(f'/api/runs/{run["id"]}/details')
+    article = client.get(f'/api/articles/{run["article_ref"]}')
+    assert (details.status_code, article.status_code) == (200, 200)
+    for story in (details.json()["summary"], article.json()["runs"][0]["summary"]):
+        assert [step["name"] for step in story["steps"]] == RECORDED
 
 
 def test_list_result_and_saved_workflow_routes(saved_run):
