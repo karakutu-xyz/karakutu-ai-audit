@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Verdict change:** an audit that would end `INCONCLUSIVE` although the model gave no
+  usable answer in the whole run now ends `AUDIT_FAILED`. Before, a model server that
+  listed its model but answered no call could produce a finished inconclusive result when
+  there was no page to compare. This holds for every audit, and such a run creates no
+  record. An automatic one now counts toward the failure streak and is retried on the
+  usual schedule, unless a person already audited the article. `MOVED` and `NOT_REMOVED`
+  are measured without the model and stay as they were; one usable answer or a confirmed
+  flag also keeps the earlier result.
+- Restart automatic audits that a database outage left `queued` or `running` with no
+  task behind them. They no longer fill the automatic batch until the next service
+  restart, and an outage uses no retry attempt and does not count toward the failure
+  streak. If the database is still down when the service stops, a run that was `running`
+  uses one attempt at the next start, as before.
+
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with
   the setting, so `auto_audit_pause_reason` survives a restart. It clears when a

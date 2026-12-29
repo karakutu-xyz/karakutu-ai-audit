@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 import hashlib
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from sqlalchemy import (
     UniqueConstraint, create_engine, event, func, inspect, literal_column, select, update,
 )
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, TimeoutError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, load_only, mapped_column
 from sqlalchemy.pool import QueuePool
@@ -32,6 +33,30 @@ from audit.config import database_backend
 from audit.domain import ALERT_VERDICTS, needs_human_check
 from audit.retries import retry_due, retry_state
 from audit.record import record_refusal
+
+
+def storage_unavailable(error) -> bool:
+    """True when the same statement can work once the database is usable again."""
+    if isinstance(error, TimeoutError):  # No pooled connection became free.
+        return True
+    if not isinstance(error, DBAPIError):
+        return False
+    sqlstate = getattr(error.orig, "sqlstate", None)
+    if sqlstate in {"08P01", "40002"}:
+        # A protocol violation or a broken constraint would only repeat itself.
+        return False
+    if error.connection_invalidated:
+        return True
+    if sqlstate:
+        # Connection, rollback, resources, object in use, operator, system; read-only failover.
+        return sqlstate[:2] in {"08", "40", "53", "55", "57", "58"} or sqlstate == "25006"
+    if not isinstance(error, (OperationalError, InterfaceError)):
+        return False
+    if isinstance(error.orig, sqlite3.Error):
+        # Also operational: a wrong statement (primary code 1) and saved text that is no
+        # UTF-8, which Python reports itself, without a code.
+        return getattr(error.orig, "sqlite_errorcode", 1) & 0xFF != 1
+    return True
 
 
 def now() -> str:
@@ -844,9 +869,9 @@ class Store:
                 ~select(Reaction.id).where(Reaction.run_id == Run.id).exists()))
             return result.rowcount > 0
 
-    def requeue_run(self, run_id: str) -> bool:
+    def requeue_run(self, run_id: str, *, statuses=("queued", "running")) -> bool:
         """Restart active work without changing its captured input or workflow."""
-        return self._update(run_id, status="queued", steps=[], model={},
+        return self._update(run_id, statuses=statuses, status="queued", steps=[], model={},
                             finished_at=None, output=None, verdict=None, flags=None,
                             needs_human_check=False, error=None)
 
@@ -884,6 +909,13 @@ class Store:
             result = session.execute(update(Run).where(
                 Run.id == run_id, Run.status.in_(statuses)).values(**values))
             return result.rowcount > 0
+
+    def unfinished_poll_runs(self) -> list[tuple[str, str]]:
+        """List automatic work eligible for recovery in submission order."""
+        with Session(self.engine) as session:
+            return list(session.execute(select(Run.id, Run.status).where(
+                Run.origin == "poll", Run.status.in_(("queued", "running"))
+            ).order_by(Run.created_at, Run.id)).tuples())
 
     def active_runs(self) -> dict[str, list[str]]:
         result = {"running": [], "queued": []}
