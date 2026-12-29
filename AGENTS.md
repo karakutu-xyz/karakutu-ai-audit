@@ -98,6 +98,7 @@ Run focused tests, then `uv run pytest -q`, `uv run ruff check .`, `npm --prefix
   Epoch changes reset paging; out-of-range offsets replace to the last valid page.
   Retained data shows refresh errors with retry. Reset drafts explicitly on
   service epochs without remounting read views.
-- Expanded steps show Step input beside exact system/user model messages, in two
-  columns from 1000px and stacked below, followed by exact output JSON. Use labelled chevron buttons with `aria-expanded`
-  and `aria-controls`; keep evidence and model calls in disclosures.
+- `AuditSteps` is the only view of an audit's steps, on the article and the run page.
+  It shows the titles, order, status and sentences of the run's own `RunStory` as sent,
+  so a new step type needs no UI change; `evidenceSummary.ts` adds plain evidence lines.
+  Keep evidence, then prompts and raw data, in native disclosures.

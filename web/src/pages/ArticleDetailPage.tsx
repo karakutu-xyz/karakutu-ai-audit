@@ -20,7 +20,7 @@ import { ErrorState } from "../components/ErrorState";
 import { Loading } from "../components/Loading";
 import { EmptyState } from "../components/EmptyState";
 import { Review } from "../features/review/Review";
-import { AuditStory } from "../features/steps/AuditStory";
+import { AuditSteps } from "../features/steps/AuditSteps";
 import { ArticleText } from "../features/articles/ArticleText";
 import { externalUrl, originalIsDead } from "../features/steps/evidenceSummary";
 import type { ArticleRun } from "../types";
@@ -185,7 +185,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
             )}
             {detail.error && <ErrorState message={detail.error}
               onRetry={detail.refresh} />}
-            {summary && <AuditStory summary={summary} run={run} />}
+            {summary && <AuditSteps summary={summary} run={run} />}
             <ArticleText key={`${articleRef}:${epoch}`} article={article} />
           </article>
           <aside className="article-rail" aria-label="Article facts and actions">

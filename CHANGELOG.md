@@ -40,6 +40,10 @@
   benchmark. Article rows say when their reasons come from an earlier audit, and that
   a retry waits while automatic audits are off. The “Needs a person” filter shows no
   number until the list has loaded, and a first status read that fails is reported.
+- Show an audit's steps the same way on the article and the run page: one row per step
+  with what it found, its evidence one click away and its prompts and raw data two. The
+  run page puts them right after the result. A step that ended the audit early is marked
+  “Verdict decided here”.
 
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with

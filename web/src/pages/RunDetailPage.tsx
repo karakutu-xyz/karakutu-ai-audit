@@ -13,15 +13,14 @@ import {
   runModel,
 } from "../format";
 import { RetryBanner, RetryState, RetryNote } from "../components/RetryState";
-import { VerdictChip, verdictLabel } from "../components/VerdictChip";
+import { VerdictChip } from "../components/VerdictChip";
 import { StopRunButton } from "../components/StopRunButton";
 import { StatusChip } from "../components/StatusChip";
 import { FactsGrid } from "../components/FactsGrid";
 import { ErrorState } from "../components/ErrorState";
 import { Loading } from "../components/Loading";
 import { Json } from "../components/Json";
-import { Badge } from "../components/Badge";
-import { StepTable } from "../features/steps/StepTable";
+import { AuditSteps } from "../features/steps/AuditSteps";
 import { WorkflowView } from "../features/workflow/WorkflowView";
 import { Review } from "../features/review/Review";
 import type { Run } from "../types";
@@ -175,54 +174,20 @@ export function RunDetailPage({ id }: { id: string }) {
             {retry ? <RetryState retry={retry} /> : run.status !== "cancelled"
               && <VerdictChip verdict={run.verdict} status={run.status} />}
             <h2 className="verdict-headline">
-              {run.status === "cancelled"
-                ? run.summary?.verdict_label ?? "Stopped by a person"
-                : run.verdict
-                  ? verdictLabel(run.verdict)
-                  : pending(run.status)
-                    ? "Audit in progress"
-                    : "No verdict available"}
+              {run.summary?.headline ?? (run.status === "cancelled"
+                ? "Stopped by a person. This is not a result." : "No verdict available")}
             </h2>
             {retry && !retryScheduled && <RetryNote retry={retry} status={status} />}
             {run.needs_human_check && <PersonCallout />}
-            {run.status !== "cancelled" && (
-              <p className="verdict-note">
-                {DISCLAIMER}
-              </p>
-            )}
-            {run.status === "cancelled" ? (
-              <p>
-                {run.summary?.headline ??
-                  "A person stopped this audit before it finished. This is not a result."}
-              </p>
-            ) : typeof run.output?.findings === "string" ? (
-              retryOpen ? (
-                // The stored text of a failed audit says that it still needs an audit.
-                <details>
-                  <summary>Saved findings</summary>
-                  <p className="findings">{run.output.findings}</p>
-                </details>
-              ) : <p className="findings">{run.output.findings}</p>
-            ) : run.output?.findings != null ? (
-              <details>
-                <summary>Saved findings</summary>
-                <Json value={run.output.findings} label="Findings" />
+            {run.summary?.sentences.map((sentence) => (
+              <p className="findings" key={sentence}>{sentence}</p>
+            ))}
+            {run.status !== "cancelled" && <p className="verdict-note">{DISCLAIMER}</p>}
+            {typeof run.output?.findings === "string" && (
+              <details className="step-details">
+                <summary>Full written result</summary>
+                <p>{run.output.findings}</p>
               </details>
-            ) : (
-              <p>
-                {pending(run.status)
-                  ? "The trace updates as each step completes."
-                  : "No supporting explanation was recorded."}
-              </p>
-            )}
-            {run.status !== "cancelled" && !!run.output?.flags.length && (
-              <div className="flag-list">
-                {run.output.flags.map((flag) => (
-                  <Badge key={flag} tone="amber">
-                    {humanize(flag)}
-                  </Badge>
-                ))}
-              </div>
             )}
             {run.expected_verdict && run.status !== "cancelled" && (
               <p className="expected-comparison">
@@ -237,53 +202,58 @@ export function RunDetailPage({ id }: { id: string }) {
               </p>
             )}
           </section>
-          <FactsGrid
-            facts={[
-              { label: "Run id", value: <code>{run.id}</code> },
-              {
-                label: "Status",
-                value: <StatusChip status={run.status} />,
-              },
-              {
-                label: "Started",
-                value: (
-                  <time dateTime={run.created_at}>{date(run.created_at)}</time>
-                ),
-              },
-              {
-                label: "Finished",
-                value: run.finished_at ? (
-                  <time dateTime={run.finished_at}>{date(run.finished_at)}</time>
-                ) : "—",
-              },
-              {
-                label: "Duration",
-                value: (
-                  <span className={pending(run.status) ? undefined : "mono"}>
-                    {runDuration(run)}
-                  </span>
-                ),
-              },
-              {
-                label: "Workflow version",
-                value: (
-                  <Link
-                    href={`/settings?workflow_id=${encodeURIComponent(run.workflow_id)}`}
-                  >
-                    <code>{run.workflow_id}</code>
-                  </Link>
-                ),
-              },
-              {
-                label: "Model",
-                value: <span className="mono">{runModel(run)}</span>,
-              },
-              { label: "Category", value: humanize(run.category) },
-              { label: "Origin", value: originLabel(run) },
-            ]}
-          />
-          <StepTable run={run} workflow={workflow} />
+          {run.summary && <AuditSteps summary={run.summary} run={run} />}
           <Review key={epoch} run={run} token={token} onSaved={setData} />
+          <section className="ruled-section run-facts">
+            <h2>Run facts</h2>
+            <FactsGrid
+              facts={[
+                { label: "Run id", value: <code>{run.id}</code> },
+                {
+                  label: "Status",
+                  value: <StatusChip status={run.status} />,
+                },
+                {
+                  label: "Started",
+                  value: (
+                    <time dateTime={run.created_at}>{date(run.created_at)}</time>
+                  ),
+                },
+                {
+                  label: "Finished",
+                  value: run.finished_at ? (
+                    <time dateTime={run.finished_at}>{date(run.finished_at)}</time>
+                  ) : "—",
+                },
+                {
+                  label: "Duration",
+                  value: (
+                    <span className={pending(run.status) ? undefined : "mono"}>
+                      {runDuration(run)}
+                    </span>
+                  ),
+                },
+                {
+                  label: "Workflow version",
+                  value: (
+                    <Link
+                      href={`/settings?workflow_id=${encodeURIComponent(run.workflow_id)}`}
+                    >
+                      <code>{run.workflow_id}</code>
+                    </Link>
+                  ),
+                },
+                {
+                  label: "Model",
+                  value: <span className="mono">{runModel(run)}</span>,
+                },
+                { label: "Category", value: humanize(run.category) },
+                { label: "Origin", value: originLabel(run) },
+                ...(run.output?.flags.length ? [{ label: "Flags",
+                  value: run.output.flags.map(humanize).join(", ") }] : []),
+              ]}
+            />
+          </section>
           <section className="ruled-section">
             <h2>Article and records</h2>
             <details>

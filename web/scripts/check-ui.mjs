@@ -415,6 +415,12 @@ test("run detail presents ordered, collapsed exact records and restores its ledg
         output: { explanation: "Fictional classification explanation." },
       },
     ],
+    summary: fictionalStory({ steps: [
+      { name: "similarity", title: "Similarity", status: "skipped",
+        outcome: null, line: "Skipped: no comparison candidates." },
+      { name: "classification", title: "Classification", status: "completed",
+        outcome: "pass", line: "Fictional classification explanation." },
+    ] }),
   };
   runState = {
     data: run,
@@ -445,22 +451,15 @@ test("run detail presents ordered, collapsed exact records and restores its ledg
     assert.ok(position > previous);
     previous = position;
   }
-  assert.ok(html.includes('aria-expanded="false"'));
-  assert.ok(html.includes('aria-controls="step-similarity"'));
-  assert.ok(html.includes('aria-label="Similarity"'));
-  assert.ok(html.includes('id="step-similarity" hidden=""'));
-  assert.ok(!html.includes("<summary>Exact input JSON</summary>"));
-  assert.ok(!html.includes("<summary>Exact output JSON</summary>"));
-  assert.ok(html.includes("No model call"));
-  assert.ok(html.includes("Not recorded"));
-  assert.ok(!html.includes("No model calls recorded"));
+  // Every step and record starts closed.
+  assert.ok(!/<details[^>]*open/.test(html));
+  assert.ok(html.includes("1 model call · model not recorded"));
   assert.ok(html.includes("2 min 0 s"));
   assert.ok(!html.includes("120.000 s"));
   for (const label of [
-    "1.3 s",
     "Skipped: no comparison candidates.",
-    "Step input",
-    "Exact output JSON",
+    "Fictional classification explanation.",
+    "Prompts and raw data",
     "Workflow snapshot unavailable",
     "Retry snapshot",
     "Export JSON",
@@ -2472,26 +2471,6 @@ test("saved live and benchmark articles can be audited in both modes", async () 
   }
 });
 
-test("audit story numbers evidence footnotes from 1 across steps", () => {
-  const { AuditStory } = load(path.join(root, "features/steps/AuditStory.tsx"));
-  const summary = fictionalStory({ steps: [
-    { name: "similarity", title: "Find a moved copy", status: "completed",
-      outcome: "inconclusive", line: "Fictional candidates." },
-    { name: "source", title: "Verify the source", status: "completed",
-      outcome: "pass", line: "Fictional source check." },
-  ] });
-  const run = { ...baseRun, steps: [
-    { name: "similarity", status: "completed", evidence: [], output: { details: {
-      candidates: [{ url: "https://paper.invalid/a", status: 200 },
-        { url: "https://paper.invalid/b", status: 404 }] } } },
-    { name: "source", status: "completed", evidence: [], output: { details: {
-      attribution_quote: "A fictional quote" } } },
-  ] };
-  const html = render(AuditStory, { summary, run });
-  assert.deepEqual([...html.matchAll(/<li value="(\d+)"/g)].map((m) => m[1]),
-    ["1", "2", "3"]);
-});
-
 test("article POST presents the accepted run immediately and preserves history", async () => {
   const old = { ...baseRun, summary: fictionalStory() };
   const harness = articleDetailHarness(fictionalArticle({ runs: [old], run_count: 1 }));
@@ -2604,8 +2583,8 @@ test("story evidence uses stored measurements and never treats a failed probe as
   } }, evidence: [{ type: "probe_removed_url", output: null }] };
   assert.equal(originalIsDead(step, original), false);
   let lines = evidenceSummary(step);
-  assert.ok(lines.some((line) => line.text.includes("99.4% containment")));
-  assert.ok(lines.some((line) => line.text.includes("HTTP 404")));
+  assert.ok(lines.some((line) => line.text === "Original article · holds 99% of the text"));
+  assert.ok(lines.some((line) => line.text === "Cited source · source.invalid · gone (HTTP 404)"));
   assert.ok(lines.some((line) => line.quote === "Fictional credited passage."));
   for (const status of [403, 404, 410, 500]) {
     step.evidence[0].output = { url: original, status };
@@ -2619,10 +2598,8 @@ test("story evidence uses stored measurements and never treats a failed probe as
     archive_candidates: 2, cited_source_leads: 1,
   } } });
   assert.ok(lines.some((line) => line.text === "Story match · copy.invalid"));
-  for (const text of ["7 total candidates", "4 search hits", "2 archive candidates",
-    "1 cited-source leads", "3 search queries attempted", "1 search queries failed"]) {
-    assert.ok(lines.some((line) => line.text === text), text);
-  }
+  assert.ok(lines.some((line) =>
+    line.text === "Searches: 3 · failed: 1 · search hits: 4 · pages read: 2"));
   const failed = evidenceSummary({ name: "web_search", output: { details: {
     search_queries: 3, search_queries_failed: 3, hits_searched: 2,
     web_hits: 0, archive_candidates: 2, cited_source_leads: 0,
@@ -2632,8 +2609,7 @@ test("story evidence uses stored measurements and never treats a failed probe as
   const historical = evidenceSummary({ name: "web_search", output: { details: {
     hits_searched: 5,
   } } });
-  assert.equal(historical.length, 1);
-  assert.equal(historical[0].text, "5 total candidates");
+  assert.equal(historical.length, 0);
   assert.equal(evidenceSummary({ name: "classification", output: {} }).length, 0);
 });
 
@@ -2653,8 +2629,8 @@ test("evidence lines say why a page could not be read", () => {
     line.text === "ledger.invalid · ConnectError (unreachable, not provably gone)"));
   assert.ok(lines.some((line) => line.text === "ledger.invalid"));
   // A reason that only repeats the HTTP status is not shown twice.
-  assert.ok(lines.some((line) => line.text === "copy.invalid · HTTP 404"));
-  assert.ok(!lines.some((line) => line.text.includes("HTTP 404 · HTTP 404")));
+  assert.ok(lines.some((line) => line.text === "copy.invalid · gone (HTTP 404)"));
+  assert.ok(!lines.some((line) => line.text.includes("· HTTP 404")));
   // An older run keeps the reason only in the fetch trace: one line per page, with the reason.
   const older = evidenceSummary({ name: "similarity", output: { details: { candidates: [
     { url: "https://ledger.invalid/a", status: "unreadable" },
@@ -2679,7 +2655,7 @@ test("evidence lines say why a page could not be read", () => {
   assert.ok(texts.includes("ledger.invalid · not HTML"), texts);
   assert.equal(mixed.filter((line) => line.url === "https://ledger.invalid/live").length, 1);
   const live = mixed.find((line) => line.url === "https://ledger.invalid/live").text;
-  assert.ok(live.includes("HTTP 200") && live.includes("containment"), live);
+  assert.ok(live === "ledger.invalid · opens · holds 35% of the text", live);
 });
 
 test("Articles clamps only fresh offsets and resets its own epoch across routes", () => {
@@ -2838,6 +2814,7 @@ test("cancelled detail shows neutral stopped steps while exact history stays fai
       summary: {
         verdict_label: "Stopped by a person",
         headline: "A person stopped this audit before it finished. This is not a result.",
+        sentences: [],
         steps: [{ name: "classification", title: "Classify", status: "stopped" }],
       },
     },
@@ -2852,59 +2829,152 @@ test("cancelled detail shows neutral stopped steps while exact history stays fai
   assert.equal(step.status, "failed");
 });
 
-test("step table uses only the saved summary's steps, titles and order", () => {
-  const { StepTable } = load(path.join(root, "features/steps/StepTable.tsx"));
-  const steps = [
-    { name: "web_search", title: "Find independent evidence", outcome: "pass" },
-    { name: "photo_check", title: "Compare photos", outcome: "match" },
-    { name: "classification", title: "Classify", outcome: "pass" },
-  ].map((step) => ({ ...step, status: "completed", line: "Fictional check." }));
-  const run = { status: "succeeded", summary: fictionalStory({ steps }),
-    steps: [...steps].reverse().map(({ name, outcome }) => ({
-      name, status: "completed", output: { outcome }, input: {},
-      duration_ms: 1, model_calls: [], evidence: [],
-    })) };
-  const html = render(StepTable, { run });
-  const titles = [...html.matchAll(/class="step-toggle"[^>]*aria-label="([^"]+)"/g)]
-    .map((match) => match[1]);
-  assert.deepEqual(titles, steps.map((step) => step.title));
-  assert.equal((html.match(/scope="row"/g) ?? []).length, 3);
-  assert.equal((html.match(/>Completed</g) ?? []).length, 3);
-  assert.ok(!/waiting|pending/i.test(html));
-  assert.ok(html.includes('id="step-photo_check"'));
-});
+/** The rendered step rows, one string per step. */
+function stepRows(html) {
+  return html.split('<ol class="audit-steps">')[1].split(/<li class="step(?= |")/).slice(1);
+}
 
-test("step input accepts saved shapes beside exact system and user messages", () => {
-  const { StepTable } = load(path.join(root, "features/steps/StepTable.tsx"));
-  const { ModelCalls } = load(path.join(root, "features/steps/ModelCalls.tsx"));
-  const call = {
-    request: { model: "fictional-model", messages: [
-      { role: "system", content: "Invented system instructions." },
-      { role: "user", content: "Invented exact prompt text." },
-      { role: "assistant", content: "Invented assistant context." },
-    ] },
-    parsed_output: { reasoning: "Invented response." },
-  };
-  for (const input of [
-    { article: { ref: "run.input.removed_article", content_chars: 200000 } },
-    { article: { content: "Invented historical article." }, prior_stages: [] },
-  ]) {
-    const step = { name: "relevance", status: "completed", input, output: {},
-      duration_ms: 1, model_calls: [call], evidence: [] };
-    const html = render(StepTable, {
-      run: { status: "succeeded", steps: [step] }, workflow: null,
-    });
-    assert.ok(html.includes("Step input"));
-    assert.ok(html.includes("Exact model prompt"));
-    assert.ok(html.includes("Invented system instructions."));
-    assert.ok(html.includes("Invented exact prompt text."));
-    assert.ok(html.includes("Exact output JSON"));
-    const prompt = render(ModelCalls, { step, promptsOnly: true });
-    assert.ok(!prompt.includes("Invented assistant context."));
-    assert.ok(!prompt.includes("Invented response."));
+function storedStep(name, overrides = {}) {
+  return { name, status: "completed", input: {}, output: { details: {} },
+    duration_ms: 1, model: null, model_calls: [], evidence: [], ...overrides };
+}
+
+test("the step view shows any workflow's own steps, titles, order and sentences", () => {
+  const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
+  const names = ["photo_check", "web_search", "classification", ...Array.from(
+    { length: 7 }, (_, index) => `invented_${index}`)];
+  for (const count of [3, 10]) {
+    const steps = names.slice(0, count).map((name) => ({ name, title: `Title of ${name}`,
+      status: "completed", outcome: "match", line: `Not closed: P(out) of ${name} <0.9.` }));
+    const run = { status: "succeeded", verdict: "INCONCLUSIVE", output: null,
+      steps: [...steps].reverse().map((step) => storedStep(step.name)) };
+    const html = render(AuditSteps, { summary: fictionalStory({ steps }), run });
+    assert.deepEqual([...html.matchAll(/<h3>([^<]+)</g)].map((match) => match[1]),
+      steps.map((step) => step.title));
+    assert.equal(stepRows(html).length, count);
+    for (const step of steps) assert.ok(html.includes(step.line.replace("<", "&lt;")));
+    // A completed step needs no status, and a stored outcome is not a result.
+    assert.ok(!/status-chip|Outcome|match</i.test(html));
   }
 });
 
+test("the step view says what did not complete and offers no records for it", () => {
+  const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
+  const steps = ["completed", "failed", "stopped", "running", "skipped", "pending"]
+    .map((status) => ({ name: status, title: status, status, outcome: null,
+      line: status === "skipped" ? "Skipped: invented reason." : null }));
+  const summary = fictionalStory({ steps });
+  const recorded = ["completed", "failed", "stopped", "skipped"];
+  for (const [runStatus, waiting] of [["running", "Pending"], ["queued", "Pending"],
+    ["failed", "Not run"], ["cancelled", "Not run"], ["succeeded", "Not run"]]) {
+    const run = { status: runStatus, verdict: null, output: null,
+      steps: recorded.map((name) => storedStep(name)) };
+    const rows = stepRows(render(AuditSteps, { summary, run }));
+    for (const [index, chip] of [[1, "Failed"], [2, "Stopped"], [3, "Running"],
+      [4, "Skipped"], [5, waiting]]) {
+      assert.match(rows[index], new RegExp(`class="chip [a-z-]+">${chip}<`), runStatus);
+    }
+    assert.ok(rows[4].includes("Skipped: invented reason."));
+    assert.deepEqual(rows.map((row) => row.includes("Prompts and raw data")),
+      [true, true, true, false, false, false]);
+  }
+  // Before the full run has loaded, the sentences are there without records.
+  const early = render(AuditSteps, { summary, run: null });
+  assert.equal(stepRows(early).length, steps.length);
+  assert.ok(!early.includes("<details"));
+});
+
+test("only a step that ended the audit early is marked as deciding the verdict", () => {
+  const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
+  const steps = ["similarity", "photo_check", "source", "web_search"].map((name) => ({
+    name, title: name, status: "completed", outcome: null, line: "Fictional line." }));
+  const marked = (run) => stepRows(render(AuditSteps, {
+    summary: fictionalStory({ steps }), run: { steps: [], ...run },
+  })).flatMap((row, index) => row.includes("Verdict decided here") ? steps[index].name : []);
+  const ended = (stage) => ({ short_circuited_at: stage });
+  for (const [run, expected] of [
+    [{ status: "succeeded", verdict: "MOVED", output: ended("similarity") }, ["similarity"]],
+    [{ status: "succeeded", verdict: "INCONCLUSIVE", output: ended("photo_check") },
+      ["photo_check"]],
+    // A live original page ends the audit too, but the record has no field for it.
+    [{ status: "succeeded", verdict: "NOT_REMOVED", output: ended(null) }, ["source"]],
+    [{ status: "succeeded", verdict: "POSSIBLE_CENSORSHIP", output: ended(null) }, []],
+    [{ status: "succeeded", verdict: "INCONCLUSIVE", output: ended("gone_step") }, []],
+    [{ status: "failed", verdict: "AUDIT_FAILED", output: ended("similarity") }, []],
+    [{ status: "cancelled", verdict: null, output: null }, []],
+    [{ status: "running", verdict: null, output: null }, []],
+  ]) assert.deepEqual(marked(run), expected, `${run.status} ${run.verdict}`);
+});
+
+test("one click opens the evidence and a second one the prompts and raw data", () => {
+  const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
+  const call = { request: { messages: [
+    { role: "system", content: "Invented system instructions.\nSecond line." },
+    { role: "user", content: [{ type: "text", text: "Invented exact prompt text." }] },
+  ] }, parsed_output: { reasoning: "Invented response." } };
+  const steps = ["source", "relevance"].map((name) => ({ name, title: name,
+    status: "completed", outcome: null, line: "Fictional line." }));
+  const run = { status: "succeeded", verdict: "INCONCLUSIVE", output: null, steps: [
+    storedStep("source", { model: "fictional-model", model_calls: [call, call],
+      input: { article: { content: "Invented historical article." } },
+      output: { details: { attribution_quote: "Fictional credited passage." } } }),
+    storedStep("relevance", { output: { details: { p_out: 0.019 } } }),
+  ] };
+  const [source, relevance] = stepRows(render(AuditSteps, {
+    summary: fictionalStory({ steps }), run }));
+  assert.ok(source.indexOf("<summary>Evidence (1)</summary>") <
+    source.indexOf("<summary>Prompts and raw data</summary>"));
+  assert.ok(source.includes("<q>Fictional credited passage.</q>"));
+  assert.ok(source.includes("2 model calls · fictional-model"));
+  // The prompt reads as text with real line breaks, not as an escaped JSON string.
+  assert.ok(source.includes("system:\nInvented system instructions.\nSecond line."));
+  for (const text of ["Prompt 2 of 2", "Invented exact prompt text.", "Copy text",
+    "Result", "Input", "Invented historical article.", "Model calls",
+    "Invented response."]) assert.ok(source.includes(text), text);
+  // Without plain evidence the raw data is the first click.
+  assert.ok(!relevance.includes("Evidence (") && relevance.includes("no model call"));
+  assert.equal(relevance.split("<details").length - 1, 1);
+});
+
+test("both pages show the same steps, and the run page puts them before its facts", () => {
+  const { RunDetailPage } = load(path.join(root, "pages/RunDetailPage.tsx"));
+  const long = "FLAGGED FOR HUMAN REVIEW. An invented long explanation.";
+  const run = { ...baseRun, article_ref: "ref_fictional", status: "succeeded",
+    verdict: "POSSIBLE_CENSORSHIP", summary: fictionalStory(), model: {}, error: null,
+    steps: [storedStep("classification")],
+    input: { removed_article: { content: "An invented audit input." } },
+    output: { findings: long, flags: ["SOURCE_DEAD", "INVENTED_FLAG"], stages: [],
+      short_circuited_at: null } };
+  runState = { data: run, loading: false, error: "", refresh() {}, setData() {} };
+  snapshotState = { data: null, error: "", refresh() {} };
+  const html = render(RunDetailPage, { id: run.id });
+  const article = articleDetailHarness(fictionalArticle({ runs: [run], run_count: 1 }));
+  article.setRun(run);
+  const steps = (page) => page.split('<ol class="audit-steps">')[1].split("</ol>")[0];
+  assert.equal(steps(html), steps(article.render()));
+  article.unmount();
+  const order = [run.summary.headline, "Fictional summary sentence.", long,
+    "What the audit did", "<h3>Human review</h3>", "Run facts", "Article and records"]
+    .map((text) => html.indexOf(text));
+  assert.ok(!order.includes(-1), order.join());
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(html.includes(`<summary>Full written result</summary><p>${long}</p>`));
+  // Every flag stays visible, also one that has no sentence of its own.
+  assert.ok(html.includes("Source dead, Invented flag"));
+});
+
+test("a step type the page does not know still shows its plain evidence", () => {
+  const { evidenceSummary } = load(path.join(root, "features/steps/evidenceSummary.ts"));
+  const texts = [...evidenceSummary({ name: "photo_check", output: { details: {
+    photos_compared: 3, same_photo: false, note: "Invented upstream words.", nested: { a: 1 },
+  } }, evidence: [{ type: "fetch_candidates", output: {
+    live: [{ url: "https://copy.invalid/photo", status: 200 }] } }] })]
+    .map((line) => line.text);
+  assert.deepEqual(texts,
+    ["copy.invalid · opens", "Photos compared: 3", "Same photo: no"]);
+  assert.equal(evidenceSummary({ name: "relevance",
+    output: { details: { p_out: 0.019, closed: false } } }).length, 0);
+});
 
 test("poll origin has a readable label and server filter", () => {
   const { RunsPage } = load(path.join(root, "pages/RunsPage.tsx"));
@@ -3930,7 +4000,7 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
     auto_audit_enabled: true } };
   const off = { polling: { ...on.polling, auto_audit_enabled: false } };
   const findings = "The invented article must be re-run.";
-  const folded = `<summary>Saved findings</summary><p class="findings">${findings}</p>`;
+  const folded = `<summary>Full written result</summary><p>${findings}</p>`;
   const run = failedPollRun({ verdict: "AUDIT_FAILED",
     error: { code: "audit_failed", message: advice },
     output: { findings, flags: [], stages: [] } });
@@ -3963,7 +4033,7 @@ test("the run banner asks for a new run only when no retry is scheduled", () => 
       const html = show(article, on, shown);
       assert.ok(html.includes('class="error-box"'));
       assert.ok(html.includes(`audit_failed: ${advice}`));
-      assert.ok(html.includes(findings) && !html.includes(folded));
+      assert.ok(html.includes(folded));
       assert.ok(!html.includes("retry-banner"));
       assert.ok(!html.includes(promise));
     }
