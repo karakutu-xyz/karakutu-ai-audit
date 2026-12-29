@@ -671,21 +671,27 @@ async def test_a_decision_seen_only_in_a_later_tab_prevents_a_close(
     assert CHANGED in ev['reason']
 
 
+@pytest.mark.parametrize('contract', ['current', 'legacy'])
 @pytest.mark.parametrize('first,later,stays', [
     ({}, {'title': 'Third show'}, True),
     ({'censored': True}, {'title': 'Third show'}, True),
     ({'censored': True}, {'slug': 'three'}, True),
+    ({'censored': True}, {'article_id': 99}, True),
     ({'slug': ''}, {}, True),
     ({'censored': True}, {}, False),
 ])
 async def test_a_censored_removal_that_changes_during_the_listing_prevents_a_close(
-        monkeypatch, archive_client, first, later, stays):
+        monkeypatch, archive_client, contract, first, later, stays):
+    later = dict(later)
+    article_id = later.pop('article_id', None)
     entry = {'slug': 'two', 'title': 'Other show'}
     before = exhibit(21, **{**entry, **first})
     if first.get('slug') == '':
         before['article']['link'] = None
     after = exhibit(21, **{**entry, 'censored': True, **later})
-    client = await archive_client(moving_tabs([before], [after]), contract='current')
+    if article_id:
+        after['article']['id'] = article_id
+    client = await archive_client(moving_tabs([before], [after]), contract=contract)
     ev = assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
     assert (CHANGED in ev['reason']) is stays
 
@@ -696,8 +702,10 @@ def moving_tabs(before, after):
             return httpx.Response(404)
         if request.url.path != '/audits':
             return archive_handler()(request)
-        rows = {'to_review': before, 'closed': after}.get(request.url.params['tab'], [])
-        return listing_page(request, rows, workflow=CURRENT_TABS)
+        legacy = 'status' in request.url.params
+        key = request.url.params['status' if legacy else 'tab']
+        rows = {'to_review': before, 'closed': after, '0': before, '4': after}.get(key, [])
+        return listing_page(request, rows, workflow=None if legacy else CURRENT_TABS)
     return handle
 
 
