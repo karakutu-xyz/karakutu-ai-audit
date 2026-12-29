@@ -128,7 +128,9 @@ epoch change never show the previous epoch's data.
 
 Service status is read immediately and every five seconds, including during
 run polling and on other pages. An outage makes the pill say mode unknown,
-while retaining the last known mode internally. When a later response reports a
+while retaining the last known mode internally. Beside the pill, a failed read is
+reported at once when no status was read since the page was opened, and otherwise
+once the last good read is over two minutes old. When a later response reports a
 change between test/live, reads reload and review/benchmark drafts reset.
 The page stays mounted; its reads discard all data from the previous epoch.
 The mode pill stays in the sticky top bar. Service capabilities and

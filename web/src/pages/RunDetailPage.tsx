@@ -36,11 +36,13 @@ export function RunDetailPage({ id }: { id: string }) {
     refresh,
     setData,
   } = useRun(id);
-  const retryArticleRef = run?.status === "failed" && run.origin === "poll"
+  const failedArticleRef = run?.status === "failed" && run.category === "live"
     ? run.article_ref : null;
-  const article = useArticle(retryArticleRef);
-  const retry = retryArticleRef && article.data?.latest_run_id === run?.id
-    ? article.data?.retry : null;
+  const article = useArticle(failedArticleRef);
+  // Only automatic runs are retried; the page of any other run ignores the schedule.
+  const retryArticleRef = run?.origin === "poll" ? failedArticleRef : null;
+  const latest = article.data ? article.data.latest_run_id === run?.id : null;
+  const retry = retryArticleRef && latest ? article.data?.retry : null;
   const retryScheduled = retry?.state === "scheduled";
   // Without the article (loading or failed) a retry may be scheduled. While one is or
   // may be, nothing on the page may ask for a new run: that would stop the schedule.
@@ -143,7 +145,7 @@ export function RunDetailPage({ id }: { id: string }) {
             </div>
           </header>
           {exportError && <ErrorState message={exportError} />}
-          {article.error && <ErrorState onRetry={article.refresh}
+          {retryArticleRef && article.error && <ErrorState onRetry={article.refresh}
             message={`The retry schedule could not be ${
               article.data ? "refreshed" : "loaded"}. ${article.error}`} />}
           {retryOpen && <RetryBanner code={run.error?.code}
@@ -152,11 +154,20 @@ export function RunDetailPage({ id }: { id: string }) {
             <ErrorState
               message={
                 `${run.error.code}: ${run.error.message} ` +
-                (retry ? "Inspect the step records for details."
-                  : "Inspect the step records for details or create a new " +
-                    "benchmark to try again.")
+                "Inspect the step records for details" +
+                // A real article is audited again from its own page, linked below.
+                (run.category === "live" ? "."
+                  : " or create a new benchmark to try again.")
               }
-            />
+            >
+              {failedArticleRef && <p>
+                {latest === true && "To try again, re-run the audit from the article. "}
+                {latest === false && "A newer audit of this article exists. "}
+                <Link href={`/articles/${encodeURIComponent(failedArticleRef)}`}>
+                  Open the article
+                </Link>
+              </p>}
+            </ErrorState>
           )}
           <section className="verdict-overview" aria-label="Verdict">
             {run.output && !retry

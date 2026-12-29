@@ -7,7 +7,7 @@ export function staleStatusMinutes(lastSuccess: number | null, now: number) {
 }
 
 export function StatusFreshness() {
-  const { lastStatusSuccessAt } = useServiceStatus();
+  const { lastStatusSuccessAt, error } = useServiceStatus();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     let timer: number;
@@ -19,7 +19,8 @@ export function StatusFreshness() {
     return () => window.clearTimeout(timer);
   }, []);
   const minutes = staleStatusMinutes(lastStatusSuccessAt, now);
-  return minutes === null ? null : <span className="status-freshness" role="status">
-    Status not updated for {minutes} min.
-  </span>;
+  const hint = lastStatusSuccessAt === null && error
+    ? "Status could not be read. Trying again."
+    : minutes === null ? null : `Status not updated for ${minutes} min.`;
+  return hint && <span className="status-freshness" role="status">{hint}</span>;
 }

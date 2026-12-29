@@ -10,24 +10,30 @@ export function personReason(code: string) {
     ? reasons[code] : code.toLowerCase().replaceAll("_", " ");
 }
 
-export function NeedsPerson({ item }: { item: {
-  needs_human_check: boolean; needs_human_check_reasons: string[];
-} }) {
+export function NeedsPerson({ item, earlier = false }: {
+  item: { needs_human_check: boolean; needs_human_check_reasons: string[] };
+  /** The reasons come from an audit before the latest run. */
+  earlier?: boolean;
+}) {
   if (!item.needs_human_check) return null;
   return <div className="needs-person">
     <span className="needs-person-dot" aria-hidden="true" />
     <span>Needs a person<span className="needs-person-reasons">
       {item.needs_human_check_reasons.length > 0
-        && ` · ${item.needs_human_check_reasons.map(personReason).join("; ")}`}
+        && ` · ${earlier ? "From an earlier audit: " : ""}${
+          item.needs_human_check_reasons.map(personReason).join("; ")}`}
     </span></span>
   </div>;
 }
 
 export function NeedsPersonFilter({ value, count, onChange }: {
-  value: string; count: number; onChange: (value: string) => void;
+  value: string;
+  /** Undefined until the ledger has loaded: an unknown count is not zero. */
+  count: number | undefined;
+  onChange: (value: string) => void;
 }) {
   return <label>
-    Needs a person ({count})
+    Needs a person{count === undefined ? "" : ` (${count})`}
     <select value={value} onChange={(event) => onChange(event.target.value)}>
       <option value="">All</option>
       <option value="true">Needs a person</option>
