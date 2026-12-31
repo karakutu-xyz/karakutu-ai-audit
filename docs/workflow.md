@@ -254,7 +254,7 @@ refreshes the latest archive text even when cached, then uses the same article l
 and submission path as Run audit. Failed text reads increment the
 cycle's `unreadable` count and become retryable after a ten-minute cooldown,
 including reads with empty text. They create no run, with one exception: a due retry
-that the archive answered without text is saved as failed with `archive_text_missing`
+that the archive answered without usable text is saved as failed with `archive_text_missing`
 and uses one attempt, so its schedule ends. Each cycle makes at most
 `AUTO_AUDIT_MAX_PER_POLL` text reads and twice that many candidate attempts outside
 cooldown. Cooling candidates cost no read or attempt. Untried due retries take

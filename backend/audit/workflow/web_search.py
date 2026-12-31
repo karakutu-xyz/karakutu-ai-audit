@@ -314,14 +314,13 @@ _MAX_HITS = 10
 
 def _search_since(published_at: datetime | None) -> date | None:
     """Publication date minus two days, or no hint when the date cannot bound a search."""
-    if published_at is None:
+    # A future date is wrong, and a range built on it would hide older pages.
+    if published_at is None or published_at.date() > datetime.now(timezone.utc).date():
         return None
     try:
-        since = published_at.date() - timedelta(days=2)
+        return published_at.date() - timedelta(days=2)
     except OverflowError:  # The zero date 0001-01-01 of a missing value.
         return None
-    # A start in the future is a wrong date: it would exclude every page there is.
-    return since if since <= datetime.now(timezone.utc).date() else None
 
 
 async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,

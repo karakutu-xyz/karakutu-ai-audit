@@ -1,5 +1,5 @@
 """Query failures change descriptions, never evidence verdicts or lead standing."""
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 
@@ -440,6 +440,8 @@ async def test_budget_trims_after_deduplication_and_preserves_merge_order(monkey
     ('2026-06-03T00:00:00Z', date(2026, 6, 1)),
     ('0001-01-01T00:00:00Z', None),  # the zero date: two days earlier does not exist
     ('9999-01-01T00:00:00Z', None),  # a range that starts in the future matches nothing
+    # Wrong by days only: the range would start today and hide every older page.
+    ((datetime.now(timezone.utc) + timedelta(days=2)).isoformat(), None),
     (None, None),
 ])
 async def test_unusable_publication_date_sends_no_date_hint(monkeypatch, published, since):

@@ -1,5 +1,7 @@
 """Durable automatic retries over fabricated articles and deterministic UTC times."""
+import asyncio
 from datetime import datetime, timedelta, timezone
+import threading
 
 from fastapi.testclient import TestClient
 import pytest
@@ -755,6 +757,33 @@ async def test_breaker_reset_forgets_first_attempt(tmp_path, database_url, monke
         for number in range(2, 5):
             poller.submit(None, "live", "poll", article_ref=f"ka-{number}")
             await await_run_tasks(app)
+        assert poller.consecutive_run_failures == 3
+        assert poller.controls.effective.auto_audit_enabled
+
+
+async def test_enabling_during_the_attempt_lookup_leaves_no_first_attempt(
+        tmp_path, database_url, monkeypatch):
+    app = create_app(settings(tmp_path, database_url=database_url, auto_audit_enabled=True),
+                     FakeEngine())
+    async with app.router.lifespan_context(app):
+        poller = app.state.poller
+        looking, release = threading.Event(), threading.Event()
+
+        def lookup(_ref):
+            looking.set()
+            assert release.wait(5)
+            return True
+
+        monkeypatch.setattr(app.state.store, "first_automatic_attempt", lookup)
+        failure = asyncio.create_task(
+            poller.record_run_outcome(failed=True, article_ref="ka-1"))
+        assert await asyncio.to_thread(looking.wait, 5)
+        await poller.update_controls({"auto_audit_enabled": True})
+        release.set()
+        await failure
+        monkeypatch.setattr(app.state.store, "first_automatic_attempt", lambda _ref: False)
+        for ref in ("ka-2", "ka-3", "ka-4"):
+            await poller.record_run_outcome(failed=True, article_ref=ref)
         assert poller.consecutive_run_failures == 3
         assert poller.controls.effective.auto_audit_enabled
 

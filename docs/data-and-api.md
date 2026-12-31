@@ -335,7 +335,7 @@ failures. Four failed attempts leave the article finally failed locally with
 audit (including a manual failure), or a person's stop ends the schedule. Queued
 and running work also has no retry state and cannot queue another attempt.
 When the archive answers a due retry without the article's text (article gone, or empty
-text), the attempt is saved as a failed `poll` run with error `archive_text_missing`, no
+text and none saved earlier), the attempt is saved as a failed `poll` run with error `archive_text_missing`, no
 steps and no output, so the schedule ends after four attempts. An unreachable archive, a
 refused login or a refused read uses no attempt, and a first audit without text saves
 nothing. Such a run does not count toward the failure streak.

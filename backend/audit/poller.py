@@ -182,12 +182,13 @@ class ArchivePoller:
                     if article_ref is not None:
                         self.failure_article_refs.add(article_ref)
                     self.consecutive_run_failures += 1
-                if not self.failure_streak_has_first_attempt:
-                    self.failure_streak_has_first_attempt = (article_ref is None or
-                        await store_in_thread(
-                            self.state.store.first_automatic_attempt, article_ref))
+                first = (self.failure_streak_has_first_attempt or article_ref is None
+                         or await store_in_thread(
+                             self.state.store.first_automatic_attempt, article_ref))
                 async with self.controls_lock:
                     # Enabling may have reset the count while this task waited.
+                    self.failure_streak_has_first_attempt = (
+                        first and self.consecutive_run_failures > 0)
                     if (self.consecutive_run_failures >= POLL_FAILURE_PAUSE
                             and self.failure_streak_has_first_attempt
                             and self.controls.effective.auto_audit_enabled):
