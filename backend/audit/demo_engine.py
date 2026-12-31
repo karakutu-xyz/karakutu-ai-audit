@@ -12,7 +12,7 @@ from audit.domain import (
 from audit.engine import NAMES, dump
 from audit.step_inputs import article_ref
 from audit.workflow.pipeline import _skipped
-from audit.workflow import relevance
+from audit.workflow import relevance, sentences
 
 
 MODEL_NAME = "demo-model (offline)"
@@ -80,7 +80,7 @@ class DemoEngine:
             inp = ({'skipped_because': 'Simulated similarity relocation.'} if stopped
                    else {'article': dump(article_ref(request.removed_article))})
             result = (
-                _skipped(StageName(name), f"{DEMO_NOTE} Simulated similarity relocation.")
+                _skipped(StageName(name), f"{DEMO_NOTE} The article was found at a simulated new address")
                 if stopped else self._result(name, verdict, classification)
             )
             if name == "relevance" and not stopped:
@@ -148,12 +148,13 @@ class DemoEngine:
         outcome = StageOutcome.INCONCLUSIVE
         details = {"demo": True}
         if name == "classification":
-            explanation = "Simulated classification; no catalog was queried or tags assigned."
+            explanation = "Simulated sorting by topic; no topic was assigned."
             details["classification"] = classification.model_dump(mode="json")
             outcome = StageOutcome.PASS
         elif name == "similarity":
             moved = verdict == Verdict.MOVED
-            explanation = "Simulated measured relocation." if moved else "No simulated relocation."
+            explanation = ("Simulated copy of the article at another address of the same publisher."
+                           if moved else "No simulated moved copy.")
             details.update({"relocated_to": COPY_URL if moved else None,
                             "old_in_new": 1.0 if moved else None,
                             "new_in_old": 1.0 if moved else None})
@@ -166,16 +167,16 @@ class DemoEngine:
             decided = relevance.decide(answer, dict(zip(
                 relevance.PROBABILITY_FIELDS, (0.99, 0.99, 0.01))))
             return StageResult(stage=StageName.RELEVANCE, outcome=StageOutcome.PASS,
-                               confidence=decided.confidence, explanation=decided.reasoning,
+                               confidence=decided.confidence, explanation=sentences.relevance(decided),
                                details={"demo": True, **decided.details})
         elif name == "related_removals":
-            explanation = "No simulated related-removal pattern."
+            explanation = "No simulated removals of other articles on the same subject."
             details.update({"members": [], "flag": False})
         elif name == "source":
-            explanation = "Simulated source lookup; no real original URL was probed."
+            explanation = "Simulated check of the original page and the source; no real page was opened."
             details.update({"live_at_original_url": False, "source_status": "unknown"})
         else:
-            explanation = "Simulated search and page matching; no pages were fetched."
+            explanation = "Simulated search for copies of the story; no real page was opened."
             found = verdict == Verdict.FOUND_ONLINE
             missing = verdict == Verdict.POSSIBLE_CENSORSHIP
             details.update({

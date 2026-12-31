@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 import hashlib
 import re
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from sqlalchemy import (
     UniqueConstraint, create_engine, event, func, inspect, literal_column, select, update,
 )
 from sqlalchemy.engine import Connection
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, InterfaceError, OperationalError, TimeoutError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, aliased, load_only, mapped_column
 from sqlalchemy.pool import QueuePool
@@ -32,6 +33,31 @@ from audit.config import database_backend
 from audit.domain import ALERT_VERDICTS, needs_human_check
 from audit.retries import retry_due, retry_state
 from audit.record import record_refusal
+from audit.schemas import WorkflowStep
+
+
+def storage_unavailable(error) -> bool:
+    """True when the same statement can work once the database is usable again."""
+    if isinstance(error, TimeoutError):  # No pooled connection became free.
+        return True
+    if not isinstance(error, DBAPIError):
+        return False
+    sqlstate = getattr(error.orig, "sqlstate", None)
+    if sqlstate in {"08P01", "40002"}:
+        # A protocol violation or a broken constraint would only repeat itself.
+        return False
+    if error.connection_invalidated:
+        return True
+    if sqlstate:
+        # Connection, rollback, resources, object in use, operator, system; read-only failover.
+        return sqlstate[:2] in {"08", "40", "53", "55", "57", "58"} or sqlstate == "25006"
+    if not isinstance(error, (OperationalError, InterfaceError)):
+        return False
+    if isinstance(error.orig, sqlite3.Error):
+        # Also operational: a wrong statement (primary code 1) and saved text that is no
+        # UTF-8, which Python reports itself, without a code.
+        return getattr(error.orig, "sqlite_errorcode", 1) & 0xFF != 1
+    return True
 
 
 def now() -> str:
@@ -584,6 +610,8 @@ ERRORS = {
     # in the article's `retry` field, which stays current; a saved hint would not.
     "interrupted": "The service stopped before this audit completed.",
     "audit_failed": "The audit could not be completed.",
+    "archive_text_missing": ("The archive did not return this article's text, "
+                             "so this attempt could not audit it."),
     "cancelled": ("A person stopped this audit before it finished. "
                   "Submit a new run to retry."),
 }
@@ -832,6 +860,30 @@ class Store:
                             expected_verdict=expected_verdict, synthetic=synthetic))
         return self.run(run_id)
 
+    def fail_retry_without_text(self, ref: str, *, workflow_id: str,
+                                expected_url: str, expected_archive_id: str | None) -> bool:
+        """Use up a due retry whose article has no text in the archive.
+
+        Nothing is saved when the article changed or its schedule ended during the read.
+        """
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            article = session.get(ArticleRow, ref)
+            if (article is None or article.url != expected_url
+                    or article.archive_id != expected_archive_id
+                    or not self._automatic_attempt_allowed(session, article)):
+                return False
+            timestamp = now()
+            input = {"removed_article": {key: getattr(article, key) for key in
+                     ("url", "title", "content", "published_at")}, "similar_articles": []}
+            article.updated_at = timestamp
+            session.add(Run(id="run_" + uuid4().hex, article_ref=ref,
+                workflow_id=workflow_id, category="live", origin="poll", status="failed",
+                created_at=timestamp, finished_at=timestamp, input=input, steps=[], model={},
+                article_title=article.title, synthetic=False, needs_human_check=False,
+                error={"code": "archive_text_missing", "message": ERRORS["archive_text_missing"]}))
+            return True
+
     def start_run(self, run_id: str):
         return self._update(run_id, statuses=("queued",), status="running")
 
@@ -844,9 +896,9 @@ class Store:
                 ~select(Reaction.id).where(Reaction.run_id == Run.id).exists()))
             return result.rowcount > 0
 
-    def requeue_run(self, run_id: str) -> bool:
+    def requeue_run(self, run_id: str, *, statuses=("queued", "running")) -> bool:
         """Restart active work without changing its captured input or workflow."""
-        return self._update(run_id, status="queued", steps=[], model={},
+        return self._update(run_id, statuses=statuses, status="queued", steps=[], model={},
                             finished_at=None, output=None, verdict=None, flags=None,
                             needs_human_check=False, error=None)
 
@@ -885,6 +937,13 @@ class Store:
                 Run.id == run_id, Run.status.in_(statuses)).values(**values))
             return result.rowcount > 0
 
+    def unfinished_poll_runs(self) -> list[tuple[str, str]]:
+        """List automatic work eligible for recovery in submission order."""
+        with Session(self.engine) as session:
+            return list(session.execute(select(Run.id, Run.status).where(
+                Run.origin == "poll", Run.status.in_(("queued", "running"))
+            ).order_by(Run.created_at, Run.id)).tuples())
+
     def active_runs(self) -> dict[str, list[str]]:
         result = {"running": [], "queued": []}
         with Session(self.engine) as session:
@@ -905,6 +964,16 @@ class Store:
         result["reactions"] = [self._reaction(item) for item in reactions]
         return result
 
+    @staticmethod
+    def _workflow_steps(session: Session, workflow_id: str) -> list[dict]:
+        """The step list saved with a workflow; empty when it is missing or unreadable."""
+        try:
+            snapshot = session.scalar(select(Workflow.snapshot).where(Workflow.id == workflow_id))
+            return [WorkflowStep.model_validate(step).model_dump()
+                    for step in snapshot["definition"]["steps"]]
+        except (KeyError, TypeError, ValueError):  # ValidationError is a ValueError.
+            return []
+
     def run(self, run_id: str) -> dict | None:
         with Session(self.engine) as session:
             row = session.get(Run, run_id)
@@ -915,7 +984,7 @@ class Store:
                 select(ArticleRow.archive_id).where(ArticleRow.ref == row.article_ref)
             ) if row.article_ref else None
             from audit.run_summary import summarize_run
-            result["summary"] = summarize_run(result)
+            result["summary"] = summarize_run(result, self._workflow_steps(session, row.workflow_id))
             return result
 
     def previous_record_run_id(self, run: dict) -> str | None:
@@ -1067,12 +1136,23 @@ class Store:
             summary["removed_at"] = readable_removed_at(summary["removed_at"])
             runs = session.scalars(select(Run).where(Run.article_ref == ref)
                                    .order_by(Run.created_at.desc(), Run.id.desc())).all()
+            workflow_steps = {workflow_id: self._workflow_steps(session, workflow_id)
+                              for workflow_id in {row.workflow_id for row in runs}}
             history = []
             for row in runs:
                 values = {key: getattr(row, key) for key in ("id", "status", "verdict", "created_at",
                           "finished_at", "origin", "category", "workflow_id", "label")}
-                values["summary"] = summarize_run({**values, "steps": row.steps, "output": row.output})
+                values["summary"] = summarize_run(
+                    {**values, "steps": row.steps, "output": row.output},
+                    workflow_steps[row.workflow_id])
                 history.append(values)
+            # As in the list, an alert stays open until a newer run ends with a result.
+            result = next((row for row in runs if row.status == "succeeded"), None)
+            summary["earlier_alert"] = None
+            if result is not None and result is not runs[0] and result.needs_human_check:
+                alert = alert_fields(result.verdict, result.flags, True)
+                summary["earlier_alert"] = {"run_id": result.id, "created_at": result.created_at,
+                                            "reasons": alert["needs_human_check_reasons"]}
             return {**summary, **{key: getattr(article, key) for key in
                     ("content", "language", "archive_id", "snapshot")}, "runs": history}
 
@@ -1109,6 +1189,12 @@ class Store:
                 ArticleRow.ref, ArticleRow.category, ArticleRow.archive_id,
             ).where(ArticleRow.ref == ref)).one_or_none()
             return article is not None and self._automatic_attempt_allowed(session, article, at)
+
+    def first_automatic_attempt(self, ref: str) -> bool:
+        """True while the article has no earlier automatic run than its latest."""
+        with Session(self.engine) as session:
+            return session.scalar(select(func.count()).select_from(Run).where(
+                Run.article_ref == ref, Run.origin == "poll")) <= 1
 
     def active_poll_runs(self) -> int:
         with Session(self.engine) as session:

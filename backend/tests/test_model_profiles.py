@@ -123,7 +123,7 @@ async def test_invalid_json_object_relevance_keeps_audit_going(response_format, 
     await engine.start()
     try:
         result = await engine.run(AuditRequest(removed_article=Article(url="https://fabricated.invalid/story", title="Invented", content="Fictional text")))
-        assert result["response"]["verdict"] == "INCONCLUSIVE"
+        assert result["response"]["verdict"] == "AUDIT_FAILED"
         steps = result["steps"]
         assert steps[2]["status"] == "completed" and steps[2]["model"] == "fabricated"
         assert steps[2]["output"]["outcome"] == "inconclusive"

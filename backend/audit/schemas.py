@@ -246,7 +246,7 @@ class ServiceStatus(BaseModel):
 
 
 class WorkflowStep(BaseModel):
-    name: StageName
+    name: str
     title: str
     description: str
 
@@ -263,7 +263,7 @@ class WorkflowDefinition(BaseModel):
     prompts: dict[str, str] = Field(default_factory=dict)
     format_version: int
     steps: list[WorkflowStep]
-    edges: list[tuple[StageName, StageName]]
+    edges: list[tuple[str, str]]
     settings: dict[str, JsonValue]
     sources: dict[str, str]
     dependencies: dict[str, str]
@@ -306,7 +306,7 @@ class RunSummary(BaseModel):
 
 class RunStep(BaseModel):
     """One durable node record, including flexible exact model and evidence I/O."""
-    name: StageName
+    name: str
     status: Literal["completed", "failed", "skipped"]
     input: dict[str, JsonValue]
     output: dict[str, JsonValue]
@@ -317,15 +317,15 @@ class RunStep(BaseModel):
 
 
 class RunError(BaseModel):
-    code: Literal["interrupted", "audit_failed", "cancelled"]
+    code: Literal["interrupted", "audit_failed", "cancelled", "archive_text_missing"]
     message: str
 
 
 class StepLine(BaseModel):
-    name: StageName
+    name: str
     title: str
     status: Literal["completed", "failed", "skipped", "pending", "running", "stopped"]
-    outcome: Literal["pass", "fail", "inconclusive"] | None
+    outcome: str | None
     line: str | None
 
 
@@ -399,7 +399,15 @@ class ArticleLinks(BaseModel):
     archive_url: str | None
 
 
+class EarlierAlert(BaseModel):
+    run_id: str
+    created_at: str
+    reasons: list[str]
+
+
 class ArticleDetail(ArticleSummary):
+    # The last run with a result still needs a person, and a newer run has none.
+    earlier_alert: EarlierAlert | None
     content: str
     language: str | None
     archive_id: str | None

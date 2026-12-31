@@ -2,6 +2,72 @@
 
 ## Unreleased
 
+- **Verdict change:** the related-removals check counts a removal with the same headline at
+  another newspaper. Before, it took such a removal for a duplicate, so an article that
+  several newspapers had removed under one headline could be closed as low public interest,
+  even when a person had decided one of them censored. One newspaper listing a headline
+  twice still counts once. Such a removal is now matched like any other, so a censored one
+  that shares only common words with the article no longer prevents a close by itself. In an
+  offline replay of 186 articles this let one more close stand, of an article that a person
+  had discarded, and no close of a censored one.
+- A failed audit's text no longer ends its reason with two full stops, and the page of a
+  failed run without steps no longer points to step records.
+- Each step of a new audit now says what it found in one or two plain sentences, also when it
+  was skipped or did not finish. The step `explanation` in run details and exports and the
+  stage `summary` in the audit record hold the new sentences. The exact facts and numbers
+  stay in the step details; web search now also keeps its `reasoning` there. Verdicts,
+  findings, thresholds and prompts are unchanged. Saved runs keep their text.
+- The audit result and record no longer carry `needs_human_check`: this service reports
+  what it found, and karakutu decides who checks an article. The record schema moves to
+  version 3.0 with its own file and `$id`; no record was ever posted. Verdicts, flags and
+  the app's own "Needs a person" mark, filter and count are unchanged. The record
+  document now explains each verdict in plain words.
+- Failed retries alone no longer switch automatic audits off: at least one of the three
+  failed articles in a row must have failed on its first automatic attempt. A restart
+  with several retries due therefore leaves automatic audits on.
+- A due retry whose article is gone from the archive, or empty there with no text saved
+  earlier, now uses one of the four attempts and is saved as failed with the new code `archive_text_missing`, so its
+  schedule ends. An archive that cannot be reached or refuses the read uses none.
+- Findings say more: a result says "Related removals: not checked" with the reason when
+  that check could not run; a failed audit still names a dead source or a removal pattern
+  that finished steps had confirmed, without raising the alert; its text says that the
+  article still needs an audit that completes. The source step says whether the credited
+  outlet was searched, was not searched, returned nothing or could not be searched.
+- An audit counts once toward the search breaker, so one article with several refused
+  queries no longer stops the search for every audit. A Brave answer in its documented
+  error shape is a refusal, never an empty result. Web search leaves out the date hint
+  for an impossible or future publication date.
+- The API container ends open requests after 5 seconds at a stop and has 30 seconds in
+  total, so running automatic audits return to the queue instead of using an attempt.
+
+- **Verdict change:** an audit that would end `INCONCLUSIVE` although the model gave no
+  usable answer in the whole run now ends `AUDIT_FAILED`. Before, a model server that
+  listed its model but answered no call could produce a finished inconclusive result when
+  there was no page to compare. This holds for every audit, and such a run creates no
+  record. An automatic one now counts toward the failure streak and is retried on the
+  usual schedule, unless a person already audited the article. `MOVED` and `NOT_REMOVED`
+  are measured without the model and stay as they were; one usable answer or a confirmed
+  flag also keeps the earlier result.
+- Restart automatic audits that a database outage left `queued` or `running` with no
+  task behind them. They no longer fill the automatic batch until the next service
+  restart, and an outage uses no retry attempt and does not count toward the failure
+  streak. If the database is still down when the service stops, a run that was `running`
+  uses one attempt at the next start, as before.
+- Keep saved runs readable with their own workflow steps, titles and order; audit
+  record 2.2 preserves recorded steps and accepts historical names and outcomes.
+- Make the review screens say only what is known. A failed run of a real article links
+  to the article, and says whether a newer audit exists, instead of suggesting a
+  benchmark. Article rows say when their reasons come from an earlier audit, and that
+  a retry waits while automatic audits are off. The “Needs a person” filter shows no
+  number until the list has loaded, and a first status read that fails is reported.
+- Show an audit's steps the same way on the article and the run page: one row per step
+  with what it found, its evidence one click away and its prompts and raw data two. The
+  run page puts them right after the result. A step that ended the audit early is marked
+  “Verdict decided here”.
+- Say on the article page that an earlier audit still needs a person, with its reasons
+  and a link to it, while a newer audit waits, runs, failed or was stopped. The article
+  detail response names that audit in `earlier_alert`.
+
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with
   the setting, so `auto_audit_pause_reason` survives a restart. It clears when a
@@ -29,6 +95,16 @@
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- A low-interest close no longer rests on partial evidence. It needs written answers
+  that agree with it: an exposure worded other than "none", or answers that contradict
+  each other, keep the article in the audit. The related-removals check no longer
+  supports a close when more than 15 removals shared key terms, when a name or acronym
+  was dropped as too common, when nothing was left to show the model because terms were
+  dropped, or when the archive cut the article's list of checks short. The step says what
+  was cut or dropped, and removals a person decided censored are chosen first, and
+  one on the same subject that is not used because of a duplicate entry prevents a close. Relevance
+  prompts must contain `exposure` and `"none"`; an active prompt without them keeps
+  every article until it is updated.
 - The related-removals check counts as run only when it really ran. An incomplete
   archive list, a failed read of the article's own archive record or its checks, and
   an empty, unclear or cut-off model reply now keep a low-interest article in the

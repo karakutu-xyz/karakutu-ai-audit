@@ -1,4 +1,4 @@
-/* Breakpoints: wide >= 1000px (step JSON side by side);
+/* Breakpoints: wide >= 800px (step title beside its sentence);
    compact <= 720px (stack forms/facts, nav gets its own row);
    ledger <= 620px (two-column filters and compact heading);
    narrow <= 480px (reduce main gutters). Keep these bounds across area files. */
@@ -137,7 +137,6 @@ details {
 }
 
 .actions,
-.flag-list,
 .expected-comparison {
   display: flex;
   flex-wrap: wrap;

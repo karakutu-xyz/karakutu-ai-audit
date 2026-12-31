@@ -73,7 +73,7 @@ split by current decision label), and `censored` (the current censored count).
 including a manual audit or a person's stop. A queued or running automatic retry
 counts as `retrying`; a queued or running manual audit counts as `stopped`.
 A stored decision outside the four known values is counted as `unknown`, never printed;
-undecided and unknown articles are excluded from rate denominators. Alerts follow the result's
+undecided and unknown articles are excluded from rate denominators. Alerts follow the app's
 `needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other
 succeeded results count as closes. A censorship
 decision after a close uses the latest local observation of a change to
@@ -314,8 +314,9 @@ it unless the article's URL changes.
 Each failure decision (listing page, article text read, decision refresh) uses
 that read's own outcome, not the client's shared archive label, which other
 callers' reads (running audits) also update; Settings still shows that shared
-label as the latest archive state. A failed refresh or missing text creates no run
-and increments `unreadable`, even when stale text is cached. Failed reads share a
+label as the latest archive state. A failed refresh or missing text increments
+`unreadable`, even when stale text is cached, and creates no run except for a due
+retry without text (below). Failed reads share a
 cooldown per ref/URL, including empty text: ten minutes initially, doubling after
 each failure to a maximum of 24 hours. A readable result clears the failure count.
 Deadlines and counts live only in memory and reset on service restart. An
@@ -326,13 +327,18 @@ repeated submit failures despite readable refreshes; the sweep moves on.
 A live archive article (`ka-` ref and non-null archive id) receives one automatic
 attempt plus up to three retries at +1 h, +24 h and +48 h from its first failure.
 Only articles whose entire run history consists of failed `poll` runs qualify,
-including `audit_failed` and crash `interrupted` failures. The next deadline is the
+including `audit_failed`, `archive_text_missing` and crash `interrupted` failures. The next deadline is the
 later of that fixed offset and one hour after the latest failure. This one-hour
 floor prevents catch-up bursts after downtime, auto-audit being off, or old saved
 failures. Four failed attempts leave the article finally failed locally with
 `reason: retries_exhausted` and no next retry. A success of any origin, a manual
 audit (including a manual failure), or a person's stop ends the schedule. Queued
 and running work also has no retry state and cannot queue another attempt.
+When the archive answers a due retry without the article's text (article gone, or empty
+text and none saved earlier), the attempt is saved as a failed `poll` run with error `archive_text_missing`, no
+steps and no output, so the schedule ends after four attempts. An unreachable archive, a
+refused login or a refused read uses no attempt, and a first audit without text saves
+nothing. Such a run does not count toward the failure streak.
 Retry state is derived from saved runs and survives restarts without a new table.
 Article list and detail expose nullable `retry`: `state` (`scheduled` or
 `exhausted`), `attempts`, `max_attempts` (4), nullable `next_retry_at`, and nullable
@@ -358,14 +364,40 @@ for this failure at most three times within a process; the next failure is
 recorded normally. These continuations resume the same run, so they do not create
 another automatic attempt.
 
-At three or more distinct articles failing in the current poll failure streak,
-the poller attempts to turn auto-audit off through a saved settings override.
+#### Runs lost in a database outage
+
+When a database call of a poll run fails because the database cannot be reached or
+used (a lost connection, a refused or timed-out statement, a full or locked database),
+its task ends and the row stays `queued` or `running`. This records no failure,
+however often it happens: it uses no automatic attempt and does not count toward the
+failure streak. Every 60 seconds the service looks for active poll rows that have no
+task and restarts them, whether or not polling or auto-audit is on. A lost run starts again from its saved input, with its
+partial steps cleared, under the same workflow and readiness rules as any queued poll
+run; a result that could not be saved is computed again. A run that still has a task is
+never started twice, and a scan that meets a stop request waits for the next one. If the same run is lost again after it had started, its next restart
+comes no sooner than 2 minutes after the last one, then 4, 8 and so on up to an hour, so
+it cannot keep the model busy. These waits live in memory. A graceful shutdown returns
+lost runs to `queued` when the database is usable.
+A lost run whose saved input or workflow cannot be read is closed as `interrupted`.
+Two limits remain. If the database is still down at shutdown, nothing can be saved: the
+next start cannot tell a lost `running` run from a crash, records it as `interrupted`, and
+that uses one attempt. If the connection breaks after a result was committed but before
+the service hears so, the result stands but is not counted in the in-memory streak.
+A database error that would happen again on every try (for example an invalid or
+oversized statement) is an ordinary failed attempt instead. Manual and benchmark runs are
+not restarted: one hit by an outage is recorded as failed if the database answers again
+in time, and otherwise keeps its last status until a person stops it or the service
+restarts. Test mode never restarts demo rows.
+
+At three or more distinct articles failing in the current poll failure streak, at
+least one of them on its first automatic attempt, the poller attempts to turn auto-audit off through a saved settings override.
 The same write saves the reason in the same row, and `auto_audit_pause_reason` then
 reads `repeated_run_failures`; a failed write saves neither, stays silent, and the
 next failed run retries. If auto-audit is already off, no write or
 new pause reason is made. The threshold check and disable write share the controls
 lock with enable requests, so an enable reset supersedes a pending failure pause.
-Retries count toward that streak, but each article counts at most once per streak.
+Retries count toward that streak, but each article counts at most once per streak, and
+failed retries alone never switch auto-audit off: after a restart several may be due at once.
 A successful poll run resets the count and article set; waiting/re-queued runs,
 operator stops and manual/benchmark runs do not affect it. Turning auto-audit on
 again resets the count and article set. Each article is counted once even if
@@ -616,10 +648,9 @@ Disabled models retain synthetic runs recording that the model is disabled;
 test mode remains offline with its demo engine.
 
 Every `AuditResult` carries `experimental: true` (results go live marked experimental;
-`run.workflow_id` names the producing workflow) and `needs_human_check`, true for
-`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag and otherwise false; false is not a
-clearance. See
-[the audit result contract](audit-record-schema.md#experimental-results-and-alerts).
+`run.workflow_id` names the producing workflow). It does not say whether a person must
+check the article: `needs_human_check` belongs to the run and article rows below. See
+[what each verdict means](audit-record-schema.md#what-each-verdict-means).
 
 ### Run and queue controls
 
@@ -666,10 +697,11 @@ and its reasons from the article's latest succeeded run, so a flagged article ke
 them while a re-run waits or runs, and after one fails or is stopped; only a newer
 succeeded run replaces or clears them. Its status, verdict and time are still those
 of the latest run, so `INCONCLUSIVE` can be a reason while `latest_verdict` is null.
-`GET /api/articles/{ref}` and the article page describe the latest run only, alert
-included. So while the latest run of a flagged article is unfinished, failed or
-stopped, the list shows the alert and the article page does not; the flagged run is
-in `runs` (Run history on the page). A failed or retrying automatic audit never raises an alert:
+`GET /api/articles/{ref}` describes the latest run only, alert included. While that
+run is unfinished, failed or stopped and the latest succeeded run raised an alert,
+`earlier_alert` names that earlier run: its `run_id`, `created_at` and `reasons`.
+Otherwise it is null. The article page shows it as "An earlier audit still needs a
+person", with a link to that run. A failed or retrying automatic audit never raises an alert:
 its article row shows the state through `retry` instead. Each list response includes
 `needs_human_check_count`, counting alerts matching all other active filters
 before pagination and ignoring the needs filter itself. False is not a clearance.
@@ -715,9 +747,11 @@ dropped, and the next detail read fetches again.
 
 Both run detail/export and article run history compute `summary` on read, never
 persist it. `RunStory` contains verdict, fixed verdict label/headline, up to three
-short factual flag sentences, six step lines in engine order, failed/skipped titles
-and a human-review note. Long findings are available separately and are never pasted
-into the summary. Step lines retain stored explanations (at most 500 characters,
+short factual flag sentences, step lines, failed/skipped titles and a human-review
+note. Step names, titles and order come from the workflow saved with the run; a
+recorded step it does not name follows with a readable name, and a workflow without a
+step list leaves just the recorded steps. Long findings are available separately and
+are never pasted into the summary. Step lines retain stored explanations (at most 500 characters,
 including an ellipsis when truncated), stored skip reasons, outcomes and execution
 status; a running audit marks the next unrecorded step running and subsequent steps
 pending. Queued runs have pending steps. Failed executions without a verdict receive
@@ -776,17 +810,19 @@ stay unchanged; absent new counts are not inferred as web hits in the UI.
 Demo counts describe simulated queries, never real network calls.
 
 When web search is disabled and the web-search step runs (it is skipped when the
-removed URL is live or the article is of low interest), step and verdict explanations start with
+removed URL is live or the article is of low interest), the verdict's findings and the step's
+`details.reasoning` start with
 "Web search is disabled, so the web was not searched. Only archive candidates (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
 "With web search disabled, only archive and cited-source leads could be checked, so
 this inconclusive result does not mean the story is absent." If live pages were
 read, the usual top-results recall caveat is left out. If every lead was unreadable,
-the step and verdict say no readable page came back from the earlier leads, not that
-search quality failed.
+both say no readable page came back from the earlier leads, not that
+search quality failed. The step's own sentence says in plain words that the web was not
+searched, that the search failed, or that part of it failed.
 
-Step and verdict explanations prefix total failure with "Web search failed: all
+The same two texts prefix total failure with "Web search failed: all
 3 search queries failed, so the web was not searched. Only archive candidates (2)
 and cited-source leads (0) were available." Partial failure says "Web search was
 degraded: 1 of 3 search queries failed, so part of the web was not searched." When
@@ -794,8 +830,8 @@ any query failed, an INCONCLUSIVE verdict adds "With search degraded, this
 inconclusive result may only mean the story could not be fully checked, not that it
 is absent." The verdict itself does not change. Page counts distinguish archive candidates, cited-source leads
 and search hits. When the web-search model then fails as well, the step stays failed
-and the audit `AUDIT_FAILED`, but the step keeps these counts and both explanations
-still carry the search note. A search answer without a `results` list counts as a
+and the audit `AUDIT_FAILED`, but the step keeps these counts, its sentence says the
+search failed and the findings still carry the search note. A search answer without a `results` list counts as a
 failed query. API answers with non-empty hits but no usable HTTP(S) URLs also
 count as malformed failures. API requests have a 20-second overall deadline and
 a 2 MiB body cap that also bounds gzip-decoded bodies (other encodings are
@@ -953,7 +989,7 @@ metadata and optionally queues first audits and due retries
 (see [Archive polling](#archive-polling)).
 
 All audit-submission POSTs, benchmark submission and individual cancellation return the
-lean `AuditResult` defined in [the v2 result contract](audit-record-schema.md).
+lean `AuditResult` defined in [the v3 result contract](audit-record-schema.md).
 `GET /api/runs/{id}` returns the same shape: article identity and content hash, run
 metadata with a workflow pointer, nullable verdict, bounded findings, classification,
 stage summaries and typed evidence. It has no article text, input, steps, prompts or
@@ -982,11 +1018,11 @@ cancels it, so a caller must not resubmit: follow `run_id` instead (the review U
 run or refreshes and shows no error). Full data remains at `/api/runs/{id}/details`. Submitted article URLs over
 8,192 UTF-8 bytes fail validation with the existing 422 error shape before creating a run.
 
-Only a succeeded live run with output can serialize to the v2 record for karakutu.
+Only a succeeded live run with output can serialize to the v3 record for karakutu.
 Benchmark, queued, running, failed (including interrupted) and cancelled runs
 produce no record; their API result has `record_id: null` and `lineage: null`.
-API errors retain the stored fixed `audit_failed`, `interrupted` or `cancelled`
-code and message. Failed and retrying audits are excluded from record export and
+API errors retain the stored fixed `audit_failed`, `interrupted`, `cancelled` or
+`archive_text_missing` code and message. Failed and retrying audits are excluded from record export and
 any future consumer write-back. Records use initial lineage or point to the latest
 earlier succeeded live run with output for the same article, skipping failures.
 No route posts records yet.

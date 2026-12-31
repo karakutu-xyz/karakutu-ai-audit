@@ -65,7 +65,7 @@ def test_counts_and_domain_contracts(seeded):
         assert detail.synthetic == (detail.id == "run_demo_disabled")
         assert detail.model == {"name": f"demo-model-{detail.workflow_id[-1]}", "enabled": not detail.synthetic}
         if detail.finished_at and detail.status not in {"failed", "cancelled"}:
-            assert [s.name.value for s in detail.steps] == NAMES
+            assert [s.name for s in detail.steps] == NAMES
         if detail.output:
             assert [s.output for s in detail.steps] == [s.model_dump(mode="json") for s in detail.output.stages]
         for index, step in enumerate(detail.steps):
@@ -104,7 +104,7 @@ def test_scenario_evidence_and_failure_shapes(seeded):
     low = store.run("run_demo_ribbons_v2")
     assert low["verdict"] == "LIKELY_LOW_PUBLIC_INTEREST"
     assert [s["output"]["explanation"] for s in low["steps"][4:]] == [
-        "Skipped: the article was judged of low public interest"] * 2
+        "Skipped: the article was judged of low public interest."] * 2
     kept = store.run("run_demo_kept")
     assert kept["verdict"] == "INCONCLUSIVE"
     assert kept["steps"][3]["output"]["details"]["kept_in_scope"] is True

@@ -180,7 +180,8 @@
           "enum": [
             "audit_failed",
             "interrupted",
-            "cancelled"
+            "cancelled",
+            "archive_text_missing"
           ],
           "title": "Code",
           "type": "string"
@@ -417,36 +418,16 @@
       "title": "ResultRun",
       "type": "object"
     },
-    "StageName": {
-      "description": "The six steps, in pipeline order (AuditResponse.stages is always this order).",
-      "enum": [
-        "classification",
-        "similarity",
-        "relevance",
-        "related_removals",
-        "source",
-        "web_search"
-      ],
-      "title": "StageName",
-      "type": "string"
-    },
-    "StageOutcome": {
-      "enum": [
-        "pass",
-        "fail",
-        "inconclusive"
-      ],
-      "title": "StageOutcome",
-      "type": "string"
-    },
     "StageSummary": {
       "additionalProperties": false,
       "properties": {
         "outcome": {
-          "$ref": "#/$defs/StageOutcome"
+          "title": "Outcome",
+          "type": "string"
         },
         "stage": {
-          "$ref": "#/$defs/StageName"
+          "title": "Stage",
+          "type": "string"
         },
         "summary": {
           "maxLength": 300,
@@ -477,48 +458,9 @@
       "type": "string"
     }
   },
-  "$id": "urn:karakutu-ai-audit:audit-record:2",
+  "$id": "urn:karakutu-ai-audit:audit-record:3",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "allOf": [
-    {
-      "else": {
-        "properties": {
-          "needs_human_check": {
-            "const": false
-          }
-        }
-      },
-      "if": {
-        "anyOf": [
-          {
-            "properties": {
-              "verdict": {
-                "enum": [
-                  "INCONCLUSIVE",
-                  "POSSIBLE_CENSORSHIP"
-                ]
-              }
-            }
-          },
-          {
-            "properties": {
-              "flags": {
-                "minItems": 1
-              }
-            }
-          }
-        ]
-      },
-      "then": {
-        "properties": {
-          "needs_human_check": {
-            "const": true
-          }
-        }
-      }
-    }
-  ],
   "properties": {
     "article": {
       "$ref": "#/$defs/ArticleIdentity"
@@ -591,10 +533,6 @@
         }
       ]
     },
-    "needs_human_check": {
-      "title": "Needs Human Check",
-      "type": "boolean"
-    },
     "notice": {
       "const": "Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, is a finding of censorship; a person decides on independent evidence.",
       "title": "Notice",
@@ -613,7 +551,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "2.1",
+      "const": "3.0",
       "title": "Schema Version",
       "type": "string"
     },
@@ -621,7 +559,6 @@
       "items": {
         "$ref": "#/$defs/StageSummary"
       },
-      "maxItems": 6,
       "title": "Stages",
       "type": "array"
     },
@@ -639,7 +576,6 @@
     "verdict",
     "flags",
     "experimental",
-    "needs_human_check",
     "findings",
     "classification",
     "stages",
@@ -647,6 +583,6 @@
     "error",
     "notice"
   ],
-  "title": "karakutu-ai-audit audit record v2",
+  "title": "karakutu-ai-audit audit record v3",
   "type": "object"
 }

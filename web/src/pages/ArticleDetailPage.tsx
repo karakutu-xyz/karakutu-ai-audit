@@ -1,4 +1,4 @@
-import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
+import { EarlierAudit, ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
 import { useApi, useArticle, useRun } from "../api/hooks";
 import { ApiError, auditArticle, articleAuditError, withheldRunId } from "../api/client";
@@ -20,7 +20,7 @@ import { ErrorState } from "../components/ErrorState";
 import { Loading } from "../components/Loading";
 import { EmptyState } from "../components/EmptyState";
 import { Review } from "../features/review/Review";
-import { AuditStory } from "../features/steps/AuditStory";
+import { AuditSteps } from "../features/steps/AuditSteps";
 import { ArticleText } from "../features/articles/ArticleText";
 import { externalUrl, originalIsDead } from "../features/steps/evidenceSummary";
 import type { ArticleRun } from "../types";
@@ -34,11 +34,11 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
   const run = detail.data?.id === latest?.id ? detail.data : null;
   const summary = run?.summary ?? latest?.summary;
   const running = !!latest && pending(run?.status ?? latest.status);
-  const recorded = run?.steps.length ?? summary?.steps.filter(
-    (step) => !["pending", "running"].includes(step.status),
-  ).length ?? 0;
-  const progress = Math.min(recorded + 1, 6);
-  const done = Math.min(recorded, 6);
+  const steps = summary?.steps ?? [];
+  const total = steps.length;
+  const done = steps.filter((step) => !["pending", "running"].includes(step.status)).length;
+  const active = steps.findIndex((step) => step.status === "running");
+  const progress = active >= 0 ? active + 1 : Math.min(done + 1, total);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const controller = useRef<AbortController | null>(null);
@@ -82,9 +82,16 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
         category: accepted.category, workflow_id: accepted.workflow_id,
         label: null, summary: null,
       };
+      // The accepted run has no result yet; this mark describes only the latest run.
+      // Keep any earlier alert below while the new audit waits or runs.
       setData({
-        ...article, retry: null, needs_human_check: result.needs_human_check,
-        needs_human_check_reasons: [], latest_run_id: accepted.id,
+        ...article, retry: null, needs_human_check: false,
+        needs_human_check_reasons: [],
+        earlier_alert: latest && article.needs_human_check
+          ? { run_id: latest.id, created_at: latest.created_at,
+              reasons: article.needs_human_check_reasons }
+          : article.earlier_alert,
+        latest_run_id: accepted.id,
         latest_run_status: history.status,
         latest_verdict: history.verdict, latest_run_at: history.created_at,
         status: pending(accepted.status) ? "in_progress"
@@ -109,6 +116,9 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
     }
   }
 
+  // The run is read more often than the article: its new result settles the earlier alert.
+  const earlier = article?.earlier_alert && (run ?? latest)?.status !== "succeeded"
+    && <EarlierAudit alert={article.earlier_alert} />;
   const source = run?.steps.find((step) => step.name === "source");
   const original = article?.links.original_url ?? "";
   const originalHref = externalUrl(original);
@@ -145,8 +155,13 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                 {running ? (
                   <>
                     <h2 className="verdict-headline">Audit in progress</h2>
-                    <p role="status">Step {progress} of 6 · {humanize(latest.status)}</p>
-                    <progress aria-label="Audit progress" max={6} value={done} />
+                    <p role="status">
+                      {total > 0 && `Step ${progress} of ${total} · `}
+                      {humanize(latest.status)}
+                    </p>
+                    {total > 0 && <progress aria-label="Audit progress"
+                      max={total} value={done} />}
+                    {earlier}
                   </>
                 ) : summary ? (
                   <>
@@ -166,6 +181,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                       status={status} />}
                     {(run?.needs_human_check ?? article.needs_human_check)
                       && <PersonCallout />}
+                    {earlier}
                     {summary.sentences.map((sentence, index) => (
                       <p className="findings" key={index}>{sentence}</p>
                     ))}
@@ -181,7 +197,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
             )}
             {detail.error && <ErrorState message={detail.error}
               onRetry={detail.refresh} />}
-            {summary && <AuditStory summary={summary} run={run} />}
+            {summary && <AuditSteps summary={summary} run={run} />}
             <ArticleText key={`${articleRef}:${epoch}`} article={article} />
           </article>
           <aside className="article-rail" aria-label="Article facts and actions">
@@ -203,7 +219,8 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
             <button className="button primary article-audit-button"
               disabled={running || submitting}
               onClick={startAudit}>
-              {running ? `Audit running · step ${progress} of 6`
+              {running ? total > 0 ? `Audit running · step ${progress} of ${total}`
+                : "Audit running"
                 : submitting ? "Starting audit…"
                   : latest ? "Re-run audit" : "Run first audit"}
             </button>

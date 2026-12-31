@@ -53,6 +53,8 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # Time to return running automatic audits to the queue; a killed API uses an attempt.
+    stop_grace_period: 30s
     restart: unless-stopped
 
   karakutu-audit-web:

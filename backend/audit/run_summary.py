@@ -1,5 +1,4 @@
 """Deterministic, read-time explanations of saved execution records."""
-from audit.provenance import STEPS
 from audit.workflow.pipeline import STOPPED
 
 VERDICT_TEXT = {
@@ -18,7 +17,8 @@ FLAG_TEXT = {
 }
 
 
-def summarize_run(run: dict) -> dict:
+def summarize_run(run: dict, workflow_steps: list[dict]) -> dict:
+    """`workflow_steps` is the step list saved with the run's own workflow."""
     active = run["status"] in {"queued", "running"}
     cancelled = run["status"] == "cancelled"
     verdict = None if cancelled else run.get("verdict")
@@ -34,7 +34,11 @@ def summarize_run(run: dict) -> dict:
         stage["stage"]: stage for stage in (run.get("output") or {}).get("stages", [])
     }
     steps, next_running = [], run["status"] == "running"
-    for spec in STEPS:
+    # A recorded step its workflow does not name still appears, after the named ones.
+    named = {spec["name"] for spec in workflow_steps}
+    unnamed = [{"name": name, "title": name.replace("_", " ").capitalize()}
+               for name in dict.fromkeys([*recorded, *stages]) if name not in named]
+    for spec in [*workflow_steps, *unnamed]:
         record = recorded.get(spec["name"])
         stage = record.get("output", {}) if record else stages.get(spec["name"], {})
         status = record.get("status", "completed") if record else ("skipped" if stage.get("skipped") else "completed") if stage else "pending"
@@ -49,7 +53,9 @@ def summarize_run(run: dict) -> dict:
         if interrupted:
             # The step was cut off, not judged. Runs saved before this wording existed still
             # say the model failed; the story must not blame the model for a stop.
-            line, outcome = f"Stage did not complete: {STOPPED}.", None
+            outcome = None
+            if STOPPED not in (line or ""):
+                line = f"Stage did not complete: {STOPPED}."  # Only older runs need this.
         if line:
             line = line.strip()
             if status == "skipped" and not line.lower().startswith("skipped"):

@@ -3,6 +3,7 @@ from audit.domain import AuditRequest, Article
 from audit.engine import AuditEngine, NAMES
 from audit.workflow import classification, similarity, relevance, related_removals
 from relevance_helpers import decided
+from test_sentences import assert_plain
 
 @pytest.mark.asyncio
 async def test_disabled_model_never_fabricates_findings():
@@ -46,7 +47,7 @@ async def test_low_interest_short_circuits_after_related_check(monkeypatch):
     assert result['response']['short_circuited_at'] == 'relevance'
     assert result['steps'][3]['output']['details']['kept_unchecked'] is False
     # The relevance call succeeded; the later steps must not read as a failure.
-    assert [s['output']['explanation'] for s in result['steps'][4:]] == ['Skipped: the article was judged of low public interest'] * 2
+    assert [s['output']['explanation'] for s in result['steps'][4:]] == ['Skipped: the article was judged of low public interest.'] * 2
 
 
 @pytest.mark.parametrize('mode', ['unavailable', 'model_failed', 'exception'])
@@ -150,6 +151,109 @@ async def test_unchecked_related_removals_sentence_survives_a_later_audit_failur
     assert result['steps'][3]['output']['details']['kept_unchecked'] is True
     assert ('the related-removals check could not run (archive client disabled), so the '
             'article had stayed in the audit.') in response['findings']
+
+async def audit_with(monkeypatch, *, related, dead_source=False, web_fails=False,
+                     relevant=True, archive=True):
+    """Run the six steps over invented step results."""
+    from types import SimpleNamespace
+    from audit.search.fetch import DeadCandidate
+    from audit.workflow import source, web_search
+
+    dead = DeadCandidate(url='https://agency.example/origin', title='Invented origin',
+                         snippet='', reason='cited source — HTTP 404')
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='No catalog')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence(reason='No archive candidates')
+
+    async def rel(*args, **kwargs):
+        return decided(relevant)
+
+    async def removals(*args, **kwargs):
+        return related
+
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(
+            source_name='Invented Agency' if dead_source else '',
+            dead_source=dead if dead_source else None, reasoning='Invented source result')
+
+    async def web(*args, **kwargs):
+        if web_fails:
+            raise web_search.WebSearchModelFailure('Private model failure body')
+        return web_search.WebSearchEvidence(reasoning='No invented match')
+
+    for module, fn in ((classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, removals), (source, src), (web_search, web)):
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.archive.enabled = archive
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                    source=None, web_search=None)
+    try:
+        return (await engine.run(AuditRequest(removed_article=Article(
+            url='https://fictional.example/story', title='Fictional report',
+            content='Fabricated text'))))['response']
+    finally:
+        await engine.close()
+
+
+PATTERN = related_removals.RelatedRemovalsEvidence(
+    available=True, flag=True, reason='Invented pattern', publishers={'Invented Gazette': 1},
+    members=[related_removals.RelatedRemoval(
+        audit_id=7, title='Invented removal', newspaper='Invented Gazette',
+        decision='censored')])
+NO_PATTERN = related_removals.RelatedRemovalsEvidence(available=True, reason='Invented absence')
+UNREAD = related_removals.RelatedRemovalsEvidence(reason='invented list gap')
+UNCONFIRMED = related_removals.RelatedRemovalsEvidence(
+    available=True, model_failed=True, reason='invented model gap')
+
+
+@pytest.mark.parametrize('related,archive,relevant,expected', [
+    (UNREAD, True, True, 'Related removals: not checked (invented list gap).'),
+    (UNCONFIRMED, True, True, 'Related removals: not checked (invented model gap).'),
+    (UNREAD, False, True, None),
+    (NO_PATTERN, True, True, None),
+    (PATTERN.model_copy(update={'model_failed': True}), True, True, None),
+    # An out-of-scope article already gets its own sentence about the same gap.
+    (UNREAD, True, False, None),
+], ids=['unread', 'unconfirmed', 'archive-off', 'checked', 'flagged', 'out-of-scope'])
+async def test_result_says_when_related_removals_were_not_checked(
+        monkeypatch, related, archive, relevant, expected):
+    response = await audit_with(
+        monkeypatch, related=related, archive=archive, relevant=relevant)
+    assert response['verdict'] == 'INCONCLUSIVE'
+    if expected is None:
+        assert 'not checked' not in response['findings']
+    else:
+        assert response['findings'].endswith(' ' + expected)
+
+
+@pytest.mark.parametrize('related,dead_source', [
+    (PATTERN, False), (NO_PATTERN, True), (PATTERN, True), (NO_PATTERN, False),
+], ids=['pattern', 'dead-source', 'both', 'none'])
+async def test_failed_audit_keeps_what_finished_steps_confirmed(
+        monkeypatch, related, dead_source):
+    kept = 'Steps that finished before the failure found the following.'
+    finished = await audit_with(monkeypatch, related=related, dead_source=dead_source)
+    failed = await audit_with(
+        monkeypatch, related=related, dead_source=dead_source, web_fails=True)
+    assert failed['verdict'] == 'AUDIT_FAILED' and failed['flags'] == []
+    assert ('The article has NOT been audited and still needs an audit that completes.'
+            in failed['findings'])
+    assert 'on every attempt. The article' in failed['findings']
+    assert 'Private' not in failed['findings']
+    if not finished['flags']:
+        assert kept not in failed['findings']
+        return
+    # The same sentences, unchanged, as in an audit that completed.
+    start = finished['findings'].index(
+        ' RED FLAG (SOURCE_DEAD)' if dead_source else ' RELATED REMOVALS')
+    assert failed['findings'].endswith(kept + finished['findings'][start:])
+    assert ('https://agency.example/origin, answers HTTP 404' in failed['findings']) is dead_source
+    assert ('Invented removal' in failed['findings']) is related.flag
+
 
 @pytest.mark.asyncio
 async def test_model_adapter_captures_complete_call_and_failure():
@@ -274,7 +378,12 @@ async def test_remaining_graph_paths(monkeypatch, mode, verdict, statuses):
     assert 'sensitive payload' not in str(result)
     # A failed model step still says whether web search ran, in the step and the verdict.
     down = 'Web search failed: all 3 search queries failed'
-    assert (down in str(result['steps'][-1])) == (mode == 'web_failure_search_down')
+    said = result['steps'][-1]['output']['explanation']
+    assert said.endswith(' The web search failed.') == (mode == 'web_failure_search_down')
+    for step in result['steps'][1:]:
+        assert_plain(step['output']['explanation'])
+    if mode == 'relevance_failure':  # The precise wording stays in the details.
+        assert result['steps'][-1]['output']['details']['reasoning'] == 'No invented match'
     assert (down in str(result['response'])) == (mode == 'web_failure_search_down')
 
 @pytest.mark.asyncio
@@ -415,7 +524,7 @@ async def test_unexpected_stage_failure_saves_trace_and_returns_failed_audit(mon
     assert seen[0]['status'] == 'failed'
     assert seen[0]['output']['details'] == {'error_type':'RuntimeError'}
     # An unexpected error is not a model failure and must not be reported as one.
-    assert seen[0]['output']['explanation'] == 'Stage did not complete: an unexpected error stopped this step.'
+    assert seen[0]['output']['explanation'] == 'This step did not finish: an unexpected error stopped it.'
     assert seen[0]['model_calls'][0]['raw_completion'] == {'message':'actual raw text','score':None}
     assert seen[0]['evidence'][0]['output']['score'] is None
     assert [step['status'] for step in seen] == ['failed'] + ['skipped'] * 5
@@ -441,7 +550,7 @@ async def test_cancellation_records_failed_step_before_propagation(monkeypatch):
         await engine.close()
     assert seen[0]['status'] == 'failed'
     assert seen[0]['model_calls'][0]['raw_completion']['message'] == 'partial'
-    assert seen[0]['output']['explanation'] == 'Stage did not complete: the audit was stopped.'
+    assert seen[0]['output']['explanation'] == 'This step did not finish: the audit was stopped.'
 
 @pytest.mark.asyncio
 async def test_external_task_cancellation_records_in_progress_stage(monkeypatch):
@@ -467,13 +576,14 @@ async def test_external_task_cancellation_records_in_progress_stage(monkeypatch)
         await engine.close()
     assert seen[0]['status'] == 'failed'
     assert seen[0]['model_calls'][0]['raw_completion']['message'] == 'in progress'
+    from audit.provenance import STEPS
     from audit.run_summary import summarize_run
-    story = summarize_run({"status": "cancelled", "steps": seen})
+    story = summarize_run({"status": "cancelled", "steps": seen}, STEPS)
     assert seen[0]["output"]["details"]["error_type"] == "CancelledError"
     assert story["steps"][0]["status"] == "stopped"
     # A person stopped the run; the stored step and the story must not blame the model.
-    assert seen[0]["output"]["explanation"] == "Stage did not complete: the audit was stopped."
-    assert story["steps"][0]["line"] == "Stage did not complete: the audit was stopped."
+    assert seen[0]["output"]["explanation"] == "This step did not finish: the audit was stopped."
+    assert story["steps"][0]["line"] == "This step did not finish: the audit was stopped."
     assert story["steps"][0]["outcome"] is None
     assert story["failed_steps"] == []
     assert all(step["status"] == "pending" for step in story["steps"][1:])

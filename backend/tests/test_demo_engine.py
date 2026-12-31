@@ -76,7 +76,7 @@ async def test_demo_contract_and_deterministic_verdict(number, verdict):
     if verdict == Verdict.POSSIBLE_CENSORSHIP:
         assert "flag for human review" in response.findings
         assert "not a finding of censorship" in response.findings
-    assert [stage.stage.value for stage in response.stages] == NAMES
+    assert [stage.stage for stage in response.stages] == NAMES
     assert [step["name"] for step in observed] == NAMES
     assert observed == result["steps"]
     for index, step in enumerate(observed):

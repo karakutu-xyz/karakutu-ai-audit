@@ -60,8 +60,10 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    The wrapper stores the step's input, output, model calls, evidence and duration as soon as
    the step ends, so a reviewer can watch a run progress.
 4. When a step stops the audit early, the remaining steps are still recorded as skipped. Every
-   run that completes, including `AUDIT_FAILED`, shows all six steps. An interrupted or
-   operator-cancelled run keeps the steps saved so far.
+   run completed by the current engine, including `AUDIT_FAILED`, records all six steps.
+   Saved runs display their own workflow's names, titles and order, followed by any
+   additional recorded steps. An interrupted or operator-cancelled run keeps the
+   steps saved so far.
 5. The engine picks the verdict (next section). The run ends `succeeded`, or `failed` when the
    verdict is `AUDIT_FAILED`.
 6. An operator may stop a queued/running audit as terminal `cancelled`, without a
@@ -74,16 +76,20 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    A poll run still `running` after a crash becomes `failed` / `interrupted` and
    counts as a failed automatic attempt; failed automatic audits retry at +1 h,
    +24 h and +48 h from the first failure, then end as `retries_exhausted`.
+   A due retry that the archive answers without usable text (article gone, or empty
+   with none saved earlier) also uses an attempt (`archive_text_missing`).
    Untried due retries take priority; all remaining automatic candidates share
    one in-memory least-recently-tried queue. Arrival uses the current read counter;
    actual archive reads alone advance a candidate's key. Cooldown skips retain
    their place; each cycle prunes departed candidates. Completed read turns
    survive exceptions and cancellation, and reset on process restart.
    Other incomplete runs also fail with `interrupted`; submit again to retry.
+   A scan every minute restarts active `poll` rows that a database outage left without
+   a task, with growing waits for repeated losses; that uses no automatic attempt.
    Poll runs wait queued for current workflow models and can re-queue up to three
    times per process after a failure during a model outage. Three distinct articles
-   failing in a row (each counted once per streak) attempt to persistently disable
-   auto-audit; failed writes
+   failing in a row (each counted once per streak, at least one on its first automatic
+   attempt) attempt to persistently disable auto-audit; failed writes
    retry on later failures. Enable requests reset the count under the same lock.
    See [Archive polling](data-and-api.md#archive-polling).
 
@@ -113,10 +119,10 @@ flowchart LR
 | 3 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
 | 4 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
 | 5 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
-| 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED` |
+| 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
 
 Step 3 closes scope only when measured P(out) reaches the configured cutoff;
-the model's own relevance answer is reference only. Closing scope does not stop the audit
+the model's own relevance answer can prevent a close but never cause one. Closing scope does not stop the audit
 by itself. Step 4 runs first: a pattern of related removals keeps the article in scope, and so
 does a step 4 that could not run. What each step reads and writes, and
 the thresholds, are in [the workflow guide](workflow.md).
@@ -135,7 +141,8 @@ Models find and describe evidence. They never pick the verdict. Code does:
   note for a partial copy below the floor. Key facts are not compared by
   a model on this path; a person should compare the pages.
 - `AuditEngine.run` in [`engine.py`](../backend/audit/engine.py) delegates the low-interest
-  response to the pipeline and handles failed execution (`AUDIT_FAILED`).
+  response to the pipeline and handles failed execution (`AUDIT_FAILED`), including an
+  `INCONCLUSIVE` result without a flag in a run whose model gave no usable answer.
 - Text overlap is measured, not judged. The thresholds are constants in
   [`textmatch.py`](../backend/audit/search/textmatch.py#L57): 0.99 containment for a move, 0.30
   for a partial match, below 0.20 both ways for a different article. Same-publisher pages are

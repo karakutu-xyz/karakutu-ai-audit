@@ -99,7 +99,7 @@ export interface Run extends RunSummary {
   output: AuditOutput | null;
   steps: Step[];
   error: {
-    code: "interrupted" | "audit_failed" | "cancelled";
+    code: "interrupted" | "audit_failed" | "cancelled" | "archive_text_missing";
     message: string;
   } | null;
   expected_verdict: string | null;
@@ -305,16 +305,9 @@ export type ArticleStatus =
   | "cancelled";
 export type Verdict = (typeof verdictValues)[number];
 export const VERDICTS: readonly string[] = verdictValues;
-export type StageName =
-  | "classification"
-  | "similarity"
-  | "relevance"
-  | "related_removals"
-  | "source"
-  | "web_search";
 
 export interface StepLine {
-  name: StageName;
+  name: string;
   title: string;
   status:
     | "completed"
@@ -323,7 +316,7 @@ export interface StepLine {
     | "pending"
     | "running"
     | "stopped";
-  outcome: "pass" | "fail" | "inconclusive" | null;
+  outcome: string | null;
   line: string | null;
 }
 
@@ -400,7 +393,15 @@ export interface ArticleLinks {
   archive_url: string | null;
 }
 
+export interface EarlierAlert {
+  run_id: string;
+  created_at: string;
+  reasons: string[];
+}
+
 export interface ArticleDetail extends ArticleSummary {
+  /** The last run with a result still needs a person, and a newer run has none. */
+  earlier_alert: EarlierAlert | null;
   content: string;
   language: string | null;
   archive_id: string | null;
@@ -438,7 +439,7 @@ export interface ResultEvidence {
 
 export interface AuditResult {
   schema: "karakutu-ai-audit/audit-result";
-  schema_version: "2.1";
+  schema_version: "3.0";
   record_id: string | null;
   lineage: ResultLineage | null;
   article: { ref: string | null; archive_id: string | null;
@@ -448,14 +449,13 @@ export interface AuditResult {
   verdict: Verdict | null;
   flags: AuditFlag[];
   experimental: true;
-  needs_human_check: boolean;
   findings: string | null;
   classification: ResultClassification | null;
-  stages: { stage: StageName; outcome: "pass" | "fail" | "inconclusive";
+  stages: { stage: string; outcome: string;
     summary: string }[];
   evidence: ResultEvidence | null;
   error: {
-    code: "audit_failed" | "interrupted" | "cancelled";
+    code: "audit_failed" | "interrupted" | "cancelled" | "archive_text_missing";
     message: string;
   } | null;
   notice: string;

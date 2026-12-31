@@ -10,7 +10,6 @@ import pytest
 from audit.api import _result_secrets, create_app
 from audit.config import Settings
 from audit.db import Store
-from audit.domain import needs_human_check
 
 
 TOKEN = "fabricated-test-token-0123456789abcdef"
@@ -1094,6 +1093,7 @@ def test_cancelled_story_marks_interrupted_step_stopped_without_rewriting_it(tmp
 
 
 def test_cancelled_summary_suppresses_stale_verdict_and_flags():
+    from audit.provenance import STEPS
     from audit.run_summary import summarize_run
 
     story = summarize_run({
@@ -1102,7 +1102,7 @@ def test_cancelled_summary_suppresses_stale_verdict_and_flags():
             "flags": ["SOURCE_DEAD", "RELATED_REMOVALS"],
             "stages": [{"stage": "classification", "outcome": "fail"}],
         },
-    })
+    }, STEPS)
     assert story["verdict"] is None
     assert story["human_review_note"] is None
     assert story["sentences"] == []
@@ -1150,9 +1150,9 @@ def test_live_startup_refuses_a_database_holding_demo_data(tmp_path, database_ur
 def assert_lean_result(body):
     from audit.record import AuditResult
     assert AuditResult.model_validate(body).model_dump(mode="json", by_alias=True) == body
-    assert body["schema_version"] == "2.1"
+    assert body["schema_version"] == "3.0"
     assert body["experimental"] is True
-    assert body["needs_human_check"] is needs_human_check(body["verdict"], body["flags"])
+    assert "needs_human_check" not in body
     assert not {"steps", "input", "output", "model", "provenance", "request"} & body.keys()
 
 
@@ -1170,7 +1170,6 @@ def test_submissions_and_single_result_are_lean(tmp_path, database_url, path):
         body = submitted.json()
         assert_lean_result(body)
         assert body["run"]["status"] == "queued"
-        assert body["needs_human_check"] is False
         assert body["record_id"] is body["lineage"] is body["verdict"] is None
         assert body["stages"] == [] and body["evidence"] is None
         run_id = body["run"]["id"]

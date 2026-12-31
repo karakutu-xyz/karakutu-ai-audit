@@ -41,7 +41,7 @@ class Verdict(str, Enum):
 
 
 class StageName(str, Enum):
-    """The six steps, in pipeline order (AuditResponse.stages is always this order)."""
+    """The six steps executed by the current audit pipeline, in order."""
     CLASSIFICATION = "classification"   # IPTC media topics + genre + geographic scope
     SIMILARITY = "similarity"           # find similar link (archive similarity index)
     RELEVANCE = "relevance"             # out of scope?
@@ -125,8 +125,9 @@ class AuditRequest(BaseModel):
 
 
 class StageResult(BaseModel):
-    stage: StageName
-    outcome: StageOutcome
+    # Saved runs may hold step names and outcomes this version does not know.
+    stage: str
+    outcome: str
     # No ge/le bounds: pass-through any float the stage emitted.
     confidence: Optional[float] = None
     explanation: str
@@ -139,7 +140,8 @@ class StageResult(BaseModel):
 class AuditResponse(BaseModel):
     verdict: Verdict
     stages: List[StageResult]
-    short_circuited_at: Optional[StageName] = None
+    # Saved runs may hold steps this version does not know.
+    short_circuited_at: Optional[str] = None
     findings: str
     classification: Optional[Classification] = None
     flags: List[AuditFlag] = Field(default_factory=list)

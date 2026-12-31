@@ -40,6 +40,10 @@ components:
         content:
           title: Content
           type: string
+        earlier_alert:
+          anyOf:
+          - $ref: '#/components/schemas/EarlierAlert'
+          - type: "null"
         host:
           title: Host
           type: string
@@ -157,6 +161,7 @@ components:
       - latest_run_at
       - run_count
       - retry
+      - earlier_alert
       - content
       - language
       - archive_id
@@ -530,8 +535,9 @@ components:
           type: array
         short_circuited_at:
           anyOf:
-          - $ref: '#/components/schemas/StageName'
+          - type: string
           - type: "null"
+          title: Short Circuited At
         stages:
           items:
             $ref: '#/components/schemas/StageResult'
@@ -591,9 +597,6 @@ components:
             - $ref: '#/components/schemas/Correction'
           - type: "null"
           title: Lineage
-        needs_human_check:
-          title: Needs Human Check
-          type: boolean
         notice:
           const: Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, is a finding of censorship;
             a person decides on independent evidence.
@@ -612,13 +615,12 @@ components:
           title: Schema
           type: string
         schema_version:
-          const: "2.1"
+          const: "3.0"
           title: Schema Version
           type: string
         stages:
           items:
             $ref: '#/components/schemas/StageSummary'
-          maxItems: 6
           title: Stages
           type: array
         verdict:
@@ -635,7 +637,6 @@ components:
       - verdict
       - flags
       - experimental
-      - needs_human_check
       - findings
       - classification
       - stages
@@ -683,6 +684,25 @@ components:
       - reason
       title: DeadCopy
       type: object
+    EarlierAlert:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        reasons:
+          items:
+            type: string
+          title: Reasons
+          type: array
+        run_id:
+          title: Run Id
+          type: string
+      required:
+      - run_id
+      - created_at
+      - reasons
+      title: EarlierAlert
+      type: object
     Error:
       additionalProperties: false
       properties:
@@ -691,6 +711,7 @@ components:
           - audit_failed
           - interrupted
           - cancelled
+          - archive_text_missing
           title: Code
           type: string
         message:
@@ -1998,6 +2019,7 @@ components:
           - interrupted
           - audit_failed
           - cancelled
+          - archive_text_missing
           title: Code
           type: string
         message:
@@ -2086,7 +2108,8 @@ components:
           title: Model Calls
           type: array
         name:
-          $ref: '#/components/schemas/StageName'
+          title: Name
+          type: string
         output:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -2413,7 +2436,7 @@ components:
       title: ServiceStatus
       type: object
     StageName:
-      description: The six steps, in pipeline order (AuditResponse.stages is always this order).
+      description: The six steps executed by the current audit pipeline, in order.
       enum:
       - classification
       - similarity
@@ -2422,13 +2445,6 @@ components:
       - source
       - web_search
       title: StageName
-      type: string
-    StageOutcome:
-      enum:
-      - pass
-      - fail
-      - inconclusive
-      title: StageOutcome
       type: string
     StageResult:
       properties:
@@ -2447,13 +2463,15 @@ components:
           title: Explanation
           type: string
         outcome:
-          $ref: '#/components/schemas/StageOutcome'
+          title: Outcome
+          type: string
         skipped:
           default: false
           title: Skipped
           type: boolean
         stage:
-          $ref: '#/components/schemas/StageName'
+          title: Stage
+          type: string
       required:
       - stage
       - outcome
@@ -2464,9 +2482,11 @@ components:
       additionalProperties: false
       properties:
         outcome:
-          $ref: '#/components/schemas/StageOutcome'
+          title: Outcome
+          type: string
         stage:
-          $ref: '#/components/schemas/StageName'
+          title: Stage
+          type: string
         summary:
           maxLength: 300
           title: Summary
@@ -2485,14 +2505,11 @@ components:
           - type: "null"
           title: Line
         name:
-          $ref: '#/components/schemas/StageName'
+          title: Name
+          type: string
         outcome:
           anyOf:
-          - enum:
-            - pass
-            - fail
-            - inconclusive
-            type: string
+          - type: string
           - type: "null"
           title: Outcome
         status:
@@ -2573,8 +2590,8 @@ components:
             maxItems: 2
             minItems: 2
             prefixItems:
-            - $ref: '#/components/schemas/StageName'
-            - $ref: '#/components/schemas/StageName'
+            - type: string
+            - type: string
             type: array
           title: Edges
           type: array
@@ -2668,7 +2685,8 @@ components:
           title: Description
           type: string
         name:
-          $ref: '#/components/schemas/StageName'
+          title: Name
+          type: string
         title:
           title: Title
           type: string

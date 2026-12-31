@@ -131,6 +131,7 @@ async def test_discovery_retry_doubles_delay_and_caps_it(tmp_path, monkeypatch):
     config = Settings(data_dir=tmp_path, model_enabled=True)
     engine = AuditEngine(config.engine_config(), client=client_for(handler))
     app = api.create_app(config, engine)
+    app.state.run_recovery_sleep = asyncio.sleep
     async with app.router.lifespan_context(app):
         task, = app.state.tasks
         await asyncio.wait_for(task, timeout=5)

@@ -1,5 +1,10 @@
 import type { Step } from "../../types";
-import { containment } from "../../format";
+import { containment, humanize } from "../../format";
+
+function pageState(status: number) {
+  return status === 200 ? "opens" : [404, 410].includes(status)
+    ? `gone (HTTP ${status})` : `answers HTTP ${status}`;
+}
 
 export function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -62,7 +67,7 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
     if (entry.status === undefined && typeof item.status === "number") entry.status = item.status;
     entry.measured ??= containment(item.old_in_new) || undefined;
     entry.reason ??= fetchReason(item.reason);
-    const status = entry.status === undefined ? "" : ` · HTTP ${entry.status}`;
+    const status = entry.status === undefined ? "" : ` · ${pageState(entry.status)}`;
     // Why a page could not be read, unless it only repeats the HTTP status.
     const reason = entry.reason && !(status && entry.reason.startsWith(`HTTP ${entry.status}`))
       ? ` · ${entry.reason}` : "";
@@ -82,8 +87,7 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
   }
   if (step.name === "similarity") {
     for (const candidate of items(details.candidates)) page(candidate);
-  }
-  if (step.name === "source") {
+  } else if (step.name === "source") {
     if (typeof details.attribution_quote === "string" && details.attribution_quote) {
       lines.push({ text: "Attribution quote", quote: details.attribution_quote });
     }
@@ -92,29 +96,21 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
     const sourceMeasured = containment(details.source_containment);
     if (sourceMeasured) lines.push({ text: `Cited source · ${sourceMeasured}` });
     page(details.dead_source, "Cited source · ");
-  }
-  if (step.name === "web_search") {
+  } else if (step.name === "web_search") {
     for (const match of items(details.matches)) page(match, "Story match · ");
     if (typeof details.search_queries === "number" && details.search_queries > 0 &&
         details.search_queries_failed === details.search_queries) {
       lines.push({ text: "Web search failed; the web was not searched." });
     }
-    for (const [key, label] of [
-      ["search_queries", "search queries attempted"],
-      ["search_queries_failed", "search queries failed"],
-      ["web_hits", "search hits"], ["archive_candidates", "archive candidates"],
-      ["cited_source_leads", "cited-source leads"],
-      ["hits_searched", "total candidates"], ["live_pages_read", "live pages read"],
-      ["unreadable_count", "unreadable pages"],
-    ]) {
-      if (typeof details[key] === "number") {
-        lines.push({ text: `${details[key]} ${label}` });
-      }
-    }
+    const counts = [["search_queries", "searches"], ["search_queries_failed", "failed"],
+      ["web_hits", "search hits"], ["live_pages_read", "pages read"],
+      ["unreadable_count", "pages could not be read"],
+    ].filter(([key]) => typeof details[key] === "number" && details[key] > 0)
+      .map(([key, label]) => `${label}: ${details[key]}`).join(" · ");
+    if (counts) lines.push({ text: counts.charAt(0).toUpperCase() + counts.slice(1) });
     const measured = containment(details.old_in_new);
     if (measured) lines.push({ text: `Moved copy · ${measured}` });
-  }
-  if (step.name === "related_removals") {
+  } else if (step.name === "related_removals") {
     for (const value of items(details.members)) {
       const member = record(value);
       const text = [member.title, member.newspaper]
@@ -125,8 +121,21 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
     if (publishers.length) {
       lines.push({ text: `${publishers.length} publishers · ${publishers.join(", ")}` });
     }
+  } else if (!["classification", "relevance"].includes(step.name)) {
+    // Any other step: its plain numbers and yes/no answers, never its stored texts.
+    for (const [key, value] of Object.entries(details)) {
+      if (typeof value === "number") lines.push({ text: `${humanize(key)}: ${value}` });
+      if (typeof value === "boolean") {
+        lines.push({ text: `${humanize(key)}: ${value ? "yes" : "no"}` });
+      }
+    }
   }
-  return lines.filter((line, index) => lines.findIndex((other) =>
+  // A page named with its role ("Cited source") needs no second line without it.
+  const named = new Set(lines.filter((line) => line.text.includes("Cited source · "))
+    .map((line) => line.url));
+  const unique = lines.filter((line) => !line.url || !named.has(line.url)
+    || line.text.startsWith("Cited source"));
+  return unique.filter((line, index) => unique.findIndex((other) =>
     other.text === line.text && other.url === line.url && other.quote === line.quote,
   ) === index);
 }

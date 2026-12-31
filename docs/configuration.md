@@ -45,7 +45,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `MODEL_TIMEOUT` | Model request timeout in seconds (1 to 600). | 90 | test: ignored; live/production: optional | no | Operator latency budget |
 | `MODEL_MAX_TOKENS` | Maximum model output tokens (128 to 16384); a limit, not a credential. | 2048 | test: ignored; live/production: optional | no | Operator output budget |
 | `MODEL_TEMPERATURE` | Model sampling temperature. | 1.0 | test: ignored; live/production: optional | no | Provider sampling guidance |
-| `RELEVANCE_CLOSE_CUTOFF` | Close only when measured P(out) reaches this cutoff (0.5 < x <= 1.0); missing confidence, relevance model failure, an active prompt without the required tokens, or a related-removals check that could not run keeps the article in the audit. Relevance always requests temperature 0 and token logprobs. | 0.90 | test: ignored; live/production: optional | no | Operator closing threshold; re-measure changes |
+| `RELEVANCE_CLOSE_CUTOFF` | Close only when measured P(out) reaches this cutoff (0.5 < x <= 1.0); missing confidence, relevance model failure, written answers that contradict a close, an active prompt without the required tokens, or a related-removals check that could not run or saw only part of the removals keeps the article in the audit. Relevance always requests temperature 0 and token logprobs. | 0.90 | test: ignored; live/production: optional | no | Operator closing threshold; re-measure changes |
 | `MODEL_THINKING_CONTROL` | Thinking extension: lmstudio, reasoning_effort or none; set none for hosted. | lmstudio profile: lmstudio; openai_compatible: none | test: ignored; live/production: optional; omit rather than set empty | no | Provider capability; hosted usually none |
 | `MODEL_RESPONSE_FORMAT` | JSON mode: json_schema, json_object or auto; hosted usually auto. | lmstudio: json_schema; openai_compatible: auto | test: ignored; live/production: optional; omit rather than set empty | no | Provider capability; hosted usually auto |
 | `MODEL_NAME_CLASSIFICATION` | Optional classification model; latest API assignment wins. | inherit MODEL_NAME | test: ignored; live/production: optional | no | LM Studio model list or provider catalog |
@@ -59,7 +59,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `STAAN_API_KEY` | Staan account credential; UNCONFIRMED trial contract. | empty | test: ignored; live/production: only when staan | yes | Set in protected runtime configuration |
 | `STAAN_API_URL` | Staan HTTPS endpoint without credentials/query; UNCONFIRMED trial contract. | empty | test: ignored; live/production: required when staan | no | Set in protected runtime configuration |
 | `SEARCH_MIN_INTERVAL_SECONDS` | Minimum seconds between API request starts; sequential, finite and at least 0. | 1.1 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
-| `SEARCH_BREAKER_THRESHOLD` | Consecutive API refusals (any HTTP 4xx or a Mojeek error status) before cooldown; at least 1. | 3 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
+| `SEARCH_BREAKER_THRESHOLD` | Consecutive audits with an API refusal (any HTTP 4xx, a Mojeek error status or a Brave error body) before cooldown; at least 1. | 3 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARCH_BREAKER_COOLDOWN_SECONDS` | API breaker cooldown seconds; finite, at least 0; Retry-After can extend to 24 h. | 900 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARCH_MONTHLY_CAP` | Requests per provider per UTC month; persisted; at least 0, with 0 forbidding searches. | 1000 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARXNG_URL` | Local/Tilt search endpoint; Compose overrides to internal service. | http://127.0.0.1:2202 | test: ignored; live/production: required when searxng | no | Bundled search; local runner derives an empty URL from KARAKUTU_SEARCH_PORT and rejects loopback port mismatches |
@@ -345,7 +345,9 @@ upstream text, endpoints, queries or credentials.
 API requests are serialized per provider instance, starting at least
 `SEARCH_MIN_INTERVAL_SECONDS` apart. Three consecutive refusals by default open
 the breaker for 900 seconds, extended by numeric 429 `Retry-After` up to 24 hours.
-Any HTTP 4xx or a Mojeek error status is a refusal. No refused request is retried.
+Each audit counts once per streak, however many of its queries are refused.
+Any HTTP 4xx, a Mojeek error status or a Brave error body is a refusal. No refused
+request is retried.
 A 4xx other than 401, 403 or 429 rejects only that query, but still counts toward
 the breaker. Every other failure, including an open breaker or a reached cap, stops
 all later queries in that audit; the cited-outlet lookup shares this memory. Monthly quota

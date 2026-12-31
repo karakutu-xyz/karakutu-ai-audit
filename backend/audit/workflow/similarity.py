@@ -40,6 +40,10 @@ from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX, tokens
 
 
 ARCHIVE_CANDIDATES = 5
+ARCHIVE_OFF = ("the archive client is disabled (no wallet keyfile), "
+               "so no similar-link lookup was made")
+NOTHING_RETURNED = ("the archive returned no similar articles (URL not "
+                    "archived, nothing similar, or archive unreachable)")
 
 
 class SimilarCandidate(BaseModel):
@@ -87,12 +91,10 @@ async def run(removed: Article, *, client: Optional[KarakutuClient] = None) -> S
     """Ask the archive for similar articles, fetch them, measure same-publisher live ones."""
     client = client if client is not None else get_karakutu_client()
     if not client.enabled:
-        return SimilarityEvidence(reason="the archive client is disabled (no wallet keyfile), "
-                                         "so no similar-link lookup was made")
+        return SimilarityEvidence(reason=ARCHIVE_OFF)
     similar = await client.find_similar_by_url(removed.url, limit=ARCHIVE_CANDIDATES)
     if not similar:
-        return SimilarityEvidence(reason="the archive returned no similar articles (URL not "
-                                         "archived, nothing similar, or archive unreachable)")
+        return SimilarityEvidence(reason=NOTHING_RETURNED)
 
     pairs = [
         (s, SearchResult(url=s.link, title=s.title or "", snippet=s.description or "",
