@@ -128,15 +128,15 @@ def test_list_result_and_saved_workflow_routes(saved_run):
     assert result["stages"][1]["outcome"] == "match"
 
 
-def test_record_keeps_output_steps_and_validates_v2_schema(saved_run):
+def test_record_keeps_output_steps_and_validates_v3_schema(saved_run):
     _, run, workflow = saved_run
     original = deepcopy(run)
     record = build_record(run, workflow)
     assert run == original
-    assert record["schema_version"] == "2.2"
+    assert record["schema_version"] == "3.0"
     assert [step["stage"] for step in record["stages"]] == RECORDED
     assert record["stages"][1]["outcome"] == "match"
-    schema = Path(__file__).resolve().parents[2] / "docs/audit-record.v2.schema.json"
+    schema = Path(__file__).resolve().parents[2] / "docs/audit-record.v3.schema.json"
     validator = Draft202012Validator(json.loads(schema.read_text()))
     validator.validate(record)
     run["output"]["stages"] *= 2
