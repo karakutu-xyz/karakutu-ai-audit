@@ -5,8 +5,8 @@
 - Failed retries alone no longer switch automatic audits off: at least one of the three
   failed articles in a row must have failed on its first automatic attempt. A restart
   with several retries due therefore leaves automatic audits on.
-- A due retry whose article has no text in the archive now uses one of the four
-  attempts and is saved as failed with the new code `archive_text_missing`, so its
+- A due retry whose article is gone from the archive, or empty there with no text saved
+  earlier, now uses one of the four attempts and is saved as failed with the new code `archive_text_missing`, so its
   schedule ends. An archive that cannot be reached or refuses the read uses none.
 - Findings say more: a result says "Related removals: not checked" with the reason when
   that check could not run; a failed audit still names a dead source or a removal pattern
