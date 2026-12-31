@@ -8,8 +8,8 @@ first: most changes touch a rule that the docs explain.
 - **No result is a finding of censorship.** Keep that true in code, prompts, UI text and docs.
   `POSSIBLE_CENSORSHIP` nominates an article for human review; `FOUND_ONLINE`, `MOVED` and
   `NOT_REMOVED` never excuse a removal. A web-search model failure is `AUDIT_FAILED`,
-  never a quiet negative result. Relevance model failure keeps the article in scope
-  and continues the audit.
+  never a quiet negative result, and so is an inconclusive audit without a flag whose
+  model gave no usable answer. Relevance model failure keeps the article in scope and continues the audit.
 - **No real data, ever.** Do not commit real article text, headlines, URLs, people's names,
   personal data, datasets, databases, reports or secrets: not in source, tests, prompts, docs or
   commit messages. Make up test inputs inline and use reserved host names such as
@@ -68,6 +68,8 @@ archive or real dataset.
 | `test_db.py` | Storage, filters, migrations and rollback, prompt seeding and activation |
 | `test_provenance.py` | What goes into the workflow fingerprint, and that secrets do not |
 | `test_workflow_engine.py` | Graph paths, early exits, model call capture, cancellation |
+| `test_unanswered_model.py` | A model that is listed but gives no usable answer: failed audits, retries, unchanged measured verdicts |
+| `test_run_recovery.py` | Automatic runs that a database outage left without a task |
 | `test_workflow_verdicts.py` | The deterministic verdict rules |
 | `test_workflow_textmatch.py` | Text containment and thresholds |
 | `test_workflow_fetch.py`, `test_workflow_ssrf_guard.py` | Guarded page fetching |
@@ -106,15 +108,14 @@ Either way the workflow fingerprint changes. A prompt change changes verdicts, s
 benchmark before and after and say what moved. Prompt examples must be made up. The full
 procedure is in [Change a prompt or rule](workflow.md#change-a-prompt-or-rule).
 
-## Add a workflow step
+## Add, rename or remove a workflow step
 
 Steps are wired in several places. Follow an existing step such as `relevance` and change:
 
 1. A new module in [`backend/audit/workflow/`](../backend/audit/workflow) with a `run`
    function that returns its evidence.
 2. The step name: `StageName` in [`domain.py`](../backend/audit/domain.py#L42), `NAMES` and the
-   `_execute` branch in [`engine.py`](../backend/audit/engine.py#L259), `ORDER` in
-   [`pipeline.py`](../backend/audit/workflow/pipeline.py#L27), and `STEPS` in
+   `_execute` branch in [`engine.py`](../backend/audit/engine.py#L259), and `STEPS` in
    [`provenance.py`](../backend/audit/provenance.py).
 3. If the step calls a model: its prompt in `prompts.py` and `prompt_registry.py`, its agent in
    [`agents.py`](../backend/audit/workflow/agents.py), its name in `MODEL_STEPS` in
@@ -128,7 +129,9 @@ Steps are wired in several places. Follow an existing step such as `relevance` a
    demo run.
 6. Tests in `test_workflow_engine.py` and `test_demo_seed.py`, and the step table in [the workflow guide](workflow.md).
 
-The UI draws steps from the run data, so it usually needs no change.
+Saved runs keep the names, titles and order of the workflow saved with them, so
+nothing in the UI or API models needs a change. `STEPS` in `provenance.py` is the
+only place with titles. A step with its own evidence lines needs `evidenceSummary.ts`.
 
 ## Change the API or the database
 

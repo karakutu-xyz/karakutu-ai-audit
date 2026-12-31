@@ -358,6 +358,31 @@ for this failure at most three times within a process; the next failure is
 recorded normally. These continuations resume the same run, so they do not create
 another automatic attempt.
 
+#### Runs lost in a database outage
+
+When a database call of a poll run fails because the database cannot be reached or
+used (a lost connection, a refused or timed-out statement, a full or locked database),
+its task ends and the row stays `queued` or `running`. This records no failure,
+however often it happens: it uses no automatic attempt and does not count toward the
+failure streak. Every 60 seconds the service looks for active poll rows that have no
+task and restarts them, whether or not polling or auto-audit is on. A lost run starts again from its saved input, with its
+partial steps cleared, under the same workflow and readiness rules as any queued poll
+run; a result that could not be saved is computed again. A run that still has a task is
+never started twice, and a scan that meets a stop request waits for the next one. If the same run is lost again after it had started, its next restart
+comes no sooner than 2 minutes after the last one, then 4, 8 and so on up to an hour, so
+it cannot keep the model busy. These waits live in memory. A graceful shutdown returns
+lost runs to `queued` when the database is usable.
+A lost run whose saved input or workflow cannot be read is closed as `interrupted`.
+Two limits remain. If the database is still down at shutdown, nothing can be saved: the
+next start cannot tell a lost `running` run from a crash, records it as `interrupted`, and
+that uses one attempt. If the connection breaks after a result was committed but before
+the service hears so, the result stands but is not counted in the in-memory streak.
+A database error that would happen again on every try (for example an invalid or
+oversized statement) is an ordinary failed attempt instead. Manual and benchmark runs are
+not restarted: one hit by an outage is recorded as failed if the database answers again
+in time, and otherwise keeps its last status until a person stops it or the service
+restarts. Test mode never restarts demo rows.
+
 At three or more distinct articles failing in the current poll failure streak,
 the poller attempts to turn auto-audit off through a saved settings override.
 The same write saves the reason in the same row, and `auto_audit_pause_reason` then
@@ -715,9 +740,11 @@ dropped, and the next detail read fetches again.
 
 Both run detail/export and article run history compute `summary` on read, never
 persist it. `RunStory` contains verdict, fixed verdict label/headline, up to three
-short factual flag sentences, six step lines in engine order, failed/skipped titles
-and a human-review note. Long findings are available separately and are never pasted
-into the summary. Step lines retain stored explanations (at most 500 characters,
+short factual flag sentences, step lines, failed/skipped titles and a human-review
+note. Step names, titles and order come from the workflow saved with the run; a
+recorded step it does not name follows with a readable name, and a workflow without a
+step list leaves just the recorded steps. Long findings are available separately and
+are never pasted into the summary. Step lines retain stored explanations (at most 500 characters,
 including an ellipsis when truncated), stored skip reasons, outcomes and execution
 status; a running audit marks the next unrecorded step running and subsequent steps
 pending. Queued runs have pending steps. Failed executions without a verdict receive

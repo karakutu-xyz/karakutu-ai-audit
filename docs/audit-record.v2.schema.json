@@ -417,36 +417,16 @@
       "title": "ResultRun",
       "type": "object"
     },
-    "StageName": {
-      "description": "The six steps, in pipeline order (AuditResponse.stages is always this order).",
-      "enum": [
-        "classification",
-        "similarity",
-        "relevance",
-        "related_removals",
-        "source",
-        "web_search"
-      ],
-      "title": "StageName",
-      "type": "string"
-    },
-    "StageOutcome": {
-      "enum": [
-        "pass",
-        "fail",
-        "inconclusive"
-      ],
-      "title": "StageOutcome",
-      "type": "string"
-    },
     "StageSummary": {
       "additionalProperties": false,
       "properties": {
         "outcome": {
-          "$ref": "#/$defs/StageOutcome"
+          "title": "Outcome",
+          "type": "string"
         },
         "stage": {
-          "$ref": "#/$defs/StageName"
+          "title": "Stage",
+          "type": "string"
         },
         "summary": {
           "maxLength": 300,
@@ -613,7 +593,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "2.1",
+      "const": "2.2",
       "title": "Schema Version",
       "type": "string"
     },
@@ -621,7 +601,6 @@
       "items": {
         "$ref": "#/$defs/StageSummary"
       },
-      "maxItems": 6,
       "title": "Stages",
       "type": "array"
     },

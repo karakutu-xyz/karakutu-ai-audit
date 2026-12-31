@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Verdict change:** an audit that would end `INCONCLUSIVE` although the model gave no
+  usable answer in the whole run now ends `AUDIT_FAILED`. Before, a model server that
+  listed its model but answered no call could produce a finished inconclusive result when
+  there was no page to compare. This holds for every audit, and such a run creates no
+  record. An automatic one now counts toward the failure streak and is retried on the
+  usual schedule, unless a person already audited the article. `MOVED` and `NOT_REMOVED`
+  are measured without the model and stay as they were; one usable answer or a confirmed
+  flag also keeps the earlier result.
+- Restart automatic audits that a database outage left `queued` or `running` with no
+  task behind them. They no longer fill the automatic batch until the next service
+  restart, and an outage uses no retry attempt and does not count toward the failure
+  streak. If the database is still down when the service stops, a run that was `running`
+  uses one attempt at the next start, as before.
+- Keep saved runs readable with their own workflow steps, titles and order; audit
+  record 2.2 preserves recorded steps and accepts historical names and outcomes.
+
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with
   the setting, so `auto_audit_pause_reason` survives a restart. It clears when a
@@ -29,6 +45,16 @@
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- A low-interest close no longer rests on partial evidence. It needs written answers
+  that agree with it: an exposure worded other than "none", or answers that contradict
+  each other, keep the article in the audit. The related-removals check no longer
+  supports a close when more than 15 removals shared key terms, when a name or acronym
+  was dropped as too common, when nothing was left to show the model because terms were
+  dropped, or when the archive cut the article's list of checks short. The step says what
+  was cut or dropped, and removals a person decided censored are chosen first, and
+  one on the same subject that is not used because of a duplicate entry prevents a close. Relevance
+  prompts must contain `exposure` and `"none"`; an active prompt without them keeps
+  every article until it is updated.
 - The related-removals check counts as run only when it really ran. An incomplete
   archive list, a failed read of the article's own archive record or its checks, and
   an empty, unclear or cut-off model reply now keep a low-interest article in the

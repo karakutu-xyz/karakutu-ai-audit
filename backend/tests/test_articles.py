@@ -124,13 +124,13 @@ def test_articles_migration_failure_is_transactional(tmp_path):
 def test_summary_verdict_table_and_flags(verdict):
     story = summarize_run({"status": "failed" if verdict == Verdict.AUDIT_FAILED else "succeeded",
         "verdict": verdict.value, "steps": [], "output": {"findings": "Must never be pasted.",
-        "flags": ["SOURCE_DEAD", "RELATED_REMOVALS"]}})
+        "flags": ["SOURCE_DEAD", "RELATED_REMOVALS"]}}, STEPS)
     parsed = RunStory.model_validate(story)
     assert (parsed.verdict_label, parsed.headline) == VERDICT_TEXT[verdict.value]
     assert len(parsed.sentences) == 2
     assert "Must never" not in str(story)
     assert (parsed.human_review_note is None) == (verdict == Verdict.AUDIT_FAILED)
-    assert [s.name.value for s in parsed.steps] == [s["name"] for s in STEPS]
+    assert [s.name for s in parsed.steps] == [s["name"] for s in STEPS]
 
 
 def test_summary_step_lines_failure_skips_and_running():
@@ -138,7 +138,7 @@ def test_summary_step_lines_failure_skips_and_running():
         {"name": "classification", "status": "completed", "output": {"explanation": "  " + "F" * 600, "outcome": "pass"}},
         {"name": "similarity", "status": "failed", "output": {"explanation": "Fictional failure", "outcome": "inconclusive"}},
         {"name": "relevance", "status": "skipped", "output": {"explanation": "earlier step failed", "outcome": "inconclusive"}}]}
-    story = summarize_run(record)
+    story = summarize_run(record, STEPS)
     assert story["verdict"] == "AUDIT_FAILED"
     assert story["human_review_note"] is None
     assert len(story["steps"][0]["line"]) == 500 and story["steps"][0]["line"].endswith("…")
@@ -146,12 +146,12 @@ def test_summary_step_lines_failure_skips_and_running():
     assert story["skipped_steps"] == [STEPS[2]["title"]]
     assert story["steps"][2]["line"] == "Skipped: earlier step failed"
     record.update(status="running", steps=record["steps"][:1])
-    story = summarize_run(record)
+    story = summarize_run(record, STEPS)
     assert story["verdict_label"] == "Audit in progress"
     assert [s["status"] for s in story["steps"]] == ["completed", "running", "pending", "pending", "pending", "pending"]
     assert story["steps"][1]["line"] is None
     record.update(status="queued", steps=[])
-    assert all(s["status"] == "pending" for s in summarize_run(record)["steps"])
+    assert all(s["status"] == "pending" for s in summarize_run(record, STEPS)["steps"])
 
 
 def test_demo_list_filters_detail_and_sql_projection(tmp_path):
@@ -1212,7 +1212,7 @@ def test_story_never_blames_the_model_for_a_stopped_step(run_status):
     stopped = {"name": "classification", "status": "failed", "output": {
         "explanation": "Stage did not complete: the analysis model failed.", "outcome": "inconclusive",
         "details": {"error_type": "CancelledError"}}}
-    story = summarize_run({"status": run_status, "verdict": None, "steps": [stopped]})
+    story = summarize_run({"status": run_status, "verdict": None, "steps": [stopped]}, STEPS)
     step = story["steps"][0]
     assert step["line"] == "Stage did not complete: the audit was stopped."
     assert step["outcome"] is None
@@ -1229,7 +1229,7 @@ def test_model_failures_keep_their_wording():
     failed = {"name": "relevance", "status": "failed", "output": {
         "explanation": "Stage did not complete: the analysis model failed.", "outcome": "inconclusive",
         "details": {}}}
-    step = summarize_run({"status": "failed", "verdict": None, "steps": [failed]})["steps"][2]
+    step = summarize_run({"status": "failed", "verdict": None, "steps": [failed]}, STEPS)["steps"][2]
     assert step["line"] == "Stage did not complete: the analysis model failed."
     assert step["outcome"] == "inconclusive"
 
