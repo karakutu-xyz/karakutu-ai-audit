@@ -1092,3 +1092,19 @@ async def test_incomplete_listing_stops_poll_but_import_keeps_rows_and_gaps(
         assert response.status_code == 200 and response.json()['imported'] == 1
         assert store.article('ka-7') is not None
         assert store.poll_status()['gaps'] == gaps
+
+
+@pytest.mark.parametrize('metadata,complete', [
+    ({}, True),
+    *[({field: value}, complete)
+      for field in ('has_more', 'group_truncated')
+      for value, complete in [(None, True), (False, True), (True, False),
+                              ('false', False), (0, False), (1, False), ([], False)]],
+    *[({'total': value}, complete) for value, complete in [
+        (None, True), (0, True), (1, True), (2, False),
+        (True, False), (False, False), ('1', False), (1.0, False), ([], False)]],
+])
+async def test_first_dead_check_requires_complete_metadata(archive_client, metadata, complete):
+    body = {'checks': {'entries': [{'check_date': 102, 'status': 404}], **metadata}}
+    client = await archive_client(lambda request: httpx.Response(200, json=body))
+    assert await client.first_dead_check(7) == (102, complete)

@@ -259,7 +259,11 @@ class KarakutuClient:
             return []
 
     async def first_dead_check(self, article_id) -> tuple[int | None, bool]:
-        """The first dead check's date, if any, and whether every check could be read."""
+        """The first dead check's date and whether entries and pagination are complete.
+
+        Missing pagination fields are accepted; affirmative or malformed truncation
+        metadata and totals above the entry count leave the read incomplete.
+        """
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks']})
         checks = body.get('checks') if isinstance(body, dict) else None
         # An article without checks still has an empty list of entries.
@@ -272,7 +276,11 @@ class KarakutuClient:
             first = int(first_dead_check_date(checks) or 0) or None
         except (AttributeError, TypeError, ValueError, OverflowError):
             first = first_dead_check_date({'entries': readable})
-        return first, len(readable) == len(entries)
+        total = checks.get('total')
+        complete = (all(checks.get(field) is None or checks.get(field) is False
+                        for field in ('has_more', 'group_truncated'))
+                    and (total is None or (type(total) is int and total <= len(entries))))
+        return first, len(readable) == len(entries) and complete
 
     async def get_article(self, article_id):
         body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
@@ -309,7 +317,7 @@ class KarakutuClient:
         negotiated = self.audit_contract
         contract = negotiated or ('legacy' if statuses else 'current')
         partitions = iter(statuses if contract == 'legacy' else AUDIT_TABS)
-        seen_audits = set()
+        seen_audits = {}  # audit id -> its rows so far
         first_request = True
         while (partition := next(partitions, None)) is not None:
             status = partition if contract == 'legacy' else None
@@ -434,13 +442,8 @@ class KarakutuClient:
                             if audit_id in seen:
                                 continue
                             seen.add(audit_id)
-                    if contract == 'current' and isinstance(
-                            audit_id, (str, int, float)):
-                        if audit_id in seen_audits:
-                            continue
-                        seen_audits.add(audit_id)
                     item_status = audit_status_code(item.get('status'))
-                    rows.append({
+                    row = {
                         'audit_id': item.get('id'), 'article_id': art.get('id'),
                         'url': art.get('link') or '', 'title': art.get('title') or '',
                         'newspaper': newspaper_name(art.get('newspaper')),
@@ -449,7 +452,20 @@ class KarakutuClient:
                         'created_at': item.get('created_at'),
                         'updated_at': item.get('updated_at'),
                         'publish_date': art.get('publish_date'),
-                    })
+                    }
+                    if isinstance(audit_id, (str, int, float)):
+                        earlier = seen_audits.setdefault(audit_id, [])
+                        # A different later observation that is censored shows that
+                        # the list changed while it was read.
+                        if row['decision'] == 'censored':
+                            for first in earlier:
+                                if any(first[k] != row[k] for k in
+                                       ('decision', 'article_id', 'title', 'url')):
+                                    first['censored_later'] = True
+                        if earlier and contract == 'current':
+                            continue  # the first observation stays
+                        earlier.append(row)
+                    rows.append(row)
                 if len(items) < 100:
                     if contract == 'current' and (
                             (first_total is not None

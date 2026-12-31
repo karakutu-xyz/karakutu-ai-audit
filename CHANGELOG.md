@@ -45,6 +45,16 @@
   it could not, the article gets the full audit. Activating or rolling back to a
   prompt version without the current required tokens is refused, and an old
   relevance prompt still active after an upgrade keeps every article.
+- A low-interest close no longer rests on partial evidence. It needs written answers
+  that agree with it: an exposure worded other than "none", or answers that contradict
+  each other, keep the article in the audit. The related-removals check no longer
+  supports a close when more than 15 removals shared key terms, when a name or acronym
+  was dropped as too common, when nothing was left to show the model because terms were
+  dropped, or when the archive cut the article's list of checks short. The step says what
+  was cut or dropped, and removals a person decided censored are chosen first, and
+  one on the same subject that is not used because of a duplicate entry prevents a close. Relevance
+  prompts must contain `exposure` and `"none"`; an active prompt without them keeps
+  every article until it is updated.
 - The related-removals check counts as run only when it really ran. An incomplete
   archive list, a failed read of the article's own archive record or its checks, and
   an empty, unclear or cut-off model reply now keep a low-interest article in the
