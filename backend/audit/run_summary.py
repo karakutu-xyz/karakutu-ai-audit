@@ -53,7 +53,9 @@ def summarize_run(run: dict, workflow_steps: list[dict]) -> dict:
         if interrupted:
             # The step was cut off, not judged. Runs saved before this wording existed still
             # say the model failed; the story must not blame the model for a stop.
-            line, outcome = f"Stage did not complete: {STOPPED}.", None
+            outcome = None
+            if STOPPED not in (line or ""):
+                line = f"Stage did not complete: {STOPPED}."  # Only older runs need this.
         if line:
             line = line.strip()
             if status == "skipped" and not line.lower().startswith("skipped"):

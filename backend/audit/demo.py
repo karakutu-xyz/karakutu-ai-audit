@@ -33,7 +33,7 @@ from audit.schemas import RunDetail
 from audit.search.base import SearchResult
 from audit.search.fetch import DeadCandidate, FetchOutcome, LivePage
 from audit.search.textmatch import directional_containments
-from audit.workflow import classification, pipeline, related_removals, source, web_search
+from audit.workflow import classification, pipeline, related_removals, sentences, source, web_search
 from audit.workflow.prompt_registry import DEFAULTS, validation_codes
 from audit.workflow import relevance
 from audit.workflow.similarity import SimilarCandidate, SimilarityEvidence
@@ -203,11 +203,9 @@ class _Trace:
         state = {'request': AuditRequest(removed_article=self.article),
                  'agents': SimpleNamespace(relevance=SimpleNamespace(system_prompt=self.prompts['relevance'])),
                  **self.state}
-        if result.skipped:
-            state['stopped'] = result.explanation
         inp = step_inputs.build(name, state, context)
         status = ("skipped" if result.skipped else "failed" if
-                  result.explanation.startswith("Stage did not complete") else "completed")
+                  result.explanation.startswith(pipeline.STEP_FAILED) else "completed")
         self.steps.append(dump({"name": name, "status": status, "input": inp, "output": result,
                                 "model": calls[0]["request"]["model"] if calls else None,
                                 "model_calls": list(calls), "evidence": list(evidence),
@@ -215,6 +213,7 @@ class _Trace:
         self.stages.append(result)
 
     def skip_rest(self, reason: str):
+        self.state['stopped'] = reason
         for name in NAMES[len(self.steps):]:
             self.add(pipeline._skipped(StageName(name), reason))
 
@@ -225,7 +224,9 @@ class _Trace:
 
 def _classification(t: _Trace, *, skipped=False):
     if skipped:
-        t.add(pipeline._skipped(StageName.CLASSIFICATION, "no IPTC concept catalog"))
+        t.add(pipeline._skipped(
+            StageName.CLASSIFICATION,
+            "the list of topics was not available, so the article was not sorted by topic"))
         t.state["classification"] = None
         return
     tags = [ConceptTag(notation="medtop:20000657", label="local government"),
@@ -245,10 +246,11 @@ def _classification(t: _Trace, *, skipped=False):
     catalog = {"locale": "en-GB", "fetched_at": "2026-10-25T07:00:00+00:00",
                "topics": dump(catalog_topics), "genres": [dump(catalog_genre)]}
     out = classification.ClassificationOutcome(classification=cls,
-        explanation="Two catalog-grounded topics, current reporting and local scope (fictional demo).",
+        explanation=sentences.classification(cls),
         details={**dump(cls), "coarse_top_levels": coarse.top_level_topics, "fine_menu_size": 2,
                  "fine_failed": False, "dropped": [], "collapsed": [], "siblings_folded": [],
-                 "roots_dropped": [], "vague_dropped": [], "low_confidence_dropped": []})
+                 "roots_dropped": [], "vague_dropped": [], "low_confidence_dropped": [],
+                 "confidence_min": classification.CONFIDENCE_MIN})
     t.add(StageResult(stage=StageName.CLASSIFICATION, outcome=StageOutcome.PASS,
                       explanation=out.explanation, details=out.details),
           calls=[t.call("classification_coarse", coarse, max_tokens=350),
@@ -283,7 +285,7 @@ def _similarity(t: _Trace, mode: str):
         relocation_new_in_old=new if moved else None, hits=[hit], fetched=FetchOutcome(live=[page]))
     t.add(StageResult(stage=StageName.SIMILARITY,
                       outcome=StageOutcome.PASS if moved else StageOutcome.INCONCLUSIVE,
-                      explanation=out.reason, details=pipeline._similarity_details(out)),
+                      explanation=sentences.similarity(out), details=pipeline._similarity_details(out)),
           evidence=[_archive("/articles/700/similar", {"articles": [{"link": hit.url,
                     "title": hit.title, "similarity_score": 0.93}]}, {"limit": 5, "date_range_days": 30}),
                     _fetch("fetch_candidates", [[hit]], out.fetched, exclude_url=t.article.url)])
@@ -305,7 +307,7 @@ def _relevance(t: _Trace, relevant: bool, *, failed=False):
         stage=StageName.RELEVANCE,
         outcome=StageOutcome.INCONCLUSIVE if failed else
                 StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL,
-        confidence=out.confidence, explanation=out.reasoning, details=out.details)
+        confidence=out.confidence, explanation=sentences.relevance(out), details=out.details)
     call = t.call("relevance", answer, failed=failed,
                   system=relevance.call_system_prompt(t.prompts["relevance"], reference))
     call["request"].update(logprobs=True, top_logprobs=10)
@@ -336,7 +338,7 @@ def _related(t: _Trace, pattern: bool, relevant: bool):
                                  "publish_date": m.publish_date}} for m in candidates]
     t.add(StageResult(stage=StageName.RELATED_REMOVALS,
                       outcome=StageOutcome.PASS if flag else StageOutcome.FAIL,
-                      explanation=out.reason, details=pipeline._related_details(out)),
+                      explanation=sentences.related_removals(out), details=pipeline._related_details(out)),
           calls=[t.call("related_removals", "1, 2, 3" if pattern else "NONE",
                         user=related_removals.build_prompt(t.article, candidates,
                              gist=t.state["classification"].gist if t.state["classification"] else "",
@@ -372,7 +374,7 @@ def _source(t: _Trace, mode: str):
                              exclude_url=t.article.url))
     t.add(StageResult(stage=StageName.SOURCE,
                       outcome=StageOutcome.PASS if intact or dead else StageOutcome.INCONCLUSIVE,
-                      explanation=out.reasoning, details=pipeline._source_details(out)),
+                      explanation=sentences.source(out), details=pipeline._source_details(out)),
           calls=[t.call("source", raw)], evidence=events)
     t.state["source"] = out
     return out
@@ -418,7 +420,7 @@ def _web(t: _Trace, mode: str, *, failed=False):
              for pages, chars in (web_search._PROMPT_BUDGETS if failed else [(3, 500)])]
     result = pipeline._stage_failed(StageName.WEB_SEARCH) if failed else StageResult(
         stage=StageName.WEB_SEARCH, outcome=StageOutcome.PASS if out.matches else StageOutcome.FAIL,
-        explanation=out.reasoning, details=pipeline._web_details(out))
+        explanation=sentences.web_search(out), details=pipeline._web_details(out))
     t.add(result, calls=calls, evidence=[
         {"type": "search", "query": t.article.title, "max_results": 5,
          "language": None, "results": [dump(hit)], "error_type": None},
@@ -452,14 +454,14 @@ def _execute(article: Article, mode: str, prompt_texts: dict[str, str]):
     if mode == "queued":
         return t, None
     if mode == "disabled":
-        t.add(pipeline._stage_failed(StageName.CLASSIFICATION))
-        t.skip_rest("model is disabled; audit did not run")
+        t.add(pipeline._stage_failed(StageName.CLASSIFICATION, pipeline.MODEL_OFF))
+        t.skip_rest("the AI model is switched off, so the audit did not run")
         return t, pipeline._audit_failed("Model is disabled; the audit did not run.",
                                          stages=t.stages, classification=None)
     _classification(t, skipped=mode in ("relevance_failure", "web_failure"))
     sim = _similarity(t, mode)
     if mode == "moved":
-        t.skip_rest("similarity found a measured relocation")
+        t.skip_rest("the article was found at another address of the same publisher")
         web = web_search.WebSearchEvidence(relocated_to=sim.relocated_to, matches=[sim.relocated_to],
             relocation_old_in_new=sim.relocation_old_in_new, relocation_new_in_old=sim.relocation_new_in_old,
             hits_searched=len(sim.hits), archive_candidates=len(sim.hits),
@@ -479,7 +481,7 @@ def _execute(article: Article, mode: str, prompt_texts: dict[str, str]):
             classification=cls)
     src = _source(t, "censorship" if mode == "source_dead_only" else mode)
     if src.live_at_original_url:
-        t.skip_rest("the removed URL is live with its text substantially intact")
+        t.skip_rest("the article is still online at its original address")
         web = web_search.WebSearchEvidence(live_at_original_url=True, original_url=article.url,
                                            original_url_containment=src.self_containment)
     else:

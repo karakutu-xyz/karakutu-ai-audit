@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Each step of a new audit now says what it found in one or two plain sentences, also when it
+  was skipped or did not finish. The step `explanation` in run details and exports and the
+  stage `summary` in the audit record hold the new sentences. The exact facts and numbers
+  stay in the step details; web search now also keeps its `reasoning` there. Verdicts,
+  findings, thresholds and prompts are unchanged. Saved runs keep their text.
 - The audit result and record no longer carry `needs_human_check`: this service reports
   what it found, and karakutu decides who checks an article. The record schema moves to
   version 3.0 with its own file and `$id`; no record was ever posted. Verdicts, flags and

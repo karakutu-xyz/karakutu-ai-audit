@@ -66,6 +66,7 @@ from audit.workflow.prompts import RELATED_REMOVALS_PROMPT
 
 
 WINDOW_DAYS = 14
+ARCHIVE_OFF = "archive client disabled (no wallet keyfile)"
 MIN_MEMBERS = 3          # confirmed same-subject removals needed for the flag …
 MIN_PUBLISHERS = 2       # … from at least this many distinct publishers
 GENERIC_MAX = 6          # a term matching more candidates than this is generic in this window
@@ -137,6 +138,8 @@ class RelatedRemovalsEvidence(BaseModel):
     # The publish date the model prompt carried. Recording only: excluded from dumps, so
     # stage details and the audit response stay as they were.
     prompt_publish_date: str = Field(default="", exclude=True)
+    # Part of the archive could not be compared; `reason` says which. Excluded like the date.
+    incomplete: bool = Field(default=False, exclude=True)
     window_days: int = WINDOW_DAYS
     window_size: int = 0                     # candidate audits in the window (after self-exclusion)
     entities: List[str] = Field(default_factory=list)
@@ -412,7 +415,7 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
     ev = RelatedRemovalsEvidence()
     client = client or get_karakutu_client()
     if client is None or not client.enabled:
-        ev.reason = "archive client disabled (no wallet keyfile)"
+        ev.reason = ARCHIVE_OFF
         return ev
     now = int(now or time.time())
     gaps = []
@@ -448,6 +451,7 @@ async def run(removed: Article, agent: Optional[Agent], *, client: Optional[Kara
     if ev.generic_dropped:
         ev.reason += f"; {len(ev.generic_dropped)} key term(s) ignored as too common"
     if gaps:
+        ev.incomplete = True
         gap = " and ".join(gaps)
         if ev.flag:
             ev.reason += f"; more related removals may be missing because {gap}"

@@ -810,17 +810,19 @@ stay unchanged; absent new counts are not inferred as web hits in the UI.
 Demo counts describe simulated queries, never real network calls.
 
 When web search is disabled and the web-search step runs (it is skipped when the
-removed URL is live or the article is of low interest), step and verdict explanations start with
+removed URL is live or the article is of low interest), the verdict's findings and the step's
+`details.reasoning` start with
 "Web search is disabled, so the web was not searched. Only archive candidates (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
 "With web search disabled, only archive and cited-source leads could be checked, so
 this inconclusive result does not mean the story is absent." If live pages were
 read, the usual top-results recall caveat is left out. If every lead was unreadable,
-the step and verdict say no readable page came back from the earlier leads, not that
-search quality failed.
+both say no readable page came back from the earlier leads, not that
+search quality failed. The step's own sentence says in plain words that the web was not
+searched, that the search failed, or that part of it failed.
 
-Step and verdict explanations prefix total failure with "Web search failed: all
+The same two texts prefix total failure with "Web search failed: all
 3 search queries failed, so the web was not searched. Only archive candidates (2)
 and cited-source leads (0) were available." Partial failure says "Web search was
 degraded: 1 of 3 search queries failed, so part of the web was not searched." When
@@ -828,8 +830,8 @@ any query failed, an INCONCLUSIVE verdict adds "With search degraded, this
 inconclusive result may only mean the story could not be fully checked, not that it
 is absent." The verdict itself does not change. Page counts distinguish archive candidates, cited-source leads
 and search hits. When the web-search model then fails as well, the step stays failed
-and the audit `AUDIT_FAILED`, but the step keeps these counts and both explanations
-still carry the search note. A search answer without a `results` list counts as a
+and the audit `AUDIT_FAILED`, but the step keeps these counts, its sentence says the
+search failed and the findings still carry the search note. A search answer without a `results` list counts as a
 failed query. API answers with non-empty hits but no usable HTTP(S) URLs also
 count as malformed failures. API requests have a 20-second overall deadline and
 a 2 MiB body cap that also bounds gzip-decoded bodies (other encodings are

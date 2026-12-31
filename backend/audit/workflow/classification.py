@@ -49,7 +49,7 @@ from audit.model import Model
 from audit.domain import Article, Classification, ConceptTag, GeographicScope
 from audit.clients.concepts import Concept, ConceptCatalog
 from audit.search.fetch import prose_of
-from audit.workflow import prompts
+from audit.workflow import prompts, sentences
 
 
 MAX_TAGS = 5            # hard cap (LC H 180 §F allows up to six; the archive validates ≤ 20)
@@ -164,8 +164,8 @@ async def run(article: Article, agents: ClassificationAgents,
     """Classify the article. Never raises for model reasons; see the module docstring."""
     if catalog is None:
         return ClassificationOutcome(
-            explanation="Skipped: no IPTC concept catalog (the archive was unreachable and no "
-                        "cache exists), so no tags could be assigned.",
+            explanation="Skipped: the list of topics was not available, so the article was not "
+                        "sorted by topic.",
             details={"skipped": True},
         )
     prose = prose_of(article.content)
@@ -174,8 +174,8 @@ async def run(article: Article, agents: ClassificationAgents,
                          COARSE_ARTICLE_CHARS, "coarse", COARSE_MAX_TOKENS)
     if coarse is None:
         return ClassificationOutcome(
-            explanation="The classification model failed on both attempts; no tags were "
-                        "assigned. This does not affect the rest of the audit.",
+            explanation=f"{sentences.NO_ANSWER}, so the article was not sorted by topic. "
+                        "The audit went on without it.",
             details={"model_failed": True},
         )
 
@@ -225,25 +225,9 @@ async def run(article: Article, agents: ClassificationAgents,
         geographic_scope=scope,
         gist=(coarse.gist or "").strip(),
     )
-    labels = ", ".join(f"{t.label} ({t.notation})" for t in classification.subject_tags) or "none"
-    explanation = (
-        f"Topics: {labels}. Genre: {genre.pref_label if genre else 'not determined'}. "
-        f"Scope: {scope.value if scope else 'not determined'}."
-        + (" The fine-grained pass failed; the broad topic(s) stand." if fine_failed else "")
-        + (f" {len(dropped)} model output(s) were not in the vocabulary and were dropped."
-           if dropped else "")
-        + (f" {len(collapsed)} broader topic(s) were folded into the narrower pick beneath them."
-           if collapsed else "")
-        + (f" {len(siblings_folded)} group(s) of four or more sibling topics were replaced by their parent."
-           if siblings_folded else "")
-        + (f" {len(roots_dropped)} top-level filler topic(s) were dropped." if roots_dropped else "")
-        + (f" {len(vague)} vague umbrella topic(s) were dropped." if vague else "")
-        + (f" {len(low_confidence)} topic(s) the model itself rated below {CONFIDENCE_MIN:.0%} were left out."
-           if low_confidence else "")
-    )
     return ClassificationOutcome(
         classification=classification if (tags or genre or scope) else None,
-        explanation=explanation,
+        explanation=sentences.classification(classification, broad_only=fine_failed),
         details={
             "subject_tags": [t.model_dump() for t in classification.subject_tags],
             "genre": classification.genre.model_dump() if classification.genre else None,
@@ -258,6 +242,7 @@ async def run(article: Article, agents: ClassificationAgents,
             "roots_dropped": roots_dropped,
             "vague_dropped": vague,
             "low_confidence_dropped": [{"notation": n, "confidence": c} for n, c in low_confidence],
+            "confidence_min": CONFIDENCE_MIN,
         },
     )
 

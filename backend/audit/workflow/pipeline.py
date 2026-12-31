@@ -115,19 +115,22 @@ def _low_interest_response(
 
 
 def _skipped(stage: StageName, reason: str) -> StageResult:
-    """Build an inconclusive, skipped StageResult with a `Skipped: <reason>` explanation."""
+    """Build an inconclusive, skipped StageResult with a `Skipped: <reason>.` explanation."""
     return StageResult(
         stage=stage,
         outcome=StageOutcome.INCONCLUSIVE,
         confidence=None,
-        explanation=f"Skipped: {reason}",
+        explanation=f"Skipped: {reason}.",
         skipped=True,
     )
 
 
-MODEL_FAILED = "the analysis model failed"
+# A failed step is recognised by this lead (engine and demo): keep it first in the explanation.
+STEP_FAILED = "This step did not finish"
+MODEL_FAILED = "the AI model gave no usable answer"
+MODEL_OFF = "the AI model is switched off"
 STOPPED = "the audit was stopped"
-UNEXPECTED_ERROR = "an unexpected error stopped this step"
+UNEXPECTED_ERROR = "an unexpected error stopped it"
 
 
 def _stage_failed(stage: StageName, reason: str = MODEL_FAILED) -> StageResult:
@@ -137,7 +140,7 @@ def _stage_failed(stage: StageName, reason: str = MODEL_FAILED) -> StageResult:
         stage=stage,
         outcome=StageOutcome.INCONCLUSIVE,
         confidence=None,
-        explanation=f"Stage did not complete: {reason}.",
+        explanation=f"{STEP_FAILED}: {reason}.",
         skipped=False,
     )
 
@@ -221,6 +224,7 @@ def _web_details(web) -> dict:
                                if web.relocation_rewrite else None),
         "covers_key_facts": web.relocation_covers_key_facts, "omissions": web.omissions,
         "related_same_publisher": [r.url for r in web.related_same_publisher],
+        "reasoning": web.reasoning,
     }
 
 
