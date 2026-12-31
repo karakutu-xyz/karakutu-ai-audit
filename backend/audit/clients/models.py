@@ -99,3 +99,16 @@ class SimilarArticlesResult(BaseModel):
 
     total: int = 0
     articles: List[SimilarArticle] = Field(default_factory=list)
+
+
+class FoundArticle(BaseModel):
+    """A search lead; its saved text requires a separate article read."""
+
+    model_config = ConfigDict(extra="ignore")
+    id: int
+    link: str
+    title: str | None = None
+    description: str | None = None
+    publish_date: str | None = None
+    newspaper: str = ""
+    status: int | None = None

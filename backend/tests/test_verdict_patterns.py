@@ -340,7 +340,7 @@ async def test_measured_copy_outlives_low_interest(run_offline_audit, record_pro
     assert "P(out)" in findings and "cutoff" in findings
     assert "key-facts comparison of web search was not run" in findings
     assert "POSSIBLE_CENSORSHIP" not in findings
-    assert [s["status"] for s in result["steps"][4:]] == ["skipped", "skipped"]
+    assert [s["status"] for s in result["steps"][5:]] == ["skipped", "skipped"]
 
 
 async def test_low_interest_sibling_keeps_original_response(
@@ -993,7 +993,7 @@ async def test_low_interest_factual_rewrite_decides_without_web_search(run_offli
     assert response["flags"] == []
     assert "same-publisher rewrite from the similarity step decides" in response["findings"]
     assert "key-facts comparison of web search was not run" in response["findings"]
-    assert [s["status"] for s in result["steps"][4:]] == ["skipped", "skipped"]
+    assert [s["status"] for s in result["steps"][5:]] == ["skipped", "skipped"]
 
 
 @pytest.mark.parametrize("same_headline", [True, False])

@@ -125,12 +125,12 @@ async def test_invalid_json_object_relevance_keeps_audit_going(response_format, 
         result = await engine.run(AuditRequest(removed_article=Article(url="https://fabricated.invalid/story", title="Invented", content="Fictional text")))
         assert result["response"]["verdict"] == "AUDIT_FAILED"
         steps = result["steps"]
-        assert steps[2]["status"] == "completed" and steps[2]["model"] == "fabricated"
-        assert steps[2]["output"]["outcome"] == "inconclusive"
-        assert steps[2]["output"]["details"]["decision"] == "kept_model_failed"
-        assert steps[2]["model_calls"][-1]["error_type"] == "ValidationError"
+        assert steps[3]["status"] == "completed" and steps[3]["model"] == "fabricated"
+        assert steps[3]["output"]["outcome"] == "inconclusive"
+        assert steps[3]["output"]["details"]["decision"] == "kept_model_failed"
+        assert steps[3]["model_calls"][-1]["error_type"] == "ValidationError"
         assert steps[1]["model"] is None
-        assert all(step["status"] == "completed" for step in steps[3:])
+        assert all(step["status"] == "completed" for step in steps[4:])
     finally:
         await engine.close()
 
@@ -175,7 +175,8 @@ async def test_step_model_mapping_is_used_for_requests_and_records(monkeypatch, 
             prompts=DEFAULTS)
         assert result["response"]["verdict"] == "INCONCLUSIVE"
         assert [body["model"] for body in bodies] == [models["steps"][step] for step in ["classification", "classification", "relevance", "related_removals", "source", "web_search"]]
-        assert {step["name"]: step["model"] for step in result["steps"]} == {**models["steps"], "similarity": None}
+        expected = {**models["steps"], "similarity": None, "archive_search": None}
+        assert {step["name"]: step["model"] for step in result["steps"]} == expected
     finally:
         await engine.close()
 

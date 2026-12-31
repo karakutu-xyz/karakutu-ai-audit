@@ -1,15 +1,16 @@
 # Workflow and iteration
 
-`backend/audit/engine.py` builds a LangGraph `StateGraph` with six named steps and conditional edges. `workflow/` owns domain logic and prompts; `search/` owns measured text matching and guarded page fetching. The original evidence logic is retained instead of replacing calibrated rules with model opinion.
+`backend/audit/engine.py` builds a LangGraph `StateGraph` with seven named steps and conditional edges. `workflow/` owns domain logic and prompts; `search/` owns measured text matching and guarded page fetching. The original evidence logic is retained instead of replacing calibrated rules with model opinion.
 
 | Step | Input and action | Output / branch |
 | --- | --- | --- |
 | 1. Classification | Article text plus catalog-grounded IPTC topic/genre menus. Coarse then fine model calls. | Up to five validated tags, genre, scope and gist. Unavailable catalog or failed classification never decides the audit. |
 | 2. Similarity | Archive similarity candidates, fetched through the public-address guard. | Measured same-publisher republication ends as `MOVED` when at least 99% of the original is contained. Remaining steps are recorded as skipped. Measured partial copies and dated headline-and-word rewrite candidates are retained for the low-interest exit or web search. |
-| 3. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). One call at temperature 0 with token probabilities. | Three small questions: is a powerful domestic party at the centre, does the article expose it, is it mainly about a restricted subject. Code turns their token probabilities into P(out) and closes the article as low interest only when P(out) is at or above `RELEVANCE_CLOSE_CUTOFF` (default 90%) and the written answers agree with a close. No probabilities or a failed model call keep the article in the audit (stage `INCONCLUSIVE`). A close waits for step 4 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`; if step 4 could not run, the article stays in the audit. See "Relevance confidence and cutoff". |
-| 4. Related removals | Archive removal window (±14 days), same-subject model matching. | At least three confirmed related items across at least two publishers, or a related item already marked censored by a human auditor, raise `RELATED_REMOVALS`, keeping an otherwise low-interest item in scope. Without a pattern, a measured same-publisher partial copy holding at least 50% of the original text gives `LIKELY_MOVED`; otherwise a qualifying same-publisher rewrite gives `LIKELY_MOVED`, then a below-floor partial copy adds a relocation note to `LIKELY_LOW_PUBLIC_INTEREST`. Missing archive evidence does not manufacture a pattern, but it does not let a relevance close stand either: when the check could not run or saw only part of the related removals, the article continues to the full audit. Strong key terms are lone acronyms (not all-caps header runs or labels) and two-word names (not company or legal-form pairs such as "Anonim Şirketi"); a name matches only from a word start. |
-| 5. Source | Original URL, article citations, source search. | A live original with measured text overlap ends as `NOT_REMOVED`. A cited-source 404/410 may supply `SOURCE_DEAD`; access blocks and fetch refusals cannot. A live cited page counts as the same story, and becomes a web-search lead, only when it holds at least 20% of the archived text (the sibling line); below that it is reported as not shown to be the same story. |
-| 6. Web search | Search queries, archive/source leads, fetched page evidence and structured model outputs. | Prompts preserve the first budgeted live pages and append the best rewrite if absent. Models identify candidate matches; measured grounding first applies the existing relocation rule, promoting a demoted rewrite only if no other same-publisher match qualifies. The deterministic decision function selects the verdict. All failed model attempts mean `AUDIT_FAILED`. |
+| 3. Archive search | Saved versions and read-only archive searches for other outlets and block reports. | Evidence only: notices, quoted headlines and measured copies. No verdict, flag or later-step input changes. |
+| 4. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). One call at temperature 0 with token probabilities. | Three small questions: is a powerful domestic party at the centre, does the article expose it, is it mainly about a restricted subject. Code turns their token probabilities into P(out) and closes the article as low interest only when P(out) is at or above `RELEVANCE_CLOSE_CUTOFF` (default 90%) and the written answers agree with a close. No probabilities or a failed model call keep the article in the audit (stage `INCONCLUSIVE`). A close waits for step 5 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`; if step 5 could not run, the article stays in the audit. See "Relevance confidence and cutoff". |
+| 5. Related removals | Archive removal window (±14 days), same-subject model matching. | At least three confirmed related items across at least two publishers, or a related item already marked censored by a human auditor, raise `RELATED_REMOVALS`, keeping an otherwise low-interest item in scope. Without a pattern, a measured same-publisher partial copy holding at least 50% of the original text gives `LIKELY_MOVED`; otherwise a qualifying same-publisher rewrite gives `LIKELY_MOVED`, then a below-floor partial copy adds a relocation note to `LIKELY_LOW_PUBLIC_INTEREST`. Missing archive evidence does not manufacture a pattern, but it does not let a relevance close stand either: when the check could not run or saw only part of the related removals, the article continues to the full audit. Strong key terms are lone acronyms (not all-caps header runs or labels) and two-word names (not company or legal-form pairs such as "Anonim Şirketi"); a name matches only from a word start. |
+| 6. Source | Original URL, article citations, source search. | A live original with measured text overlap ends as `NOT_REMOVED`. A cited-source 404/410 may supply `SOURCE_DEAD`; access blocks and fetch refusals cannot. A live cited page counts as the same story, and becomes a web-search lead, only when it holds at least 20% of the archived text (the sibling line); below that it is reported as not shown to be the same story. |
+| 7. Web search | Search queries, archive/source leads, fetched page evidence and structured model outputs. | Prompts preserve the first budgeted live pages and append the best rewrite if absent. Models identify candidate matches; measured grounding first applies the existing relocation rule, promoting a demoted rewrite only if no other same-publisher match qualifies. The deterministic decision function selects the verdict. All failed model attempts mean `AUDIT_FAILED`. |
 
 `workflow/pipeline.py::_decide` maps substantive evidence to `NOT_REMOVED`, `MOVED`,
 `LIKELY_MOVED`, `FOUND_ONLINE`, `POSSIBLE_CENSORSHIP`, or `INCONCLUSIVE`. When the
@@ -423,7 +424,7 @@ if it lacks the registry's required tokens (for example an older prompt still ac
 upgrade), the model is not called and the article stays in the audit (`kept_prompt_invalid`,
 with only the safe `prompt_codes` stored).
 
-A close is also not final until the related-removals check (step 4) has run. When that check
+A close is also not final until the related-removals check (step 5) has run. When that check
 could not run and found no pattern, the article stays in the audit and goes through the full audit
 instead of ending as low interest; the findings say so, and the related-removals step records
 `kept_unchecked`. For an article in scope the findings add "Related removals: not checked"
@@ -594,3 +595,29 @@ Format 3 definitions contain `models: {provider, response_format, default, steps
 ## Intentional rewrite differences
 
 LangGraph replaces the sequential orchestrator; a small OpenAI-compatible structured JSON adapter replaces pydantic-ai. Prompts, textual thresholds and the central verdict rules were retained at the migration, except that the relevance prompt's example headlines were replaced with fabricated equivalents before publishing. The relevance prompt has since been rewritten twice: around public affairs, then as three small questions decided in code with a confidence cutoff; its example headlines are invented and deliberately cover different subjects from the benchmark set. Model transport/schema behavior can still affect predictions; benchmark before trusting equivalence. Failure descriptions and skip explanations can differ. Old comment rendering, publishing jobs and apply ledgers are not part of this service. Input `similar_articles` remains accepted for structural compatibility, but archive similarity lookup supplies the step-2 candidates, as in the archived implementation.
+
+## Search karakutu's archive
+
+The third step asks the archive, before any web search, three plain questions:
+
+1. Does a saved version of the article carry a block notice?
+2. Does a report of a block quote one of the article's headlines (at least five words)?
+3. Did another outlet publish the same story? A search with the first sentence comes first,
+   then one with the headline when no copy was found. A copy must share at least 55% of the
+   article's distinctive words, and at least 20 of them.
+
+The first two are clear signs of a block. They lead the result text with their link; in a
+failed audit the failure stays first. Copies appear only in the step.
+
+This is evidence only. A copy never counts against censorship, no sign never means not
+blocked, and a failed search is never "nothing found": failed searches and unread texts are
+said plainly. Nothing here changes a verdict, flag, alert or later step. No model is asked.
+
+The step line has at most two sentences: signs, then copies. The step line and the result
+text carry the kind of sign, outlet, date and link; quotes and headlines stay in the step's
+private details. "Online at the archive's last check" means the archive's last check of that
+page answered 200.
+
+The step makes at most three searches. Its reads wait once when the archive's limit is
+reached (`Retry-After`, at most 60 seconds) and then ask once more; a second refusal is a
+failed read. Other archive reads do not wait.

@@ -457,6 +457,13 @@ async def test_missing_owned_outcome_is_a_gap():
 
 
 async def test_no_token_is_a_gap(monkeypatch, archive_client):
+    from audit.workflow import archive_search
+
+    async def evidence_only(*args, **kwargs):
+        # Keep this transient-auth fixture scoped to the related-removals reads.
+        return archive_search.ArchiveSearchEvidence()
+
+    monkeypatch.setattr(archive_search, 'run', evidence_only)
     calls = 0
 
     async def token(**kwargs):

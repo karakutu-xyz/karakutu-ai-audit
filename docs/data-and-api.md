@@ -841,7 +841,7 @@ change verdicts, thresholds or prompts.
 
 ### Read-only archive import and detail enrichment
 
-The GET-only client supports Karakutu Server 0.2.81-beta (legacy, production)
+The read-only client supports Karakutu Server 0.2.81-beta (legacy, production)
 and 0.2.92-beta (current). Each client starts with an unknown listing contract.
 It first requests `/audits` with legacy `view=public` and an integer `status`,
 the date window, page, page size 100 and descending `created_at` order. Legacy
@@ -979,8 +979,11 @@ check logic. The archive's timestamp representation is retained as a string for
 error text. Concurrent detail reads share a lock and the attempt cache. Manual Run
 audit keeps its missing-text behavior with the same retry cooldown; only automatic
 audits explicitly refresh already-cached text. A service restart clears the cache.
-All archive calls are GET-only;
-local import/enrichment never mutates the archive.
+Archive reads use GET plus the read-only POST `/search`; neither searches nor
+local import/enrichment mutate the archive. Search accepts legacy `hits` with
+`_source` rows and current `items` with `article` rows. Empty answers are distinct
+from refused, unreadable or malformed answers. Search events retain bounded
+request bodies, response size/hash, answer count and article IDs.
 
 Audit runs are asynchronous and persisted. Start live runs from saved articles or
 submit fabricated cases through the benchmark route. Push intake and article publishing

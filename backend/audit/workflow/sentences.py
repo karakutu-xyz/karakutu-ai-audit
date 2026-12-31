@@ -8,6 +8,8 @@ Say only what the step knows: a page that did not load "could not be read" (only
 404 or 410 is "gone"), and a search that did not run found nothing out. No internal names,
 cutoffs or addresses.
 """
+from datetime import date
+
 from audit.domain import Classification, GeographicScope
 from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX
 from audit.workflow import related_removals as related_step, similarity as similarity_step
@@ -207,3 +209,68 @@ def web_search(ev) -> str:
             f"{_count(gone, 'page', 'pages')} that may have told the same story "
             f"{'is' if gone == 1 else 'are'} gone")
     return f"{note} {text}.".strip()
+
+
+def readable_date(value) -> str:
+    """A stored day as "3 May 2024"."""
+    try:
+        day = date.fromisoformat(value)
+        return f'{day.day} {day:%B %Y}'
+    except (TypeError, ValueError):
+        return 'date unknown'
+
+
+def archive_search(ev) -> str:
+    """At most two sentences: signs of a block, then copies at other outlets."""
+    if ev.reason == 'archive_off':
+        return 'Not searched: access to the archive is switched off.'
+    signs = []
+    if ev.notice:
+        signs.append('a saved copy of the article carries a block notice')
+    for report in ev.reports:
+        signs.append("a block report quotes this article's headline "
+                     f'({report.newspaper}, {readable_date(report.publish_date)})')
+    gaps = []
+    if not ev.saved_copy_read:
+        gaps.append('the saved copy could not be read, so its notice was not checked')
+    if ev.reports_search == 'failed':
+        gaps.append('the search for block reports failed')
+    elif ev.reports_search == 'not_possible':
+        gaps.append('block reports could not be looked for')
+    if ev.reports_unread:
+        n = ev.reports_unread
+        gaps.append(f'{n} report {"text could" if n == 1 else "texts could"} not be read')
+    if signs:
+        lead = 'Clear sign of a block: ' if len(signs) == 1 else 'Clear signs of a block: '
+        first = lead + ', and '.join(signs)
+        if gaps:
+            first += '; there may be more, because ' + ' and '.join(gaps)
+    elif gaps:
+        first = 'It is not known whether there are signs of a block: ' + ' and '.join(gaps)
+    else:
+        first = ('No sign of a block was found, which does not mean '
+                 'that the article was not blocked')
+    if ev.copies:
+        outlets = {c.newspaper or c.url for c in ev.copies}
+        online = {c.newspaper or c.url for c in ev.copies if c.online_at_last_check}
+        n = len(outlets)
+        second = f'The same story is likely at {n} other {"outlet" if n == 1 else "outlets"}'
+        if online:
+            who = '' if n == 1 else f'{len(online)} of them '
+            second += f", {who}online at the archive's last check"
+        if ev.copies_search == 'failed':
+            second += '; the search for more copies failed'
+        elif ev.copies_unread:
+            n = ev.copies_unread
+            second += f'; {n} {"text could" if n == 1 else "texts could"} not be read'
+    elif ev.copies_search == 'failed':
+        second = 'The search for copies at other outlets failed'
+    elif ev.copies_search == 'not_possible':
+        second = 'Copies at other outlets could not be looked for or compared'
+    elif ev.copies_unread:
+        n = ev.copies_unread
+        second = ('Copies at other outlets could not all be compared, because '
+                  f'{n} {"text could" if n == 1 else "texts could"} not be read')
+    else:
+        second = 'No copy at another outlet was found in the archive'
+    return f'{first}. {second}.'

@@ -1293,8 +1293,8 @@ async def test_listing_failure_uses_own_page_outcome(
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     get = archive._get
 
-    async def get_then_interleave(path, params=None, outcome=None):
-        result = await get(path, params, outcome)
+    async def get_then_interleave(path, params=None, outcome=None, **options):
+        result = await get(path, params, outcome, **options)
         if path == "/audits":
             await asyncio.create_task(archive.get_article(99))
         return result

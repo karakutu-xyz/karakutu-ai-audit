@@ -1,0 +1,439 @@
+"""Invented archive searches: measured signs are reviewer evidence only."""
+from datetime import date
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from audit.clients.karakutu import KarakutuClient
+from audit.clients.models import ArticleRecord, FoundArticle, VersionEntry
+from audit.domain import Article
+from audit.model import trace
+from audit.search import archive_search as rules
+from audit.workflow import archive_search as step, sentences
+
+DAY = date(2024, 5, 3)
+TITLE = 'Fictional council opens unusual reservoir tender'
+WORDS = ' '.join('distinctive' + chr(97 + i) for i in range(24))
+ARTICLE = Article(url='https://original.example.invalid/story', title=TITLE,
+                  content=WORDS + '.', published_at='2024-05-01T12:00:00Z')
+
+
+def test_normalize_and_names():
+    assert rules.normalize('"Belediye\'nin İhalesi" – 3. Bölüm') == (
+        'belediye nin ihalesi 3 bolum')
+    assert rules.normalize('<b>I\u0307hale</b> &amp; Şûra') == 'ihale sura'
+    assert rules.names('', 'today Narin Bora spoke. later Narin Bora spoke.') == ['Narin Bora']
+
+
+def test_bodies_and_dates():
+    a = rules.same_story_by_first_sentence('short. ' + WORDS, DAY, 'tr', today=DAY)
+    assert a['news_text'] == WORDS
+    assert a['publish_date_start'] == '2024-04-29'
+    assert a['publish_date_end'] == '2024-05-08'
+    assert a['page_size'] == 20 and a['language_code'] == 'tr'
+    b = rules.same_story_by_headline(TITLE, DAY, today=DAY)
+    assert b['title'] == TITLE and 'language_code' not in b
+    c = rules.block_reports(TITLE, WORDS, '', DAY, today=DAY)
+    assert c['publish_date_start'] == c['publish_date_end'] == DAY.isoformat()
+    assert [g['field'] for g in c['keyword_groups']] == ['text', 'title_search', 'title_search']
+    assert all(g['match'] == 'or' for g in c['keyword_groups'])
+    for bad in [None, '0001-01-01', '2030-01-01', 'broken']:
+        assert rules.same_story_by_headline(TITLE, bad, today=DAY) is None
+    assert rules.same_story_by_first_sentence('Too short.', DAY) is None
+    assert rules.block_reports('bir ve', '', '', DAY) is None
+
+
+@pytest.mark.parametrize('where', ['description', 'news_text'])
+def test_notices_all_versions_and_bounds(where):
+    notice = 'Mahkeme kararıyla erişim engeli getirilmiştir.'
+    old = VersionEntry(**{where: notice}, check_date=1000000000)
+    latest = VersionEntry(check_date=1100000000)
+    hit = rules.block_notice([latest, old])
+    assert hit['where'] == ('text' if where == 'news_text' else where)
+    assert notice in hit['quote']
+    assert hit['check_date'] == '2001-09-09'
+    assert rules.block_notice([VersionEntry(news_text='x ' * 81 + notice)]) is None
+    assert rules.block_notice([VersionEntry(news_text='erişim engeli getirilmiştir')]) is None
+
+
+def test_headlines_whole_words_separate_parts():
+    assert not rules.quotes_headline(['one two three four'], ['one two three four'])
+    assert rules.quotes_headline([TITLE], ['', TITLE.upper(), ''])
+    assert not rules.quotes_headline([TITLE], ['prefix' + TITLE])
+    assert not rules.quotes_headline([TITLE], ['Fictional council opens',
+                                                            'unusual reservoir tender'])
+
+
+@pytest.mark.parametrize('shape', ['hits', 'items'])
+async def test_client_shapes_and_event(shape):
+    item = {'id': 8, 'link': 'https://other.example.invalid/story', 'title': TITLE,
+            'newspaper': 'Lantern' if shape == 'hits' else {'display_name': 'Lantern'},
+            'publish_date': '2019-08-20T18:04:28+03:00'}
+    body = {shape: [{'_source' if shape == 'hits' else 'article': item}], 'total': 1}
+    requests = []
+
+    def reply(request):
+        requests.append(request)
+        return httpx.Response(200, json=body)
+
+    client = KarakutuClient('https://archive.example.invalid')
+    await client.http.aclose()
+    client.http = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    events = []
+    token = trace.set(events)
+    try:
+        found = await client.search_articles({'page_size': 20})
+        assert found[0].newspaper == 'Lantern'
+        assert requests[0].method == 'POST'
+        assert events[0]['type'] == 'archive_search'
+        assert events[0]['output']['summary']['ids'] == [8]
+    finally:
+        trace.reset(token)
+        await client.close()
+
+
+@pytest.mark.parametrize('status,body,expected', [
+    (429, {}, None), (422, {}, None), (200, {}, None),
+    (200, {'hits': [{}]}, None), (200, {'items': []}, []),
+])
+async def test_client_failure_is_not_empty(status, body, expected):
+    client = KarakutuClient('https://archive.example.invalid')
+    await client.http.aclose()
+    client.http = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(status, json=body)))
+    try:
+        assert await client.search_articles({}) == expected
+    finally:
+        await client.close()
+
+
+class Archive:
+    enabled = True
+
+    def __init__(self, answers, texts=None):
+        self.answers = iter(answers)
+        self.texts = texts or {}
+        self.bodies = []
+        self.reads = []
+
+    async def get_article_by_url(self, url, **kwargs):
+        return ArticleRecord(id=1, url=url, newspaper={'display_name': 'Original'},
+                             versions=[VersionEntry(title=TITLE)])
+
+    async def get_article(self, id, **kwargs):
+        self.reads.append(id)
+        if id == 1:
+            return await self.get_article_by_url(ARTICLE.url)
+        text = self.texts.get(id)
+        return ArticleRecord(id=id, url=ARTICLE.url, news_text=text) if text else None
+
+    async def search_articles(self, body, **kwargs):
+        self.bodies.append(body)
+        return next(self.answers)
+
+
+def hit(id=2, host='other', outlet='Lantern', title='Invented report'):
+    return FoundArticle(id=id, link=f'https://{host}.example.invalid/story',
+                        newspaper=outlet, title=title)
+
+
+async def test_copy_fallback_filter_and_read_once():
+    client = Archive([[hit(2, 'original'), hit(3, outlet='Original')], [hit()], [hit()]],
+                     {2: WORDS})
+    ev = await step.run(ARTICLE, client=client)
+    assert len(ev.copies) == 1 and ev.copies[0].shared_words == 1
+    assert [key for body in client.bodies for key in body if key in ('title', 'news_text')] == [
+        'news_text', 'title']
+    assert client.reads.count(2) == 1
+
+
+async def test_first_copy_skips_headline_and_under_bar_does_not_count():
+    client = Archive([[hit()], []], {2: WORDS})
+    ev = await step.run(ARTICLE, client=client)
+    assert ev.copies and len(client.bodies) == 2
+    client = Archive([[hit()], [], []], {2: 'unrelated invented report'})
+    ev = await step.run(ARTICLE, client=client)
+    assert not ev.copies
+
+
+async def test_failed_first_search_never_becomes_nothing_found():
+    ev = await step.run(ARTICLE, client=Archive([None, [], []]))
+    assert ev.copies_search == 'failed' and ev.searches_failed == 1
+    assert 'search for copies at other outlets failed' in sentences.archive_search(ev)
+
+
+async def test_quoted_old_headline_same_outlet_and_own_skipped():
+    client = Archive([[], [], [hit(1), hit(2, outlet='Original', title=TITLE)]])
+    ev = await step.run(ARTICLE, client=client)
+    assert len(ev.reports) == 1 and ev.clear_signs
+    assert ev.reports[0].newspaper == 'Original'
+    assert 'Clear sign' in sentences.archive_search(ev)
+    assert 'does not change the result' in step.findings(ev)
+
+
+async def test_a_report_without_the_headline_is_no_sign():
+    ev = await step.run(ARTICLE, client=Archive(
+        [[], [], [hit()]], {2: 'Fictional council opens reservoir news was blocked.'}))
+    assert not ev.reports and not ev.clear_signs and step.findings(ev, ARTICLE) == ''
+
+
+async def test_archive_switched_off():
+    ev = await step.run(ARTICLE, client=None)
+    assert sentences.archive_search(ev) == (
+        'Not searched: access to the archive is switched off.')
+
+
+@pytest.mark.parametrize('auth_missing', [False, True])
+async def test_search_authentication_and_single_retry(auth_missing):
+    calls = []
+    class Auth:
+        async def get_token(self, **kwargs):
+            calls.append(kwargs)
+            return None if auth_missing else 'fabricated-token'
+    attempts = []
+    def reply(request):
+        attempts.append(request)
+        return httpx.Response(401 if len(attempts) == 1 else 200, json={'hits': []})
+    client = KarakutuClient('https://archive.example.invalid')
+    await client.http.aclose()
+    client.http = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    client.auth = Auth()
+    try:
+        result = await client.search_articles({})
+        assert result == (None if auth_missing else [])
+        assert len(attempts) == (0 if auth_missing else 2)
+        if not auth_missing:
+            assert calls[1]['force'] is True
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize('exit', ['normal', 'low', 'online', 'failed'])
+@pytest.mark.parametrize('evidence', ['clear', 'copies', 'exception'])
+async def test_engine_evidence_never_changes_decisions_or_later_inputs(
+    monkeypatch, exit, evidence,
+):
+    from audit.domain import AuditRequest
+    from audit.engine import AuditEngine, NAMES
+    from audit.workflow import classification, similarity, relevance, related_removals
+    from audit.workflow import source, web_search
+    from relevance_helpers import decided
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='Invented classification')
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence()
+    async def rel(*args, **kwargs):
+        return decided(exit != 'low')
+    async def related(*args, **kwargs):
+        return related_removals.RelatedRemovalsEvidence(available=True)
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(live_at_original_url=exit == 'online')
+    captured = []
+    async def web(*args, **kwargs):
+        captured.append(kwargs)
+        if exit == 'failed':
+            raise web_search.WebSearchModelFailure('Invented failure')
+        return web_search.WebSearchEvidence()
+    for module, fn in [(classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, related), (source, src), (web_search, web)]:
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                    source=None, web_search=None)
+    async def archive(*args, **kwargs):
+        return step.ArchiveSearchEvidence()
+    monkeypatch.setattr(step, 'run', archive)
+    try:
+        before = await engine.run(AuditRequest(removed_article=ARTICLE))
+        fields = dict(url='https://other.example.invalid/report', title=TITLE, newspaper='Lantern')
+        async def signs(*args, **kwargs):
+            if evidence == 'exception':
+                raise RuntimeError('Private article data')
+            return step.ArchiveSearchEvidence(
+                available=True, reports=[step.Report(**fields)] if evidence == 'clear' else [],
+                copies=[step.Copy(**fields, shared_words=0.63)] if evidence == 'copies' else [])
+        monkeypatch.setattr(step, 'run', signs)
+        after = await engine.run(AuditRequest(removed_article=ARTICLE))
+    finally:
+        await engine.close()
+    assert NAMES[2] == 'archive_search' and len(NAMES) == 7
+    for key in ['verdict', 'flags', 'short_circuited_at']:
+        assert before['response'][key] == after['response'][key]
+    for old, new in zip(before['steps'][3:], after['steps'][3:]):
+        assert old['input'] == new['input']
+        assert old['output'] == new['output']
+    if captured:
+        assert captured[0] == captured[1]
+    findings = after['response']['findings']
+    if evidence == 'clear':
+        if exit == 'failed':
+            assert findings.startswith('AUDIT DID NOT COMPLETE')
+            assert 'Clear sign of a block' in findings
+        else:
+            assert findings.startswith('Clear sign of a block')
+    else:
+        assert findings == before['response']['findings']
+    assert 'Private article data' not in str(after)
+
+
+async def test_cancellation_propagates():
+    import asyncio
+    class Cancelled(Archive):
+        async def get_article_by_url(self, url, **kwargs):
+            raise asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await step.run(ARTICLE, client=Cancelled([]))
+
+
+async def test_saved_copy_unread_is_not_a_negative_notice_check():
+    class Unread(Archive):
+        async def get_article_by_url(self, url, **kwargs):
+            return None
+    ev = await step.run(ARTICLE, client=Unread([[], [], []]))
+    line = sentences.archive_search(ev)
+    assert 'notice was not checked' in line
+    assert 'No sign of a block was found' not in line
+
+
+def test_old_run_keeps_its_six_saved_steps():
+    from audit.provenance import STEPS
+    from audit.run_summary import summarize_run
+    old = [s for s in STEPS if s['name'] != 'archive_search']
+    rows = [{'name': s['name'], 'status': 'completed', 'output': {
+        'explanation': 'Invented saved sentence', 'outcome': 'inconclusive',
+    }} for s in old]
+    story = summarize_run({'status': 'succeeded', 'verdict': 'INCONCLUSIVE', 'steps': rows}, old)
+    assert [s['name'] for s in story['steps']] == [s['name'] for s in old]
+    assert all(s['line'] == 'Invented saved sentence' for s in story['steps'])
+
+
+def test_text_notice_quote_reaches_past_long_punctuation():
+    text = '!' * 500 + 'Mahkeme kararıyla erişim engeli getirilmiştir.'
+    hit = rules.block_notice([VersionEntry(news_text=text)])
+    assert 'erişim engeli getirilmiştir' in hit['quote']
+    assert len(hit['quote']) <= 300
+
+
+def test_evidence_keeps_search_summary_even_in_full_recording():
+    from audit.evidence import archive_output, record_full_evidence
+    token = record_full_evidence.set(True)
+    try:
+        output = archive_output('/search', {'hits': [{'_source': {'id': 7}}]})
+    finally:
+        record_full_evidence.reset(token)
+    assert output['summary']['answers'] == 1
+    assert output['summary']['ids'] == [7]
+
+
+@pytest.mark.parametrize('status', [200, 404, None])
+async def test_copy_last_check_status(status):
+    copy = hit().model_copy(update={'status': status})
+    ev = await step.run(ARTICLE, client=Archive([[copy], []], {2: WORDS}))
+    assert ev.copies[0].online_at_last_check is (status == 200)
+
+
+@pytest.mark.parametrize('header,seconds', [('2', 2), ('90', 60), (None, 60),
+                                         ('Wed, 3 May', 60), ('0', 0)])
+@pytest.mark.parametrize('last_status', [200, 429])
+@pytest.mark.parametrize('method', ['search', 'saved', 'candidate'])
+async def test_limit_waits_once(monkeypatch, header, seconds, last_status, method):
+    waits, requests = [], []
+    async def sleep(delay):
+        waits.append(delay)
+    monkeypatch.setattr('audit.clients.karakutu.asyncio.sleep', sleep)
+    def reply(request):
+        requests.append(request)
+        status = 429 if len(requests) == 1 else last_status
+        body = {'items': []} if method == 'search' else {'id': 1, 'url': ARTICLE.url}
+        return httpx.Response(status, json=body,
+                              headers={'Retry-After': header} if header else {})
+    client = KarakutuClient('https://archive.example.invalid')
+    await client.http.aclose()
+    client.http = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    try:
+        if method == 'search':
+            value = await client.search_articles({}, wait_when_limited=True)
+        elif method == 'saved':
+            value = await client.get_article_by_url(ARTICLE.url, wait_when_limited=True)
+        else:
+            value = await client.get_article(1, wait_when_limited=True)
+        assert waits == [seconds] and len(requests) == 2
+        assert (value is None) is (last_status == 429)
+    finally:
+        await client.close()
+
+
+def evidence(**changes):
+    return step.ArchiveSearchEvidence(**{
+        'available': True, 'saved_copy_read': True,
+        'copies_search': 'done', 'reports_search': 'done', **changes})
+
+
+NOTICE = step.Notice(where='text', check_date='2024-05-03', quote='Private invented notice')
+QUOTED = step.Report(newspaper='Lantern', publish_date='2024-05-04')
+COPY = step.Copy(newspaper='Harbour', shared_words=0.6, online_at_last_check=True)
+NOTHING_FOUND = 'No sign of a block was found, which does not mean that the article was not blocked. '
+NO_COPY = 'No copy at another outlet was found in the archive.'
+
+
+@pytest.mark.parametrize('changes,line', [
+    ({}, NOTHING_FOUND + NO_COPY),
+    ({'notice': NOTICE, 'copies': [COPY]},
+     'Clear sign of a block: a saved copy of the article carries a block notice. The same story '
+     "is likely at 1 other outlet, online at the archive's last check."),
+    ({'notice': NOTICE, 'reports': [QUOTED],
+      'copies': [COPY, step.Copy(newspaper='Beacon', shared_words=0.7)]},
+     'Clear signs of a block: a saved copy of the article carries a block notice, and a block '
+     "report quotes this article's headline (Lantern, 4 May 2024). The same story is likely at "
+     "2 other outlets, 1 of them online at the archive's last check."),
+    ({'reports': [QUOTED], 'copies_search': 'failed'},
+     "Clear sign of a block: a block report quotes this article's headline (Lantern, 4 May 2024). "
+     'The search for copies at other outlets failed.'),
+    ({'notice': NOTICE, 'reports_search': 'failed'},
+     'Clear sign of a block: a saved copy of the article carries a block notice; there may be '
+     'more, because the search for block reports failed. ' + NO_COPY),
+    ({'saved_copy_read': False, 'reports_unread': 1},
+     'It is not known whether there are signs of a block: the saved copy could not be read, so '
+     'its notice was not checked and 1 report text could not be read. ' + NO_COPY),
+    ({'reports_search': 'not_possible', 'copies_search': 'not_possible'},
+     'It is not known whether there are signs of a block: block reports could not be looked for. '
+     'Copies at other outlets could not be looked for or compared.'),
+    ({'reports_unread': 2},
+     'It is not known whether there are signs of a block: 2 report texts could not be read. '
+     + NO_COPY),
+    ({'copies_unread': 1},
+     NOTHING_FOUND + 'Copies at other outlets could not all be compared, because 1 text could '
+     'not be read.'),
+])
+def test_step_line_is_at_most_two_plain_sentences(changes, line):
+    assert sentences.archive_search(evidence(**changes)) == line
+
+
+async def test_a_found_notice_reaches_the_step_line_and_the_result_text():
+    client = Archive([[], [], []])
+    notice = 'Mahkeme kararıyla erişim engeli getirilmiştir.'
+
+    async def by_url(url, **kwargs):
+        return ArticleRecord(id=1, url=url, versions=[
+            VersionEntry(description=notice, check_date=1714737600)])
+
+    client.get_article_by_url = by_url
+    ev = await step.run(ARTICLE, client=client)
+    assert ev.notice.quote == notice and ev.clear_signs
+    assert sentences.archive_search(ev).startswith('Clear sign of a block: a saved copy')
+    assert step.findings(ev, ARTICLE) == (
+        'Clear sign of a block: a saved copy of this article carries a block notice (saved '
+        f'3 May 2024): {ARTICLE.url}. This sign does not change the result; a person decides.')
+
+
+async def test_copy_threshold_includes_boundary(monkeypatch):
+    monkeypatch.setattr(step, 'word_overlap', lambda own, text: (0.55, 20))
+    ev = await step.run(ARTICLE, client=Archive([[hit()], []], {2: WORDS}))
+    assert ev.copies[0].shared_words == 0.55
+
+
+async def test_same_unread_text_counts_once_in_each_part():
+    ev = await step.run(ARTICLE, client=Archive([[hit()], [hit()], [hit()]]))
+    assert ev.copies_unread == ev.reports_unread == 1

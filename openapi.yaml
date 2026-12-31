@@ -2436,10 +2436,11 @@ components:
       title: ServiceStatus
       type: object
     StageName:
-      description: The six steps executed by the current audit pipeline, in order.
+      description: The seven steps executed by the current audit pipeline, in order.
       enum:
       - classification
       - similarity
+      - archive_search
       - relevance
       - related_removals
       - source
