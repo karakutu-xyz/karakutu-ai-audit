@@ -148,15 +148,15 @@ export function RunDetailPage({ id }: { id: string }) {
             message={`The retry schedule could not be ${
               article.data ? "refreshed" : "loaded"}. ${article.error}`} />}
           {retryOpen && <RetryBanner code={run.error?.code}
+            hasSteps={run.steps.length > 0}
             status={retryScheduled && !article.failed ? status : null} />}
           {run.error && run.status !== "cancelled" && !retryOpen && (
             <ErrorState
               message={
-                `${run.error.code}: ${run.error.message} ` +
-                "Inspect the step records for details" +
+                `${run.error.code}: ${run.error.message}` +
+                (run.steps.length ? " Inspect the step records for details." : "") +
                 // A real article is audited again from its own page, linked below.
-                (run.category === "live" ? "."
-                  : " or create a new benchmark to try again.")
+                (run.category === "live" ? "" : " Create a new benchmark to try again.")
               }
             >
               {failedArticleRef && <p>

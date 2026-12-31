@@ -160,8 +160,8 @@ def _audit_failed(reason: str, *, stages: List[StageResult],
         stages=stages,
         short_circuited_at=None,
         findings=(
-            f"AUDIT DID NOT COMPLETE — this is not a result. {reason}. The article has NOT "
-            "been audited and still needs an audit that completes. Do not read this as "
+            f"AUDIT DID NOT COMPLETE — this is not a result. {reason.removesuffix('.')}. "
+            "The article has NOT been audited and still needs an audit that completes. Do not read this as "
             "evidence of anything, in either direction."
         ),
         classification=classification,

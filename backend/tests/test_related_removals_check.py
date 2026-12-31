@@ -12,6 +12,7 @@ from audit.domain import AuditRequest
 from audit.engine import AuditEngine
 from audit.model import Agent
 from audit.search import fetch as fetch_module
+from audit.search.urls import host_of
 from audit.workflow import classification, related_removals as rr, source, web_search
 from relevance_helpers import AnswerAgent, answer
 from test_archive_contract import (
@@ -835,3 +836,24 @@ async def _exhibit_slugs(monkeypatch, archive_client, name):
         rows = [exhibit(20, 'exhibit'), exhibit(21, slug, censored=True)]
         client = await archive_client(archive_handler(rows=rows), contract='current')
         assert_screen(await graph(monkeypatch, client), available=not stays, stays=stays)
+
+
+@pytest.mark.parametrize('papers,censored', [(0, True), (1, True), (3, False)])
+@pytest.mark.parametrize('own_headline', [True, False])
+async def test_one_headline_counts_once_per_other_newspaper(
+        monkeypatch, archive_client, own_headline, papers, censored):
+    """Each newspaper lists its copy twice; the article's own newspaper never counts."""
+    article = budget_article()
+    title = article.title if own_headline else 'Karaçam water budget reservoir report'
+    hosts = [f'paper-{i}.example' for i in range(papers)]
+    if own_headline:
+        hosts.append(host_of(article.url))
+    rows = [current_audit(
+        20 + i, created_at=int(time.time()) - 60 + i, decision='censored' if censored else None,
+        article=current_article(20 + i, title=title, link=f'https://{host}/{name}',
+                                newspaper={'slug': host, 'display_name': host}),
+    ) for i, (host, name) in enumerate((h, n) for h in hosts for n in ('first', 'second'))]
+    client = await archive_client(archive_handler(rows=rows), contract='current')
+    ev = assert_screen(await graph(monkeypatch, client, '1, 2, 3'),
+                       flag=papers > 0, stays=papers > 0)
+    assert ev['window_size'] == len(ev['members']) == papers

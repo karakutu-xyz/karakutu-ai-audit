@@ -15,7 +15,8 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      slugs match too. Generic tokens (cities, ministries, weekdays, section names) never count.
   2. CANDIDATES = every audit the archive created in [anchor − 14 d, anchor + 14 d]
      (`KarakutuClient.audits_created_between`, all statuses), minus this article's own URL
-     variants and same-title duplicates. The anchor is the article's own DETECTION moment (first
+     variants and same-title duplicates at the same newspaper. The same title at another
+     newspaper is another removal. The anchor is the article's own DETECTION moment (first
      dead check after the last 200) when the archive knows it, else now. Failed
      anchor reads and incomplete listings leave the check incomplete.
   3. PREFILTER: a candidate's title + slug must share a multi-word name or an acronym, or a single
@@ -62,6 +63,7 @@ from audit.clients.karakutu import (
 )
 from audit.clients.models import ArticleRecord
 from audit.search.fetch import normalize_url, prose_of, same_article_variant
+from audit.search.urls import host_of, same_publisher
 from audit.workflow.prompts import RELATED_REMOVALS_PROMPT
 
 
@@ -248,8 +250,9 @@ def term_matches(term: str, ctext: str) -> bool:
 def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, window_days: int = WINDOW_DAYS,
                       set_aside: Optional[List[Tuple[dict, dict]]] = None) -> List[dict]:
     """Rows created within ±window_days of the anchor, minus this article's own URL variants and
-    same-title duplicates, de-duplicated by article id / URL / title (oldest first). Censored
-    rows dropped as duplicates are added to ``set_aside`` as (kept row, dropped row)."""
+    same-title duplicates, de-duplicated by article id / URL / title (oldest first). Titles are
+    compared within one newspaper (the URL's host) only. Censored rows dropped as duplicates are
+    added to ``set_aside`` as (kept row, dropped row)."""
     lo, hi = anchor_ts - window_days * 86400, anchor_ts + window_days * 86400
     own_title = fold(removed.title).strip()
     out: List[dict] = []
@@ -260,16 +263,19 @@ def window_candidates(removed: Article, rows: List[dict], anchor_ts: int, *, win
         url = c.get("url") or ""
         if not url or normalize_url(url) == normalize_url(removed.url) or same_article_variant(removed.url, url):
             continue
-        title_key = fold(c.get("title") or "").strip()
-        if title_key and title_key == own_title:
+        title = fold(c.get("title") or "").strip()
+        if title and title == own_title and same_publisher(removed.url, url):
             continue
+        title_key = (host_of(url), title) if title else None
         key = c.get("article_id") or normalize_url(url)
-        kept = seen.get(key) or (seen.get(title_key) if title_key else None)
+        kept = seen.get(key) or seen.get(title_key)
         if kept is not None:
             if set_aside is not None and c.get("decision") == "censored":
                 set_aside.append((kept, c))
             continue
-        seen[key] = seen[title_key] = c
+        seen[key] = c
+        if title_key:
+            seen[title_key] = c
         out.append(c)
     return out
 

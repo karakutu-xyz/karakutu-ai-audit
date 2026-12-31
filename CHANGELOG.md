@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Verdict change:** the related-removals check counts a removal with the same headline at
+  another newspaper. Before, it took such a removal for a duplicate, so an article that
+  several newspapers had removed under one headline could be closed as low public interest,
+  even when a person had decided one of them censored. One newspaper listing a headline
+  twice still counts once. Such a removal is now matched like any other, so a censored one
+  that shares only common words with the article no longer prevents a close by itself. In an
+  offline replay of 186 articles this let one more close stand, of an article that a person
+  had discarded, and no close of a censored one.
+- A failed audit's text no longer ends its reason with two full stops, and the page of a
+  failed run without steps no longer points to step records.
 - Each step of a new audit now says what it found in one or two plain sentences, also when it
   was skipped or did not finish. The step `explanation` in run details and exports and the
   stage `summary` in the audit record hold the new sentences. The exact facts and numbers

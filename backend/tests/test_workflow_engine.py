@@ -242,6 +242,7 @@ async def test_failed_audit_keeps_what_finished_steps_confirmed(
     assert failed['verdict'] == 'AUDIT_FAILED' and failed['flags'] == []
     assert ('The article has NOT been audited and still needs an audit that completes.'
             in failed['findings'])
+    assert 'on every attempt. The article' in failed['findings']
     assert 'Private' not in failed['findings']
     if not finished['flags']:
         assert kept not in failed['findings']

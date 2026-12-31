@@ -60,15 +60,16 @@ export function RetryNote({ retry, reason, status }: {
 
 /** A run page's error while its retry is, or may be, scheduled. It never asks for a
  *  new run, which would stop the schedule. A null status says nothing about a retry. */
-export function RetryBanner({ code, status }: {
+export function RetryBanner({ code, hasSteps, status }: {
   code?: string | null;
+  hasSteps: boolean;
   status: ServiceStatus | null | undefined;
 }) {
   return <div className="retry-banner" role="status">
     <p>
       The audit could not be completed{code ? ` (${code})` : ""}.{" "}
       {status && `${auditsOff(status) ? AUDITS_OFF : "It is retried automatically."} `}
-      Inspect the step records for details.
+      {hasSteps && "Inspect the step records for details."}
     </p>
   </div>;
 }
