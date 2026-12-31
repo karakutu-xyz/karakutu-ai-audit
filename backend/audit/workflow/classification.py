@@ -242,6 +242,7 @@ async def run(article: Article, agents: ClassificationAgents,
             "roots_dropped": roots_dropped,
             "vague_dropped": vague,
             "low_confidence_dropped": [{"notation": n, "confidence": c} for n, c in low_confidence],
+            "confidence_min": CONFIDENCE_MIN,
         },
     )
 

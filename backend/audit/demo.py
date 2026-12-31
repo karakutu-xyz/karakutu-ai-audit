@@ -203,8 +203,6 @@ class _Trace:
         state = {'request': AuditRequest(removed_article=self.article),
                  'agents': SimpleNamespace(relevance=SimpleNamespace(system_prompt=self.prompts['relevance'])),
                  **self.state}
-        if result.skipped:
-            state['stopped'] = result.explanation
         inp = step_inputs.build(name, state, context)
         status = ("skipped" if result.skipped else "failed" if
                   result.explanation.startswith(pipeline.STEP_FAILED) else "completed")
@@ -215,6 +213,7 @@ class _Trace:
         self.stages.append(result)
 
     def skip_rest(self, reason: str):
+        self.state['stopped'] = reason
         for name in NAMES[len(self.steps):]:
             self.add(pipeline._skipped(StageName(name), reason))
 
@@ -250,7 +249,8 @@ def _classification(t: _Trace, *, skipped=False):
         explanation=sentences.classification(cls),
         details={**dump(cls), "coarse_top_levels": coarse.top_level_topics, "fine_menu_size": 2,
                  "fine_failed": False, "dropped": [], "collapsed": [], "siblings_folded": [],
-                 "roots_dropped": [], "vague_dropped": [], "low_confidence_dropped": []})
+                 "roots_dropped": [], "vague_dropped": [], "low_confidence_dropped": [],
+                 "confidence_min": classification.CONFIDENCE_MIN})
     t.add(StageResult(stage=StageName.CLASSIFICATION, outcome=StageOutcome.PASS,
                       explanation=out.explanation, details=out.details),
           calls=[t.call("classification_coarse", coarse, max_tokens=350),
