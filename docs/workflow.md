@@ -432,7 +432,8 @@ with the reason, except when archive reads are switched off.
 One newspaper listing the same headline twice counts once, and the article's own newspaper
 listing it again does not count. The same headline at another newspaper (another host) is
 another removal, also when it is the article's own headline. It is then matched like any
-other removal: when it shares only words that are too common, it does not prevent a close.
+other removal: when it shares only words that are too common, it does not keep the article in
+the audit by itself. The conditions below still can.
 
 The check could not run when:
 
@@ -509,8 +510,10 @@ such a conflict at a close.
 
 The related-removals conditions above were replayed offline on the 69 closes among 186 cases, with a
 stored archive listing and a stand-in model that finds nothing related. With a complete listing,
-8 of 62 closes became full audits when audited at the removal, and 17 of 59 when audited two
+8 of 62 closes became full audits when audited at the removal, and 16 of 59 when audited two
 weeks later, most of them because key terms had been dropped. No list exceeded 15 candidates.
+Before headlines were compared within one newspaper only, the second number was 17: the other
+article, which a person had discarded, shared two too common words with a censored removal.
 
 Relevance cannot separate
 discards that themselves expose a powerful party or touch a restricted subject; those need
