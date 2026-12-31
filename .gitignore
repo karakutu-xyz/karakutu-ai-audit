@@ -62,4 +62,4 @@ CLAUDE.md
 !web/tsconfig.json
 !web/tsconfig.app.json
 !web/tsconfig.node.json
-!docs/audit-record.v2.schema.json
+!docs/audit-record.v3.schema.json

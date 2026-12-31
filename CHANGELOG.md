@@ -7,6 +7,11 @@
   stage `summary` in the audit record hold the new sentences. The exact facts and numbers
   stay in the step details; web search now also keeps its `reasoning` there. Verdicts,
   findings, thresholds and prompts are unchanged. Saved runs keep their text.
+- The audit result and record no longer carry `needs_human_check`: this service reports
+  what it found, and karakutu decides who checks an article. The record schema moves to
+  version 3.0 with its own file and `$id`; no record was ever posted. Verdicts, flags and
+  the app's own "Needs a person" mark, filter and count are unchanged. The record
+  document now explains each verdict in plain words.
 - Failed retries alone no longer switch automatic audits off: at least one of the three
   failed articles in a row must have failed on its first automatic attempt. A restart
   with several retries due therefore leaves automatic audits on.

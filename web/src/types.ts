@@ -439,7 +439,7 @@ export interface ResultEvidence {
 
 export interface AuditResult {
   schema: "karakutu-ai-audit/audit-result";
-  schema_version: "2.2";
+  schema_version: "3.0";
   record_id: string | null;
   lineage: ResultLineage | null;
   article: { ref: string | null; archive_id: string | null;
@@ -449,7 +449,6 @@ export interface AuditResult {
   verdict: Verdict | null;
   flags: AuditFlag[];
   experimental: true;
-  needs_human_check: boolean;
   findings: string | null;
   classification: ResultClassification | null;
   stages: { stage: string; outcome: string;

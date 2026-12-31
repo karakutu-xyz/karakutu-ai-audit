@@ -23,7 +23,7 @@ from audit.record import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA_PATH = ROOT / "docs" / "audit-record.v2.schema.json"
+SCHEMA_PATH = ROOT / "docs" / "audit-record.v3.schema.json"
 
 
 HUMAN_CHECK_EXPECTATIONS = {
@@ -82,7 +82,7 @@ def validate(validator, record):
     validator.validate(json.loads(json.dumps(record, allow_nan=False)))
     assert AuditResult.model_validate(record).model_dump(mode="json", by_alias=True) == record
     assert record["experimental"] is True
-    assert record["needs_human_check"] is needs_human_check(record["verdict"], record["flags"])
+    assert "needs_human_check" not in record
 
 
 def all_keys(value):
@@ -164,7 +164,7 @@ async def test_real_engine_record_excludes_private_payloads(tmp_path, validator)
     assert record["record_id"] == run["id"] + ".r0"
     assert record["lineage"] == {"kind": "initial"}
     assert record["schema"] == "karakutu-ai-audit/audit-result"
-    assert record["schema_version"] == "2.2"
+    assert record["schema_version"] == "3.0"
     assert record["notice"] == NOTICE
     assert record["verdict"] == run["output"]["verdict"]
     assert record["findings"] == run["output"]["findings"]
@@ -371,22 +371,23 @@ async def test_results_for_non_records(finished_run, status, category, error):
     assert result["error"] == error
     assert result["stages"] == [] and result["flags"] == []
     assert result["experimental"] is True
-    assert result["needs_human_check"] is False
+    assert "needs_human_check" not in result
 
 
-@pytest.mark.parametrize("verdict,expected", HUMAN_CHECK_EXPECTATIONS.items())
+@pytest.mark.parametrize("verdict", [None, *Verdict])
 @pytest.mark.parametrize("flag", [None, *AuditFlag])
-async def test_result_human_check_fields(finished_run, verdict, expected, flag):
+async def test_result_omits_human_check_and_preserves_field_order(finished_run, verdict, flag):
     run, _ = finished_run
     flags = [flag.value] if flag is not None else []
     run["output"].update(verdict=verdict.value if verdict is not None else None, flags=flags)
     result = build_result(run)
     assert result["experimental"] is True
-    assert result["needs_human_check"] is (True if flag is not None else expected)
-    assert result["needs_human_check"] is needs_human_check(result["verdict"], result["flags"])
+    assert "needs_human_check" not in result
+    assert result["verdict"] == verdict
+    assert result["flags"] == flags
     keys = list(result)
     start = keys.index("flags")
-    assert keys[start:start + 4] == ["flags", "experimental", "needs_human_check", "findings"]
+    assert keys[start:start + 3] == ["flags", "experimental", "findings"]
 
 
 async def test_result_rejects_unknown_verdict(finished_run):
@@ -396,10 +397,9 @@ async def test_result_rejects_unknown_verdict(finished_run):
         build_result(run)
 
 
-@pytest.mark.parametrize("field", ["experimental", "needs_human_check"])
-async def test_human_check_fields_are_required(finished_run, validator, field):
+async def test_experimental_field_is_required(finished_run, validator):
     record = build_record(*finished_run)
-    del record[field]
+    del record["experimental"]
     assert not validator.is_valid(record)
     with pytest.raises(ValidationError):
         AuditResult.model_validate(record)
@@ -612,19 +612,17 @@ async def test_legacy_and_lean_step_inputs_have_identical_projections(finished_r
     assert summarize_run(legacy, STEPS) == summarize_run(lean, STEPS)
 
 
-@pytest.mark.parametrize("verdict,flags,expected", [
-    ("POSSIBLE_CENSORSHIP", [], True), ("INCONCLUSIVE", [], True),
-    ("MOVED", ["SOURCE_DEAD"], True), ("MOVED", [], False),
-])
-async def test_schema_enforces_alert_rule(finished_run, validator, verdict, flags, expected):
-    run, workflow = finished_run
-    run["output"].update(verdict=verdict, flags=flags)
-    record = build_record(run, workflow)
-    assert record["needs_human_check"] is expected
+@pytest.mark.parametrize("value", [False, True])
+async def test_record_omits_and_rejects_human_check(finished_run, validator, value):
+    record = build_record(*finished_run)
     validate(validator, record)
-    assert not validator.is_valid({**record, "needs_human_check": not expected})
-    assert not validator.is_valid({**record, "error": {
-        "code": "audit_failed", "message": "Fixed failure."}})
+    assert "needs_human_check" not in record
+    changed = {**record, "needs_human_check": value}
+    assert not validator.is_valid(changed)
+    with pytest.raises(ValidationError) as error:
+        AuditResult.model_validate(changed)
+    assert [(item["loc"], item["type"]) for item in error.value.errors()] == [
+        (("needs_human_check",), "extra_forbidden")]
 
 
 @pytest.mark.parametrize("verdict", ["AUDIT_FAILED", None])
@@ -632,7 +630,7 @@ async def test_consumer_record_rejects_failed_or_missing_verdict(
         finished_run, validator, verdict):
     run, workflow = finished_run
     record = build_record(run, workflow)
-    changed = {**record, "verdict": verdict, "needs_human_check": False}
+    changed = {**record, "verdict": verdict}
     assert not validator.is_valid(changed)
     # The API result contract remains nullable and supports failed verdicts.
     AuditResult.model_validate(changed)
