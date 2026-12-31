@@ -213,14 +213,14 @@ const baseRun = {
 
 function resultFixture(run = baseRun) {
   return {
-    schema: "karakutu-ai-audit/audit-result", schema_version: "2.2",
+    schema: "karakutu-ai-audit/audit-result", schema_version: "3.0",
     record_id: null, lineage: null,
     article: { ref: "ref_fictional", archive_id: null,
       url: "https://news.example/fictional", content_sha256: "a".repeat(64) },
     run: { id: run.id, origin: run.origin ?? "benchmark", category: run.category,
       status: run.status, created_at: run.created_at, finished_at: run.finished_at,
       workflow_id: run.workflow_id },
-    experimental: true, needs_human_check: run.needs_human_check,
+    experimental: true,
     verdict: run.verdict, flags: [], findings: null, classification: null,
     stages: [], evidence: null, error: null,
     notice: "Machine triage record. No verdict, including POSSIBLE_CENSORSHIP, " +
@@ -2919,10 +2919,11 @@ test("starting a new audit keeps the open alert of the audit before it", async (
     earlier_alert: null }));
   assert.ok(!harness.render().includes("An earlier audit"));
   harness.start();
-  harness.requests[0].resolve({ verdict: null, needs_human_check: false, run: {
+  harness.requests[0].resolve({ verdict: null, run: {
     ...flagged, id: "run_next", status: "queued", verdict: null } });
   await settle();
   // The article itself has not been read again yet.
+  assert.equal(harness.article.needs_human_check, false);
   const html = harness.render();
   assert.ok(html.includes("An earlier audit still needs a person."));
   assert.ok(html.includes('href="/runs/run_flagged"'));
@@ -3791,7 +3792,7 @@ test("starting a manual audit immediately clears automatic retry state", async (
   harness.render();
   const starting = harness.start();
   const run = failedPollRun({ id: "run_new_fictional", status: "queued", origin: "article" });
-  harness.requests[0].resolve({ run, verdict: null, needs_human_check: false });
+  harness.requests[0].resolve({ run, verdict: null });
   await starting;
   assert.equal(harness.article.retry, null);
   assert.equal(harness.article.latest_run_id, run.id);

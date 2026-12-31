@@ -82,8 +82,10 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
         category: accepted.category, workflow_id: accepted.workflow_id,
         label: null, summary: null,
       };
+      // The accepted run has no result yet; this mark describes only the latest run.
+      // Keep any earlier alert below while the new audit waits or runs.
       setData({
-        ...article, retry: null, needs_human_check: result.needs_human_check,
+        ...article, retry: null, needs_human_check: false,
         needs_human_check_reasons: [],
         earlier_alert: latest && article.needs_human_check
           ? { run_id: latest.id, created_at: latest.created_at,

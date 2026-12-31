@@ -73,7 +73,7 @@ split by current decision label), and `censored` (the current censored count).
 including a manual audit or a person's stop. A queued or running automatic retry
 counts as `retrying`; a queued or running manual audit counts as `stopped`.
 A stored decision outside the four known values is counted as `unknown`, never printed;
-undecided and unknown articles are excluded from rate denominators. Alerts follow the result's
+undecided and unknown articles are excluded from rate denominators. Alerts follow the app's
 `needs_human_check` rule (`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag); other
 succeeded results count as closes. A censorship
 decision after a close uses the latest local observation of a change to
@@ -648,10 +648,9 @@ Disabled models retain synthetic runs recording that the model is disabled;
 test mode remains offline with its demo engine.
 
 Every `AuditResult` carries `experimental: true` (results go live marked experimental;
-`run.workflow_id` names the producing workflow) and `needs_human_check`, true for
-`POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` or any flag and otherwise false; false is not a
-clearance. See
-[the audit result contract](audit-record-schema.md#experimental-results-and-alerts).
+`run.workflow_id` names the producing workflow). It does not say whether a person must
+check the article: `needs_human_check` belongs to the run and article rows below. See
+[what each verdict means](audit-record-schema.md#what-each-verdict-means).
 
 ### Run and queue controls
 
@@ -988,7 +987,7 @@ metadata and optionally queues first audits and due retries
 (see [Archive polling](#archive-polling)).
 
 All audit-submission POSTs, benchmark submission and individual cancellation return the
-lean `AuditResult` defined in [the v2 result contract](audit-record-schema.md).
+lean `AuditResult` defined in [the v3 result contract](audit-record-schema.md).
 `GET /api/runs/{id}` returns the same shape: article identity and content hash, run
 metadata with a workflow pointer, nullable verdict, bounded findings, classification,
 stage summaries and typed evidence. It has no article text, input, steps, prompts or
@@ -1017,7 +1016,7 @@ cancels it, so a caller must not resubmit: follow `run_id` instead (the review U
 run or refreshes and shows no error). Full data remains at `/api/runs/{id}/details`. Submitted article URLs over
 8,192 UTF-8 bytes fail validation with the existing 422 error shape before creating a run.
 
-Only a succeeded live run with output can serialize to the v2 record for karakutu.
+Only a succeeded live run with output can serialize to the v3 record for karakutu.
 Benchmark, queued, running, failed (including interrupted) and cancelled runs
 produce no record; their API result has `record_id: null` and `lineage: null`.
 API errors retain the stored fixed `audit_failed`, `interrupted`, `cancelled` or

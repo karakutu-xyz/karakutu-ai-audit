@@ -1,17 +1,17 @@
-# Audit result and record v2
+# Audit result and record v3
 
 Callers receive a lean **audit result**. Only a succeeded live run with output can
 also become an **audit record** for karakutu: the same shape, with a non-null record ID
 and lineage. No route posts records yet; posting identity, endpoint and retries remain
 open. Nothing edits archive articles, tags, audit status or decisions.
 
-For the posting agreement with karakutu: every record carries `experimental` and
-`needs_human_check` (see [Experimental results and alerts](#experimental-results-and-alerts)),
-so karakutu can store results as experimental and raise an alert where a person must check.
+For the posting agreement with karakutu: every record carries `experimental`, so karakutu
+can store results as experimental. It reports what was found and leaves to karakutu who
+checks an article (see [What each verdict means](#what-each-verdict-means)).
 
 The machine-readable record contract is
-[`audit-record.v2.schema.json`](audit-record.v2.schema.json), draft 2020-12,
-`$id` `urn:karakutu-ai-audit:audit-record:2`. The `AuditResult` models and builders in
+[`audit-record.v3.schema.json`](audit-record.v3.schema.json), draft 2020-12,
+`$id` `urn:karakutu-ai-audit:audit-record:3`. The `AuditResult` models and builders in
 `backend/audit/record.py` are the source of truth. Generate the record schema with
 `uv run python scripts/export_record_schema.py`; `--check` verifies it is current.
 The API's nullable result contract is also included in `openapi.yaml`.
@@ -24,15 +24,14 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | Field | Contents |
 | --- | --- |
 | `schema` | Always `karakutu-ai-audit/audit-result`. |
-| `schema_version` | Always `"2.2"`. |
+| `schema_version` | Always `"3.0"`. |
 | `record_id` | `run_<32 hex>.r<revision>` for a record; null otherwise. |
 | `lineage` | Initial, re-audit or correction relationship; null without a record. |
 | `article` | Local `ref`, nullable `archive_id`, original `url`, and `content_sha256` of the exact submitted text before redaction. No title or text. |
 | `run` | `id`, `origin` (`article`, `poll`, historical `api`/`webhook`; `benchmark` in review responses), `category`, `status`, `created_at`, nullable `finished_at`, and `workflow_id`. Times are RFC 3339 with an explicit offset. |
-| `verdict` | Stored verdict, or null until an output is stored. |
+| `verdict` | Stored verdict ([meanings](#what-each-verdict-means)), or null until an output is stored. |
 | `flags` | Stored `AuditFlag` values, or an empty list. |
 | `experimental` | Always `true`; `run.workflow_id` names the producing workflow. |
-| `needs_human_check` | `true` when a person must check the article (below). |
 | `findings` | Stored findings, capped at 2,000 UTF-8 bytes, or null. |
 | `classification` | Stored `subject_tags` (notation and label), `genre`, `geographic_scope`, and `gist` capped at 300 UTF-8 bytes; null when absent. |
 | `stages` | Stored output steps in their recorded order: plain-string `stage` and `outcome`, and `summary`. Missing steps are absent; the count is bounded by the 32 KiB record limit. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
@@ -40,32 +39,53 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | `error` | Always null in records. API results retain the stored fixed `audit_failed`, `interrupted`, `cancelled` or `archive_text_missing` code and message. |
 | `notice` | The fixed machine-triage notice, unchanged. No verdict, including `POSSIBLE_CENSORSHIP`, is a finding of censorship; a person decides on independent evidence. |
 
-### Experimental results and alerts
+### Experimental results
 
 Results go live directly, marked experimental (decision of 2026-12-17). karakutu treats
 every result with `experimental: true` as an experimental machine result and keeps the
 `workflow_id` beside it, so it can tell which workflow version produced it.
 
-`needs_human_check` is a pure function of the verdict and the flags, defined once as
-`needs_human_check()` in `backend/audit/domain.py`:
+### What each verdict means
 
-| Verdict | Without flags | With any flag (`SOURCE_DEAD`, `RELATED_REMOVALS`) |
+This service reports what it found. **karakutu decides who checks which article.** The
+record gives the verdict, the flags, the findings and the evidence for that decision; it
+does not say whether a person must look.
+
+No verdict is a clearance, and none is a finding of censorship. A verdict says what the
+audit could see at that time, never why an article was removed.
+
+| Verdict | In plain words | What it does not mean |
 | --- | --- | --- |
-| `POSSIBLE_CENSORSHIP`, `INCONCLUSIVE` | `true` | `true` |
-| `LIKELY_LOW_PUBLIC_INTEREST`, `NOT_REMOVED`, `MOVED` | `false` | `true` |
-| `LIKELY_MOVED`, `FOUND_ONLINE` | `false` | `true` |
-| API results only: `AUDIT_FAILED`, or null (no stored output) | `false` | `true` |
+| `POSSIBLE_CENSORSHIP` | Either copies of the story existed and are gone, and no live copy was found; or the publisher has a new version that leaves out key facts. This is the strongest signal the audit gives. | Not a finding of censorship. A dead link alone proves nothing. |
+| `INCONCLUSIVE` | The audit finished but could not tell what happened. It found no copy of the story, live or gone, or it could not read enough pages to look properly. | **Not "all fine".** The question is still open: nothing was ruled out. |
+| `LIKELY_MOVED` | The same publisher has a live page that looks like this story, but the text matches only in part, was rewritten, or could not be measured. | Not proof that it is the same article. The differences may matter, and sometimes nobody compared the key facts; the findings say so. |
+| `MOVED` | The same publisher has a live page with practically all of the original text (at least 99%). | Does not say why the original address stopped working. |
+| `NOT_REMOVED` | The original address answered with the article's text when the audit looked. | Not proof that it was never removed. It may have been restored, or be missing only at times or in some places. |
+| `FOUND_ONLINE` | Another outlet still has the same story online. | Does not say why this publisher's copy went away. |
+| `LIKELY_LOW_PUBLIC_INTEREST` | The model judged that the story matters little to the public, and no pattern of related removals was found. The audit stopped there: it did not check the source or search the web. | Not a check of what happened to the article. The model can misjudge a story. |
 
-`INCONCLUSIVE` is an alert just like `POSSIBLE_CENSORSHIP`: both mean a person must check
-the article. Every flag is a pointer for a person, so a flag raises the alert on any
-verdict. `false` is not a clearance and never a finding: `AUDIT_FAILED` and a null verdict
-carry no audit result at all. Read `run.status` and `error` for why: the run is queued or
-running, was cancelled or interrupted, or failed. After a failure the article still
-needs an audit that completes: failed automatic audits can retry on their own schedule,
-any other failed run needs a new one. No verdict logic changed to add these fields. The
-record JSON schema encodes this rule with
-`if`/`then`/`else`: alert verdicts or non-empty flags require `true`; a close verdict
-without flags requires `false`.
+A flag can come with a verdict and points to something worth a look, also when the
+verdict itself sounds harmless:
+
+- `SOURCE_DEAD`: the source the article names answered that its page is gone (404 or 410).
+- `RELATED_REMOVALS`: other articles on the same subject disappeared at about the same
+  time, or a person already marked one of them as censored.
+
+An empty `flags` list is not a clearance either. A check may not have run; the findings
+and `stages` say what was checked.
+
+**Recommendation:** check a random sample of the `LIKELY_LOW_PUBLIC_INTEREST` results
+regularly. These audits stop early on a model's judgment, so a mistake there is easy to
+miss. A random sample shows how often it happens.
+
+An audit that did not finish gives no record at all, so an article without a record has
+not been cleared: it may be waiting, running, stopped or failed. API results show this as
+`AUDIT_FAILED` or a null verdict; `run.status` and `error` say why. After a failure the
+article still needs an audit that completes: failed automatic audits can retry on their
+own schedule, any other failed run needs a new one.
+
+This service's own review screens keep a "Needs a person" mark. It is a view of the
+verdict and flags for the people who work there, not part of the result or the record.
 
 Benchmark, queued, running, failed (including interrupted) and cancelled runs
 produce **no record**. Failed and retrying audits are never sent to karakutu through
@@ -199,15 +219,20 @@ bytes already held in permanent storage.
 
 ## Versioning
 
-Version 2 is a new major contract. Version 2.1 added the required `experimental`
-and `needs_human_check` fields. Version 2.2 keeps the saved output's steps in order,
-accepts plain-string step names and outcomes, and removes the fixed step-count limit.
-No record was ever posted, so the v2 schema file describes 2.2 only and keeps its
-v2 filename and `$id`. Records are limited to succeeded runs: `run.status` is always
-`succeeded`, `error` always null, and `verdict` a real verdict (neither null nor
-`AUDIT_FAILED`). The API result remains nullable.
-The schema also encodes the `needs_human_check` rule. Version 1 was never posted and is removed outright;
-there is no compatibility serializer or parallel old schema. A future major change that
+Version 3.0 removes `needs_human_check` and its schema rule. The field only repeated the
+verdict and the flags, and karakutu decides who checks an article. Nothing else changed:
+verdicts, flags and every other field are as in 2.2. Removing a field is a major change,
+so version 3 has its own schema file and `$id`.
+
+Version 2.1 had added the required `experimental` and `needs_human_check` fields. Version
+2.2 kept the saved output's steps in order, accepted plain-string step names and outcomes,
+and removed the fixed step-count limit. No record of any version was ever posted, so
+versions 1 and 2 are removed outright; there is no compatibility serializer or parallel
+old schema.
+
+Records are limited to succeeded runs: `run.status` is always `succeeded`, `error` always
+null, and `verdict` a real verdict (neither null nor `AUDIT_FAILED`). The API result
+remains nullable. A future major change that
 removes or changes fields needs a new schema file and `$id`. A minor change can add
 optional fields within the major version; consumers validating closed objects must
 update their schema before accepting new fields. Karakutu should retain each record's

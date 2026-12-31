@@ -1,4 +1,4 @@
-"""Lean audit result v2; private review details stay on this service."""
+"""Lean audit result v3; private review details stay on this service."""
 from copy import deepcopy
 from datetime import datetime
 import hashlib
@@ -11,11 +11,9 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from audit.domain import (
-    ALERT_VERDICTS, AuditFlag, GeographicScope, Verdict, needs_human_check,
-)
+from audit.domain import AuditFlag, GeographicScope, Verdict
 
-SCHEMA_VERSION = "2.2"
+SCHEMA_VERSION = "3.0"
 # Automated results go live marked experimental (decision 2026-12-17);
 # run.workflow_id names the workflow version that produced each one.
 EXPERIMENTAL: Literal[True] = True
@@ -136,7 +134,7 @@ class Error(FixedObject):
 class AuditResult(FixedObject):
     model_config = ConfigDict(populate_by_name=True)
     schema_name: Literal["karakutu-ai-audit/audit-result"] = Field(alias="schema")
-    schema_version: Literal["2.2"]
+    schema_version: Literal["3.0"]
     record_id: RecordId | None
     lineage: Lineage | None
     article: ArticleIdentity
@@ -144,7 +142,6 @@ class AuditResult(FixedObject):
     verdict: Verdict | None
     flags: list[AuditFlag]
     experimental: Literal[True]
-    needs_human_check: bool
     findings: str | None = Field(max_length=2000)
     classification: Classification | None
     stages: list[StageSummary]
@@ -431,7 +428,6 @@ def _build_result(run, *, lineage, revision, secret_values) -> dict:
                                              "created_at", "finished_at", "workflow_id")},
         "verdict": output.get("verdict"), "flags": output.get("flags") or [],
         "experimental": EXPERIMENTAL,
-        "needs_human_check": needs_human_check(output.get("verdict"), output.get("flags") or []),
         "findings": output.get("findings"),
         "classification": classification,
         "stages": [{"stage": stage["stage"], "outcome": stage["outcome"],
@@ -532,14 +528,6 @@ def record_json_schema() -> dict:
     schema["$defs"]["Verdict"]["enum"] = [
         verdict.value for verdict in Verdict if verdict != Verdict.AUDIT_FAILED]
     schema["properties"]["verdict"] = {"$ref": "#/$defs/Verdict"}
-    schema["allOf"] = [{
-        "if": {"anyOf": [
-            {"properties": {"verdict": {"enum": sorted(ALERT_VERDICTS)}}},
-            {"properties": {"flags": {"minItems": 1}}},
-        ]},
-        "then": {"properties": {"needs_human_check": {"const": True}}},
-        "else": {"properties": {"needs_human_check": {"const": False}}},
-    }]
     return {**schema, "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "urn:karakutu-ai-audit:audit-record:2",
-            "title": "karakutu-ai-audit audit record v2"}
+            "$id": "urn:karakutu-ai-audit:audit-record:3",
+            "title": "karakutu-ai-audit audit record v3"}
