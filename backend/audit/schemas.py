@@ -399,7 +399,15 @@ class ArticleLinks(BaseModel):
     archive_url: str | None
 
 
+class EarlierAlert(BaseModel):
+    run_id: str
+    created_at: str
+    reasons: list[str]
+
+
 class ArticleDetail(ArticleSummary):
+    # The last run with a result still needs a person, and a newer run has none.
+    earlier_alert: EarlierAlert | None
     content: str
     language: str | None
     archive_id: str | None

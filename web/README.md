@@ -172,7 +172,8 @@ guardrail wording.
 
 Article detail reads `/api/articles/:ref` and the latest `/api/runs/:id/details` through
 hooks. Its steps use the latest computed `RunStory`, preferring the full run's
-summary as its records arrive. Evidence lines are derived only from
+summary as its records arrive. While the latest run has no result, `earlier_alert` adds
+the box that sends the reader to the earlier run that still needs a person. Evidence lines are derived only from
 recognized fields in that run's stored step output/evidence: fetched URLs and whether
 they open, how much of the text a page holds, story matches, attribution quotes,
 related removals and search counts. Other step types show their fetched pages, numbers

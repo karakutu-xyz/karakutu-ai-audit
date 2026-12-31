@@ -393,7 +393,15 @@ export interface ArticleLinks {
   archive_url: string | null;
 }
 
+export interface EarlierAlert {
+  run_id: string;
+  created_at: string;
+  reasons: string[];
+}
+
 export interface ArticleDetail extends ArticleSummary {
+  /** The last run with a result still needs a person, and a newer run has none. */
+  earlier_alert: EarlierAlert | null;
   content: string;
   language: string | null;
   archive_id: string | null;

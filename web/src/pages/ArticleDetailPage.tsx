@@ -1,4 +1,4 @@
-import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
+import { EarlierAudit, ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
 import { useApi, useArticle, useRun } from "../api/hooks";
 import { ApiError, auditArticle, articleAuditError, withheldRunId } from "../api/client";
@@ -109,6 +109,9 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
     }
   }
 
+  // The run is read more often than the article: its new result settles the earlier alert.
+  const earlier = article?.earlier_alert && (run ?? latest)?.status !== "succeeded"
+    && <EarlierAudit alert={article.earlier_alert} />;
   const source = run?.steps.find((step) => step.name === "source");
   const original = article?.links.original_url ?? "";
   const originalHref = externalUrl(original);
@@ -151,6 +154,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                     </p>
                     {total > 0 && <progress aria-label="Audit progress"
                       max={total} value={done} />}
+                    {earlier}
                   </>
                 ) : summary ? (
                   <>
@@ -170,6 +174,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                       status={status} />}
                     {(run?.needs_human_check ?? article.needs_human_check)
                       && <PersonCallout />}
+                    {earlier}
                     {summary.sentences.map((sentence, index) => (
                       <p className="findings" key={index}>{sentence}</p>
                     ))}

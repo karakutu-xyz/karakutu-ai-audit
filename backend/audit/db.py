@@ -1146,6 +1146,13 @@ class Store:
                     {**values, "steps": row.steps, "output": row.output},
                     workflow_steps[row.workflow_id])
                 history.append(values)
+            # As in the list, an alert stays open until a newer run ends with a result.
+            result = next((row for row in runs if row.status == "succeeded"), None)
+            summary["earlier_alert"] = None
+            if result is not None and result is not runs[0] and result.needs_human_check:
+                alert = alert_fields(result.verdict, result.flags, True)
+                summary["earlier_alert"] = {"run_id": result.id, "created_at": result.created_at,
+                                            "reasons": alert["needs_human_check_reasons"]}
             return {**summary, **{key: getattr(article, key) for key in
                     ("content", "language", "archive_id", "snapshot")}, "runs": history}
 

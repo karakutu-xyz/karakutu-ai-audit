@@ -1,3 +1,7 @@
+import { articleDate } from "../format";
+import { Link } from "../router";
+import type { EarlierAlert } from "../types";
+
 const reasons: Record<string, string> = {
   POSSIBLE_CENSORSHIP: "Possible censorship",
   INCONCLUSIVE: "No copy found and nothing ruled it out",
@@ -52,5 +56,15 @@ export function PersonCallout() {
   return <div className="person-callout">
     <strong>A person needs to check this.</strong>
     <div>Record your judgment in Human review.</div>
+  </div>;
+}
+
+export function EarlierAudit({ alert }: { alert: EarlierAlert }) {
+  return <div className="person-callout">
+    <strong>An earlier audit still needs a person.</strong>
+    <div>{alert.reasons.map(personReason).join("; ")}.</div>
+    <div><Link href={`/runs/${encodeURIComponent(alert.run_id)}`}>
+      Open the audit of {articleDate(alert.created_at)}
+    </Link> and record your judgment there.</div>
   </div>;
 }

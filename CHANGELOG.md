@@ -44,6 +44,9 @@
   with what it found, its evidence one click away and its prompts and raw data two. The
   run page puts them right after the result. A step that ended the audit early is marked
   “Verdict decided here”.
+- Say on the article page that an earlier audit still needs a person, with its reasons
+  and a link to it, while a newer audit waits, runs, failed or was stopped. The article
+  detail response names that audit in `earlier_alert`.
 
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with

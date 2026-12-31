@@ -2884,6 +2884,32 @@ test("the step view says what did not complete and offers no records for it", ()
   assert.ok(!early.includes("<details"));
 });
 
+test("the article page names an earlier audit that still needs a person", () => {
+  const latest = (status, verdict = null) => [{ id: "run_latest", status, verdict,
+    created_at: "2026-01-03T08:00:00Z", finished_at: null, origin: "article",
+    category: "live", workflow_id: "wf_fictional", label: null, summary: fictionalStory() }];
+  const earlier_alert = { run_id: "run_earlier", created_at: "2026-01-02T10:01:00Z",
+    reasons: ["POSSIBLE_CENSORSHIP", "RELATED_REMOVALS"] };
+  const page = (article) => {
+    const harness = articleDetailHarness(fictionalArticle(article));
+    const html = harness.render();
+    harness.unmount();
+    return html;
+  };
+  const line = "An earlier audit still needs a person.";
+  for (const status of ["queued", "running", "failed", "cancelled"]) {
+    const html = page({ runs: latest(status), earlier_alert });
+    assert.ok(html.includes(line), status);
+    assert.ok(html.includes("Possible censorship; " +
+      "Related articles disappeared at the same time."), status);
+    assert.match(html,
+      /<a href="\/runs\/run_earlier"[^>]*>Open the audit of [^<]+<\/a> and record your judgment there\./);
+    assert.ok(!page({ runs: latest(status), earlier_alert: null }).includes(line), status);
+  }
+  // A newer result is on screen before the article itself has been read again.
+  assert.ok(!page({ runs: latest("succeeded", "MOVED"), earlier_alert }).includes(line));
+});
+
 test("only a step that ended the audit early is marked as deciding the verdict", () => {
   const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
   const steps = ["similarity", "photo_check", "source", "web_search"].map((name) => ({
@@ -2904,6 +2930,13 @@ test("only a step that ended the audit early is marked as deciding the verdict",
     [{ status: "cancelled", verdict: null, output: null }, []],
     [{ status: "running", verdict: null, output: null }, []],
   ]) assert.deepEqual(marked(run), expected, `${run.status} ${run.verdict}`);
+  // Another workflow may have no step of that name: no mark, and every step still shows.
+  const other = stepRows(render(AuditSteps, {
+    summary: fictionalStory({ steps: steps.filter((step) => step.name !== "source") }),
+    run: { status: "succeeded", verdict: "NOT_REMOVED", output: ended(null), steps: [] },
+  }));
+  assert.equal(other.length, steps.length - 1);
+  assert.ok(other.every((row) => !row.includes("Verdict decided here")));
 });
 
 test("one click opens the evidence and a second one the prompts and raw data", () => {
