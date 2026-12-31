@@ -1,5 +1,5 @@
 """Deterministic, read-time explanations of saved execution records."""
-from audit.workflow.pipeline import STEP_FAILED, STOPPED
+from audit.workflow.pipeline import STOPPED
 
 VERDICT_TEXT = {
     "POSSIBLE_CENSORSHIP": ("Flagged for human review", "The audit found signals that need a person's judgment."),
@@ -55,7 +55,7 @@ def summarize_run(run: dict, workflow_steps: list[dict]) -> dict:
             # say the model failed; the story must not blame the model for a stop.
             outcome = None
             if STOPPED not in (line or ""):
-                line = f"{STEP_FAILED}: {STOPPED}."
+                line = f"Stage did not complete: {STOPPED}."  # Only older runs need this.
         if line:
             line = line.strip()
             if status == "skipped" and not line.lower().startswith("skipped"):

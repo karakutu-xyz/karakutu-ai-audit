@@ -104,7 +104,7 @@ CASES = [
     (sentences.similarity, similarity.SimilarityEvidence(reason=similarity.ARCHIVE_OFF),
      "Not checked for a moved copy: access to the archive is switched off."),
     (sentences.similarity, similarity.SimilarityEvidence(reason=similarity.NOTHING_RETURNED),
-     "The archive returned no similar pages, so there was nothing to compare."),
+     "No similar pages could be obtained from the archive, so there was nothing to compare."),
     (sentences.similarity, similarity.SimilarityEvidence(reason="crashed"),
      "The check for a moved copy failed. The audit went on without it."),
 
@@ -115,6 +115,9 @@ CASES = [
      "Of public interest: Public spending on a reservoir."),
     (sentences.relevance, judged((0.01, 0.01, 0.01), **LOW),
      "Likely of low public interest: Public spending on a reservoir."),
+    (sentences.relevance, judged(subject=" ", exposure=""), "Of public interest."),
+    (sentences.relevance, judged((0.01, 0.01, 0.01), **LOW, subject=""),
+     "Likely of low public interest."),
     (sentences.relevance, judged((0.4, 0.4, 0.4), **LOW),
      "It is not clear enough that the article is of low public interest, so the article stays "
      "in the audit."),
@@ -194,12 +197,12 @@ CASES = [
            "the search of its website failed"))],
 
     (sentences.web_search, searched(live_pages_read=2),
-     "No copy of the story found. 2 pages were read; none was recognized as the same story."),
+     "No copy of the story found. 2 pages were read; none was confirmed as the same story."),
     (sentences.web_search, searched(live_pages_read=1, search_queries_failed=1),
-     "Part of the web search failed. 1 page was read; it was not recognized as the same story."),
+     "Part of the web search failed. 1 page was read; it was not confirmed as the same story."),
     (sentences.web_search, searched(live_pages_read=2, search_disabled=True),
      "The web was not searched, because web search is switched off. 2 pages were read; none was "
-     "recognized as the same story."),
+     "confirmed as the same story."),
     (sentences.web_search, searched(search_queries_failed=3),
      "The web search failed. No page could be read, so it is not known whether the story is "
      "still online."),

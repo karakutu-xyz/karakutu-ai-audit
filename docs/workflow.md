@@ -230,7 +230,7 @@ search result. No API credentials enter public config, status or provenance.
 
 Open a run from the Runs ledger (`/runs/<id>`). The page puts the saved prediction and its findings first, then the run facts, the saved workflow steps and an append-only human reaction (**Human review**). Reviewer identity is required; the note and expected verdict are optional.
 
-Each step writes one or two plain sentences about what it found (`backend/audit/workflow/sentences.py`); no rule, prompt or later step reads them, except that a step counts as failed when its text starts with `This step did not finish`. The precise wording and the numbers are in the step's `details`. Runs saved before this change keep their older, more technical text.
+Each step writes one or two plain sentences about what it found (`backend/audit/workflow/sentences.py`); no rule, prompt or later step reads them, except that a step counts as failed when its text starts with `This step did not finish`. The exact facts and numbers are in the step's `details`. Runs saved before this change keep their older, more technical text.
 
 Each step row opens to its recorded explanation, the **Step input** beside the exact system/user messages of each model call, output JSON, and **Evidence** and **Model calls** (prompts, model responses and fetch/search/archive evidence). **Article and records** shows the submitted text, with the exact run input and output on demand. **Saved workflow** opens the run's preserved definition, not the currently configured workflow. These are presentation changes only; stored runs and verdict rules are unchanged.
 

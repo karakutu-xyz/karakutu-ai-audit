@@ -1,8 +1,8 @@
 """One or two plain sentences per step: what it found, for a reader without technical knowledge.
 
 Each function reads a finished step's evidence and returns the step's `explanation`. No rule,
-prompt or later step reads these sentences. The precise wording (`reason`, `reasoning`) and every
-number stay in the step details, and `pipeline` builds the verdict's findings from those.
+prompt or later step reads these sentences. The exact facts and numbers stay in
+the step details, and the verdict's findings are built from the evidence.
 
 Say only what the step knows: a page that did not load "could not be read" (only a confirmed
 404 or 410 is "gone"), and a search that did not run found nothing out. No internal names,
@@ -50,7 +50,7 @@ def similarity(ev) -> str:
         if ev.reason == similarity_step.ARCHIVE_OFF:
             return "Not checked for a moved copy: access to the archive is switched off."
         if ev.reason == similarity_step.NOTHING_RETURNED:
-            return "The archive returned no similar pages, so there was nothing to compare."
+            return "No similar pages could be obtained from the archive, so there was nothing to compare."
         return "The check for a moved copy failed. The audit went on without it."
     live = [c for c in ev.candidates if c.status == "live"]
     if not live:
@@ -88,12 +88,13 @@ def relevance(out) -> str:
     if decision == "kept_contradiction":
         return f"The AI model's answers about public interest contradict each other, so {stays}"
     subject = details["subject"].strip().rstrip(". ")
+    about = f": {subject}." if subject else "."
     if decision == "closed":
-        return f"Likely of low public interest: {subject}."
+        return f"Likely of low public interest{about}"
     if decision == "kept" and details["model_is_relevant"]:
-        text = f"Of public interest: {subject}."
+        text = f"Of public interest{about}"
         exposure = details["exposure"].strip().rstrip(". ")
-        if exposure.strip("\"'").lower() != "none":
+        if exposure.strip("\"'").lower() not in ("", "none"):
             text += f" The article reports: {exposure}."
         return text
     return f"It is not clear enough that the article is of low public interest, so {stays}"
@@ -201,7 +202,7 @@ def web_search(ev) -> str:
         text += (f"{_count(ev.live_pages_read, 'page was', 'pages were')} read; "
                  + ("it" if ev.live_pages_read == 1 else "none")
                  + (" was not" if ev.live_pages_read == 1 else " was")
-                 + " recognized as the same story.")
+                 + " confirmed as the same story.")
     else:
         text = "No page could be read, so it is not known whether the story is still online."
     if gone:
