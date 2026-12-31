@@ -52,24 +52,28 @@ record gives the verdict, the flags, the findings and the evidence for that deci
 does not say whether a person must look.
 
 No verdict is a clearance, and none is a finding of censorship. A verdict says what the
-audit could see at that time, never why an article was removed.
+audit could see at that time, never why an article was removed. Whether two pages tell the
+same story, and whether key facts are missing, is mostly a model's judgment and can be
+wrong; the findings and evidence name the pages to compare.
 
 | Verdict | In plain words | What it does not mean |
 | --- | --- | --- |
-| `POSSIBLE_CENSORSHIP` | Either copies of the story existed and are gone, and no live copy was found; or the publisher has a new version that leaves out key facts. This is the strongest signal the audit gives. | Not a finding of censorship. A dead link alone proves nothing. |
+| `POSSIBLE_CENSORSHIP` | Either pages that appear to be copies of the story can no longer be reached, and no live copy was found; or the publisher has a new version that seems to leave out key facts. This is the strongest signal the audit gives. | Not a finding of censorship. A dead link alone proves nothing, and a missing fact needs a comparison of the two pages. |
 | `INCONCLUSIVE` | The audit finished but could not tell what happened. It found no copy of the story, live or gone, or it could not read enough pages to look properly. | **Not "all fine".** The question is still open: nothing was ruled out. |
 | `LIKELY_MOVED` | The same publisher has a live page that looks like this story, but the text matches only in part, was rewritten, or could not be measured. | Not proof that it is the same article. The differences may matter, and sometimes nobody compared the key facts; the findings say so. |
 | `MOVED` | The same publisher has a live page with practically all of the original text (at least 99%). | Does not say why the original address stopped working. |
 | `NOT_REMOVED` | The original address answered with the article's text when the audit looked. | Not proof that it was never removed. It may have been restored, or be missing only at times or in some places. |
-| `FOUND_ONLINE` | Another outlet still has the same story online. | Does not say why this publisher's copy went away. |
+| `FOUND_ONLINE` | Another outlet appears to have the same story online. | Does not say why this publisher's copy went away. |
 | `LIKELY_LOW_PUBLIC_INTEREST` | The model judged that the story matters little to the public, and no pattern of related removals was found. The audit stopped there: it did not check the source or search the web. | Not a check of what happened to the article. The model can misjudge a story. |
 
 A flag can come with a verdict and points to something worth a look, also when the
 verdict itself sounds harmless:
 
 - `SOURCE_DEAD`: the source the article names answered that its page is gone (404 or 410).
-- `RELATED_REMOVALS`: other articles on the same subject disappeared at about the same
-  time, or a person already marked one of them as censored.
+- `RELATED_REMOVALS`: the archive lists other removed articles from within 14 days before
+  or after this one that a model judged to be about the same subject: at least three from
+  at least two publishers, or one that a person already marked as censored. It can also
+  be a publisher clearing out a section.
 
 An empty `flags` list is not a clearance either. A check may not have run; the findings
 and `stages` say what was checked.
