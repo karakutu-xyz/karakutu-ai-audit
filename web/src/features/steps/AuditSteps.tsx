@@ -18,7 +18,7 @@ function prompts(step: Step) {
   return step.model_calls.map((call) => {
     const messages = record(call.request).messages;
     return (Array.isArray(messages) ? messages : []).map(record).map(({ role, content }) =>
-      `${role}:\n${typeof content === "string" ? content.trim()
+      `${role}:\n${typeof content === "string" ? content
         : JSON.stringify(content, null, 2)}`).join("\n\n");
   });
 }

@@ -2962,7 +2962,7 @@ test("only a step that ended the audit early is marked as deciding the verdict",
 test("one click opens the evidence and a second one the prompts and raw data", () => {
   const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
   const call = { request: { messages: [
-    { role: "system", content: "Invented system instructions.\nSecond line." },
+    { role: "system", content: "Invented system instructions.\nSecond line.  \n" },
     { role: "user", content: [{ type: "text", text: "Invented exact prompt text." }] },
   ] }, parsed_output: { reasoning: "Invented response." } };
   const steps = ["source", "relevance"].map((name) => ({ name, title: name,
@@ -2980,7 +2980,7 @@ test("one click opens the evidence and a second one the prompts and raw data", (
   assert.ok(source.includes("<q>Fictional credited passage.</q>"));
   assert.ok(source.includes("2 model calls · fictional-model"));
   // The prompt reads as text with real line breaks, not as an escaped JSON string.
-  assert.ok(source.includes("system:\nInvented system instructions.\nSecond line."));
+  assert.ok(source.includes("system:\nInvented system instructions.\nSecond line.  \n\n\nuser:"));
   for (const text of ["Prompt 2 of 2", "Invented exact prompt text.", "Copy text",
     "Result", "Input", "Invented historical article.", "Model calls",
     "Invented response."]) assert.ok(source.includes(text), text);
