@@ -187,12 +187,16 @@ class KarakutuClient:
     async def close(self):
         await self.http.aclose()
 
-    async def _get(self, path, params=None, outcome=None, *, wait_when_limited=False):
-        return await self._request('GET', path, params, outcome, wait_when_limited=wait_when_limited)
+    async def _get(self, path, params=None, outcome=None, *, evidence_only=False):
+        return await self._request('GET', path, params, outcome, evidence_only=evidence_only)
 
     async def _request(self, method, path, params=None, outcome=None, *,
-                       wait_when_limited=False):
-        """`outcome`, when given, receives this request's final status and state."""
+                       evidence_only=False):
+        """`outcome`, when given, receives this request's final status and state.
+
+        An `evidence_only` request waits once when the archive's limit is reached. It never
+        renews the shared sign-in, so a refusal cannot cost a later step its own reads.
+        """
         if not self.enabled:
             return None
         # A recorded copy only: the request itself always sends the real parameters.
@@ -221,7 +225,7 @@ class KarakutuClient:
             event['status'] = result.status_code
             if outcome is not None:
                 outcome['status'] = result.status_code
-            if result.status_code in (401, 403) and self.auth:
+            if result.status_code in (401, 403) and self.auth and not evidence_only:
                 token = await self.auth.get_token(force=True, rejected_token=token)
                 if not token:
                     event['error_type'] = (
@@ -236,7 +240,7 @@ class KarakutuClient:
                 event['retry_status'] = result.status_code
                 if outcome is not None:
                     outcome['status'] = result.status_code
-            if result.status_code == 429 and wait_when_limited:
+            if result.status_code == 429 and evidence_only:
                 try:
                     delay = float(result.headers.get('Retry-After', '60'))
                     if not math.isfinite(delay) or delay < 0:
@@ -269,17 +273,17 @@ class KarakutuClient:
                 self._record_state(event, outcome)
 
     async def search_articles(
-        self, body: dict, *, wait_when_limited=False,
+        self, body: dict, *, evidence_only=False,
     ) -> list[FoundArticle] | None:
         """Search the archive. None: the search failed or was refused; []: nothing found."""
         try:
-            body = await self._request('POST', '/search', body, wait_when_limited=wait_when_limited)
+            body = await self._request('POST', '/search', body, evidence_only=evidence_only)
         except Exception:
             return None
         return found_articles(body)
 
-    async def get_article_by_url(self, url, *, wait_when_limited=False):
-        body = await self._get('/articles', {'url': url}, wait_when_limited=wait_when_limited)
+    async def get_article_by_url(self, url, *, evidence_only=False):
+        body = await self._get('/articles', {'url': url}, evidence_only=evidence_only)
         try:
             return ArticleRecord.model_validate(normalize_article(body))
         except Exception:
@@ -344,9 +348,9 @@ class KarakutuClient:
                     and (total is None or (type(total) is int and total <= len(entries))))
         return first, len(readable) == len(entries) and complete
 
-    async def get_article(self, article_id, *, wait_when_limited=False):
+    async def get_article(self, article_id, *, evidence_only=False):
         body = await self._get(f'/articles/{article_id}',
-                               {'expand': ['checks', 'versions']}, wait_when_limited=wait_when_limited)
+                               {'expand': ['checks', 'versions']}, evidence_only=evidence_only)
         try:
             return ArticleRecord.model_validate(normalize_article(body))
         except Exception:

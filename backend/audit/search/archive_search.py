@@ -5,6 +5,8 @@ import unicodedata
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
+from audit.search.fetch import _strip_all_tags
+
 FOLD = str.maketrans(dict(zip(
     'ıİşŞğĞüÜöÖçÇâÂîÎûÛ', 'iissgguuooccaaiiuu',
 )))
@@ -12,12 +14,12 @@ STOP = set(('bir bu ve ile icin gibi daha cok de da ki ne nasil olan olarak '
             'oldu sonra ise ama veya her yeni son ilk dedi iste mi mu haber haberi').split())
 NOTICE = re.compile(
     r'(hakimli[gk]\w*|mahkeme\w*|erisim saglayicilari birligi\w*)'
-    r'.{0,80}erisim engeli getiril\w*|icerik kaldirma hakimlik')
+    r'.{0,80}erisim engeli getiril(?!me[dmz])\w*|icerik kaldirma hakimlik')
 
 
 def plain(text):
     """Tags removed, entities decoded, spaces joined."""
-    return ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', text or '')).split())
+    return ' '.join(html.unescape(_strip_all_tags(text or '')).split())
 
 
 def fold(text):
@@ -117,6 +119,7 @@ def check_day(value):
 
 def block_notice(versions):
     """Find a block notice in saved descriptions or text openings."""
+    # "getirilmedi" (was not imposed) is no notice.
     # Keep the court or union: the bare phrase also hits somebody else's block.
     for version in sorted(versions, key=lambda v: (v.check_date is None, v.check_date or 0)):
         for where, text in [('description', version.description), ('text', version.news_text)]:

@@ -45,7 +45,7 @@ class State(TypedDict, total=False):
     stage_results: list
     flags: list
     classification: Any
-    archive_search: Any
+    archive_note: str
     similarity: Any
     relevance: Any
     related: Any
@@ -326,17 +326,19 @@ class AuditEngine:
                 })
             return result, updates
         if name == 'archive_search':
+            # Evidence only: nothing in this step may stop the audit.
             try:
                 out = await archive_search.run(article, client=self.archive)
+                line = sentences.archive_search(out)
+                note = archive_search.findings(out, article)
             except Exception:
-                out = archive_search.ArchiveSearchEvidence(
-                    available=True, reason='The archive search failed.',
-                    copies_search='failed', reports_search='failed')
+                out = archive_search.ArchiveSearchEvidence(available=True)
+                line, note = 'The archive search failed.', ''
             return StageResult(
                 stage=stage,
                 outcome=StageOutcome.PASS if out.clear_signs else StageOutcome.INCONCLUSIVE,
-                explanation=sentences.archive_search(out), details=out.model_dump(mode='json'),
-            ), {'archive_search': out}
+                explanation=line, details=out.model_dump(mode='json'),
+            ), {'archive_note': note}
         if name == 'relevance':
             cutoff = self.public_config['relevance_close_cutoff']
             agent = s['agents'].relevance
@@ -474,7 +476,7 @@ class AuditEngine:
                     and (not related.available or related.model_failed)):
                 findings += f" Related removals: not checked ({related.reason})."
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
-        note = archive_search.findings(state.get('archive_search'), request.removed_article)
+        note = state.get('archive_note')
         if failure:
             response = pipeline._audit_failed(failure, stages=stages, classification=cls)
             confirmed = flag_sentences(state)

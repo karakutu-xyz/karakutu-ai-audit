@@ -6,8 +6,9 @@ reads to these fields. Only fields this service uses are declared;
 `model_config = ConfigDict(extra="ignore")` tolerates added server fields.
 """
 from typing import List, Optional
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class NewspaperRef(BaseModel):
@@ -112,3 +113,12 @@ class FoundArticle(BaseModel):
     publish_date: str | None = None
     newspaper: str = ""
     status: int | None = None
+
+    @field_validator("link")
+    @classmethod
+    def web_link(cls, value):
+        """Only a plain web address: anything after a space could be article text."""
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or value.split() != [value]:
+            raise ValueError("not a web address")
+        return value

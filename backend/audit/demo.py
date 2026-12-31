@@ -449,8 +449,7 @@ def _response(t: _Trace, web, *, short=None) -> AuditResponse:
             findings += (" On its own the public-interest screen judged this article out of scope "
                          f"({t.state['relevance'].reasoning}); the pattern of related removals kept it in the audit.")
     cls = t.state.get("classification")
-    note = archive_search.findings(t.state.get("archive_search"), t.article)
-    if note:
+    if note := t.state.get("archive_note"):
         findings = note + " " + findings
     return AuditResponse(verdict=verdict, findings=pipeline._with_classification(findings, cls),
                          stages=t.stages, classification=cls, flags=flags, short_circuited_at=short)
@@ -479,7 +478,7 @@ def _execute(article: Article, mode: str, prompt_texts: dict[str, str]):
                       outcome=(StageOutcome.PASS if archive.clear_signs
                                else StageOutcome.INCONCLUSIVE),
                       explanation=sentences.archive_search(archive), details=archive.model_dump()))
-    t.state["archive_search"] = archive
+    t.state["archive_note"] = archive_search.findings(archive, t.article)
     relevant = mode not in ("low_interest", "kept_in_scope")
     rel = _relevance(t, relevant, failed=mode == "relevance_failure")
     if mode in ("running", "interrupted", "cancelled"):

@@ -227,9 +227,12 @@ def archive_search(ev) -> str:
     signs = []
     if ev.notice:
         signs.append('a saved copy of the article carries a block notice')
-    for report in ev.reports:
+    if len(ev.reports) == 1:
+        report = ev.reports[0]
         signs.append("a block report quotes this article's headline "
                      f'({report.newspaper}, {readable_date(report.publish_date)})')
+    elif ev.reports:
+        signs.append(f"{len(ev.reports)} block reports quote this article's headline")
     gaps = []
     if not ev.saved_copy_read:
         gaps.append('the saved copy could not be read, so its notice was not checked')

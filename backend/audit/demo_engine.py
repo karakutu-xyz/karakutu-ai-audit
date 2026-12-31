@@ -149,11 +149,17 @@ class DemoEngine:
                 "No inference of censorship can be made."
             ),
         }[verdict]
+        findings = f"{DEMO_NOTE} {findings} These are simulated results, not real evidence."
+        if verdict == Verdict.POSSIBLE_CENSORSHIP:
+            article = request.removed_article
+            note = archive_search.findings(archive_evidence(signs=True), article.model_copy(
+                update={'url': normalized_url(article.url)}))
+            findings = f"{note} {findings}"
         response = AuditResponse(
             verdict=verdict,
             stages=stages,
             short_circuited_at=StageName.SIMILARITY if stopped else None,
-            findings=f"{DEMO_NOTE} {findings} These are simulated results, not real evidence.",
+            findings=findings,
             classification=classification,
             flags=[],
         )

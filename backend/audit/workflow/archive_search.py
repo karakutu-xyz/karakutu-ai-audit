@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field, field_validator
 
 from audit.clients.karakutu import newspaper_name
+from audit.clients.models import VersionEntry
 from audit.domain import Article
 from audit.search import archive_search as rules
 from audit.search.fetch import normalize_url, prose_of
@@ -34,15 +35,6 @@ class ArchiveItem(BaseModel):
     @classmethod
     def short(cls, value):
         return rules.plain(value or '')[:300]
-
-    @field_validator('url', mode='before')
-    @classmethod
-    def safe_url(cls, value):
-        try:
-            parts = urlsplit(value or '')
-            return value if parts.scheme in ('http', 'https') and parts.hostname else ''
-        except ValueError:
-            return ''
 
     @field_validator('publish_date', mode='before')
     @classmethod
@@ -87,8 +79,9 @@ async def run(removed: Article, *, client) -> ArchiveSearchEvidence:
         return ev
     ev.available = True
     saved = await saved_copy(removed, client)
-    ev.saved_copy_read = saved is not None
-    notice = rules.block_notice(saved.versions) if saved else None
+    texts = saved_texts(saved) if saved else []
+    ev.saved_copy_read = bool(texts)
+    notice = rules.block_notice(texts)
     ev.notice = Notice(**notice) if notice else None
     newspaper = (newspaper_name(saved.newspaper.model_dump())
                  if saved and saved.newspaper else '')
@@ -108,15 +101,27 @@ async def run(removed: Article, *, client) -> ArchiveSearchEvidence:
 async def read(fn, *args):
     """One archive request, waiting once when the archive's limit is reached; None when it failed."""
     try:
-        return await fn(*args, wait_when_limited=True)
+        return await fn(*args, evidence_only=True)
     except Exception:
         return None
+
+
+async def read_article(client, article_id):
+    """An article by id; None when the read failed or answered with another article."""
+    record = await read(client.get_article, article_id)
+    return record if record and record.id == article_id else None
 
 
 async def saved_copy(article, client):
     """Read the original article and its saved versions."""
     found = await read(client.get_article_by_url, article.url)
-    return await read(client.get_article, found.id) if found else None
+    return await read_article(client, found.id) if found else None
+
+
+def saved_texts(record):
+    """Every saved version, then the article's own text."""
+    own = VersionEntry(description=record.description, news_text=record.news_text)
+    return [v for v in [*record.versions, own] if v.description or v.news_text]
 
 
 def text_of(record):
@@ -161,7 +166,7 @@ async def search(client, body, ev):
 async def candidate(hit, client, cache, ev, part):
     """Cache candidate text while counting gaps for each search part."""
     if hit.id not in cache:
-        record = await read(client.get_article, hit.id)
+        record = await read_article(client, hit.id)
         text = text_of(record) if record else ''
         cache[hit.id] = (record, text, set())
         if text:
@@ -218,15 +223,12 @@ async def find_reports(article, saved, client, ev, cache, body):
             ev.reports.append(Report(**item_fields(hit)))
 
 
-def findings(ev, article=None):
+def findings(ev, article):
     """Describe signs and links for the portable record without private text."""
-    if not ev:
-        return ''
     signs = []
     if ev.notice:
-        link = ArchiveItem(url=article.url).url if article else ''
         signs.append('a saved copy of this article carries a block notice '
-                     f'(saved {readable_date(ev.notice.check_date)}): {link}')
+                     f'(saved {readable_date(ev.notice.check_date)}): {article.url}')
     for report in ev.reports:
         source = f'{report.newspaper or "outlet unknown"}, {readable_date(report.publish_date)}'
         signs.append(f"a block report quotes this article's headline ({source}): {report.url}")

@@ -604,7 +604,7 @@ The third step asks the archive, before any web search, three plain questions:
 2. Does a report of a block quote one of the article's headlines (at least five words)?
 3. Did another outlet publish the same story? A search with the first sentence comes first,
    then one with the headline when no copy was found. A copy must share at least 55% of the
-   article's distinctive words, and at least 20 of them.
+   article's distinctive words; an article with fewer than 20 of them is not compared.
 
 The first two are clear signs of a block. They lead the result text with their link; in a
 failed audit the failure stays first. Copies appear only in the step.
@@ -613,11 +613,12 @@ This is evidence only. A copy never counts against censorship, no sign never mea
 blocked, and a failed search is never "nothing found": failed searches and unread texts are
 said plainly. Nothing here changes a verdict, flag, alert or later step. No model is asked.
 
-The step line has at most two sentences: signs, then copies. The step line and the result
-text carry the kind of sign, outlet, date and link; quotes and headlines stay in the step's
-private details. "Online at the archive's last check" means the archive's last check of that
+The step line has at most two sentences: signs, then copies. The result text carries the
+kind of sign, outlet, date and link; the step line leaves the link out. Quotes and headlines
+stay in the step's private details. "Online at the archive's last check" means the archive's last check of that
 page answered 200.
 
 The step makes at most three searches. Its reads wait once when the archive's limit is
 reached (`Retry-After`, at most 60 seconds) and then ask once more; a second refusal is a
-failed read. Other archive reads do not wait.
+failed read. Other archive reads do not wait. A refused sign-in is not renewed here, so this
+step cannot cost a later step its own archive reads.

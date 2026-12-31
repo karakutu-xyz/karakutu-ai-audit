@@ -117,15 +117,16 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | 1 | Classification | [`classification.py`](../backend/audit/workflow/classification.py) | model, topic catalog | Only when the model is disabled (`AUDIT_FAILED`); other failures are recorded and the audit goes on |
 | 2 | Similarity | [`similarity.py`](../backend/audit/workflow/similarity.py) | archive, page fetch, text matching | Yes: a measured move to the same publisher gives `MOVED`; partial fits and dated headline-and-word rewrites are retained for later decisions |
-| 3 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
-| 4 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
-| 5 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
-| 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
+| 3 | Archive search | [`archive_search.py`](../backend/audit/workflow/archive_search.py) | archive | No: evidence only |
+| 4 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
+| 5 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
+| 6 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
+| 7 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
 
-Step 3 closes scope only when measured P(out) reaches the configured cutoff;
+Step 4 closes scope only when measured P(out) reaches the configured cutoff;
 the model's own relevance answer can prevent a close but never cause one. Closing scope does not stop the audit
-by itself. Step 4 runs first: a pattern of related removals keeps the article in scope, and so
-does a step 4 that could not run. What each step reads and writes, and
+by itself. Step 5 runs first: a pattern of related removals keeps the article in scope, and so
+does a step 5 that could not run. What each step reads and writes, and
 the thresholds, are in [the workflow guide](workflow.md).
 
 ### The deterministic decision
