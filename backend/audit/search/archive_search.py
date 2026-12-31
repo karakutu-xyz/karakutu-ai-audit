@@ -14,8 +14,8 @@ STOP = set(('bir bu ve ile icin gibi daha cok de da ki ne nasil olan olarak '
             'oldu sonra ise ama veya her yeni son ilk dedi iste mi mu haber haberi').split())
 NOTICE = re.compile(
     r'(hakimli[gk]\w*|mahkeme\w*|erisim saglayicilari birligi\w*)'
-    r'.{0,80}erisim engeli getiril(di|mis|mistir|mesine karar verildi)\b'
-    r'|icerik kaldirma hakimlik')
+    r'.{0,80}erisim engeli getiril(di|mis(?! degil)|mistir|mesine karar verildi)\b'
+    r'|icerik kaldirma hakimlik mahkeme adi')
 
 # A notice replaces the article, so in a saved text it stands at the very start.
 NOTICE_OPENING = 175

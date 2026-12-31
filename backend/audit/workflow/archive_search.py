@@ -124,14 +124,14 @@ def saved_texts(record):
     """Every saved version, then the article's own text."""
     own = VersionEntry(description=record.description, news_text=record.news_text)
     return [v for v in [*record.versions, own]
-            if rules.plain(v.description) or rules.plain(v.news_text)]
+            if rules.normalize(v.description) or rules.normalize(v.news_text)]
 
 
 def text_of(record):
     """Choose the longest saved article text."""
     texts = [record.news_text, *(v.news_text for v in record.versions)]
     text = max(texts, key=len, default='')
-    return prose_of(text).strip() or rules.plain(text)
+    return (prose_of(text) or rules.plain(text)) if rules.normalize(text) else ''
 
 
 def item_fields(hit):

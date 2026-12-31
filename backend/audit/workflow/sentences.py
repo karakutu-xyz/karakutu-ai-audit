@@ -9,6 +9,7 @@ Say only what the step knows: a page that did not load "could not be read" (only
 cutoffs or addresses.
 """
 from datetime import date
+from urllib.parse import urlsplit
 
 from audit.domain import Classification, GeographicScope
 from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX
@@ -233,16 +234,14 @@ def archive_search(ev) -> str:
                      f'({report.newspaper}, {readable_date(report.publish_date)})')
     elif ev.reports:
         signs.append(f"{len(ev.reports)} block reports quote the headline")
-    gaps = []
-    if not ev.saved_copy_read:
-        gaps.append('the saved copy could not be read, so its notice was not checked')
+    unread = [] if ev.saved_copy_read else ['the saved copy']
+    if ev.reports_unread:
+        unread.append('1 report' if ev.reports_unread == 1 else f'{ev.reports_unread} reports')
+    gaps = [' and '.join(unread) + ' could not be read'] if unread else []
     if ev.reports_search == 'failed':
         gaps.append('the search for block reports failed')
     elif ev.reports_search == 'not_possible':
         gaps.append('block reports could not be looked for')
-    if ev.reports_unread:
-        n = ev.reports_unread
-        gaps.append(f'{n} {"report" if n == 1 else "reports"} could not be read')
     if signs:
         lead = 'Clear sign of a block: ' if len(signs) == 1 else 'Clear signs of a block: '
         first = lead + ', and '.join(signs)
@@ -254,8 +253,10 @@ def archive_search(ev) -> str:
         first = ('No sign of a block was found, which does not mean '
                  'that the article was not blocked')
     if ev.copies:
-        outlets = {c.newspaper or c.url for c in ev.copies}
-        online = {c.newspaper or c.url for c in ev.copies if c.online_at_last_check}
+        def outlet(copy):
+            return copy.newspaper or urlsplit(copy.url).hostname
+        outlets = {outlet(c) for c in ev.copies}
+        online = {outlet(c) for c in ev.copies if c.online_at_last_check}
         n = len(outlets)
         second = f'The same story is likely at {n} other {"outlet" if n == 1 else "outlets"}'
         if online:

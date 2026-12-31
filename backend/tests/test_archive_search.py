@@ -56,7 +56,7 @@ def test_notices_all_versions_and_bounds(where):
     assert rules.block_notice([VersionEntry(news_text='x ' * 81 + notice)]) is None
     assert rules.block_notice([VersionEntry(news_text='erişim engeli getirilmiştir')]) is None
     for text, found in [('getirildi', True), ('getirilmesine karar verildi', True),
-                        ('getirilmedi', False), ('getirilmiyor', False),
+                        ('getirilmiş değil', False), ('getirilmedi', False), ('getirilmiyor', False),
                         ('getirilmesi talebini reddetti', False),
                         ('getirilmesini talep etti', False),
                         ('getirilmesine karar verilmedi', False)]:
@@ -306,7 +306,7 @@ async def test_saved_copy_unread_is_not_a_negative_notice_check():
             return None
     ev = await step.run(ARTICLE, client=Unread([[], [], []]))
     line = sentences.archive_search(ev)
-    assert 'notice was not checked' in line
+    assert 'the saved copy could not be read' in line
     assert 'No sign of a block was found' not in line
 
 
@@ -408,8 +408,8 @@ NO_COPY = 'No copy at another outlet was found in the archive.'
      'Clear sign of a block: a saved copy carries a block notice; the '
      'search for block reports failed. ' + NO_COPY),
     ({'saved_copy_read': False, 'reports_unread': 1},
-     'It is not known whether there are signs of a block: the saved copy could not be read, so '
-     'its notice was not checked and 1 report could not be read. ' + NO_COPY),
+     'It is not known whether there are signs of a block: the saved copy '
+     'and 1 report could not be read. ' + NO_COPY),
     ({'reports_search': 'not_possible', 'copies_search': 'not_possible'},
      'It is not known whether there are signs of a block: block reports could not be looked for. '
      'Copies at other outlets could not be looked for or compared.'),
@@ -466,11 +466,12 @@ async def test_saved_copy_without_text_or_of_another_article_was_not_checked(rec
     client = Archive([[], [], []])
     client.get_article_by_url = lambda url, **kwargs: answer(ArticleRecord(**record))
     ev = await step.run(ARTICLE, client=client)
-    assert not ev.notice and 'notice was not checked' in sentences.archive_search(ev)
+    assert not ev.notice and 'the saved copy could not be read' in sentences.archive_search(ev)
 
 
-async def test_blank_candidate_is_an_unread_text():
-    ev = await step.run(ARTICLE, client=Archive([[hit()], [], []], {2: '   '}))
+@pytest.mark.parametrize('text', ['   ', '&nbsp;', '...', '\u200b'])
+async def test_candidate_without_words_is_an_unread_text(text):
+    ev = await step.run(ARTICLE, client=Archive([[hit()], [], []], {2: text}))
     assert ev.copies_unread == 1
 
 
@@ -542,21 +543,26 @@ async def test_a_crash_while_writing_the_step_never_stops_the_audit(monkeypatch,
     assert result.explanation == 'The archive search failed.' and updates == {'archive_note': ''}
 
 
+def test_two_copies_at_one_unnamed_outlet_are_one_outlet():
+    copies = [step.Copy(url=f'https://copy.example.invalid/{n}', shared_words=0.7) for n in (1, 2)]
+    assert 'at 1 other outlet.' in sentences.archive_search(evidence(copies=copies))
+
+
 def test_every_step_line_fits_the_record():
     from itertools import product
     from audit.record import _cap
 
     report = step.Report(newspaper='An Invented Daily Newspaper', publish_date='2024-09-24')
     other = step.Copy(newspaper='Beacon', shared_words=0.7)
-    for notice, reports, report_search, unread, copies, copy_search, copies_unread in product(
-            [None, NOTICE], [[], [report], [report] * 5], ['done', 'failed'], [0, 5],
+    for saved, notice, reports, report_search, unread, copies, copy_search, copies_unread in product(
+            [True, False], [None, NOTICE], [[], [report], [report] * 5], ['done', 'failed'], [0, 5],
             [[], [COPY], [COPY, other]], ['done', 'failed'], [0, 6]):
         line = sentences.archive_search(evidence(
             notice=notice, reports=reports, reports_search=report_search, reports_unread=unread,
             copies=copies, copies_search=copy_search, copies_unread=copies_unread,
-            saved_copy_read=True))
-        if report_search == 'failed' and (reports or unread):
-            continue  # a failed search has no reports to read
+            saved_copy_read=saved))
+        if (report_search == 'failed' and (reports or unread)) or (notice and not saved):
+            continue  # these cannot happen together
         assert _cap(line, 300) == line, line
 
 
