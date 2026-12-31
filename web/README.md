@@ -165,8 +165,8 @@ marks a step only when it ended the audit early (`short_circuited_at`, or the so
 step when the original page is still live); after a full audit no step is marked. The
 first disclosure lists plain evidence, the second holds each prompt as text and the
 exact saved result, input, requests and model calls with copy controls. A step without
-plain evidence opens its raw data directly; skipped and pending steps have no records
-to open. The verdict area contains the single authored
+plain evidence opens its raw data directly. A skipped step shows only its saved reason
+and offers no records to open; a pending step has none. The verdict area contains the single authored
 “not a finding of censorship” line; stored source/JSON may include its original
 guardrail wording.
 
