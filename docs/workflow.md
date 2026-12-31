@@ -428,6 +428,12 @@ could not run and found no pattern, the article stays in the audit and goes thro
 instead of ending as low interest; the findings say so, and the related-removals step records
 `kept_unchecked`. For an article in scope the findings add "Related removals: not checked"
 with the reason, except when archive reads are switched off.
+
+One newspaper listing the same headline twice counts once, and the article's own newspaper
+listing it again does not count. The same headline at another newspaper (another host) is
+another removal, also when it is the article's own headline. It is then matched like any
+other removal: when it shares only words that are too common, it does not prevent a close.
+
 The check could not run when:
 
 - there is no archive client, or the archive list could not be read;
@@ -447,9 +453,10 @@ The check could not run when:
     common, or nothing was left to show the model and at least one key term had been dropped
     that way.
   - A person's decision that a removal is censored was not used, because the archive list holds
-    another entry with the same article, title or address. For a dropped duplicate this counts
-    when its counterpart, its title or its address was listed, or when it shares two key terms,
-    or one name or acronym, with the article.
+    another entry with the same article, address or title (for a dropped duplicate, the title
+    at the same newspaper). For a dropped duplicate this counts when its counterpart, its title
+    or its address was listed, or when it shares two key terms, or one name or acronym, with
+    the article.
   - The list returned a removal twice, the second time decided censored and with another
     decision, article, title or address than the first;
 - the model call failed, or its reply is unusable. A usable reply holds at least one number from

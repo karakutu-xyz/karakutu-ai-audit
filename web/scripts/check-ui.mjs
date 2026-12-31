@@ -3661,7 +3661,7 @@ const exhaustedRetry = {
 function failedPollRun(overrides = {}) {
   return {
     ...baseRun, origin: "poll", verdict: null, article_ref: "ref_fictional",
-    model: {}, steps: [], output: null,
+    model: {}, steps: [storedStep("classification")], output: null,
     summary: fictionalStory({ verdict: null, verdict_label: "No verdict" }),
     error: { code: "model_failed", message: "Fictional stored failure reason." },
     input: { removed_article: { url: "https://ledger.invalid/report",
@@ -3871,7 +3871,7 @@ test("a failed run of a real article links to it and never suggests a benchmark"
     const html = render(RunDetailPage, { id: run.id });
     return { html, error: html.split('class="error-box"')[1]?.split("</div>")[0] ?? "" };
   };
-  const benchmark = "or create a new benchmark to try again.";
+  const benchmark = "Create a new benchmark to try again.";
   const newer = "A newer audit of this article exists.";
   const again = "To try again, re-run the audit from the article.";
   const link = 'href="/articles/ref_fictional"';
@@ -3907,6 +3907,13 @@ test("a failed run of a real article links to it and never suggests a benchmark"
     assert.equal(refs.at(-1), null, "benchmark runs do not request an article");
     assert.ok(controlled.error.includes(benchmark));
     assert.ok(!controlled.error.includes("Open the article"));
+    const records = "Inspect the step records";
+    assert.ok(controlled.error.includes(records) && planned.html.includes(records));
+    for (const [run, retry] of [[{}, scheduledRetry], [{}, exhaustedRetry],
+      [{ origin: "benchmark", category: "benchmark" }, null]]) {
+      const { html } = box(failedPollRun({ ...run, steps: [] }), { data: retryArticle(retry) });
+      assert.ok(!html.includes(records), "a run without steps has no step records");
+    }
   } finally {
     hooks.useArticle = originalArticle;
   }
