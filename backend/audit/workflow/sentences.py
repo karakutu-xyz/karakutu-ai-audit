@@ -31,15 +31,12 @@ def classification(cls: Classification, *, broad_only: bool = False) -> str:
     genre = cls.genre
     kind = "news" if genre and genre.notation == "genre:Current" else "article"
     text = f"{_SCOPES[cls.geographic_scope]} {kind}" if cls.geographic_scope else kind.capitalize()
-    if cls.subject_tags:
-        text += f" about {_listed([tag.label for tag in cls.subject_tags])}."
-    else:
-        text += ". The topic could not be determined."
     if genre and kind == "article":
-        text += f" Type of article: {genre.label}."
-    if broad_only and cls.subject_tags:
-        text += " Only the broad topic could be determined."
-    return text
+        text += f" ({genre.label.lower()})"
+    if not cls.subject_tags:
+        return text + "; the topic could not be determined."
+    text += f" about {_listed([tag.label for tag in cls.subject_tags])}."
+    return text + (" Only the broad topic could be determined." if broad_only else "")
 
 
 def similarity(ev) -> str:
@@ -69,10 +66,9 @@ def similarity(ev) -> str:
         text = "No moved copy found. No similar page that was read is from the same publisher"
     if unread:
         text += f"; {_count(unread, 'similar page', 'similar pages')} could not be read"
-    text += "."
     if ev.rewrite:
-        text += " One page of the same publisher may be a rewritten version."
-    return text
+        text += "; one page of the same publisher may be a rewritten version"
+    return text + "."
 
 
 def relevance(out) -> str:
@@ -104,6 +100,9 @@ def related_removals(ev) -> str:
     if ev.reason == related_step.ARCHIVE_OFF:
         return "Not checked for related removals: access to the archive is switched off."
     period = "two weeks" if ev.window_days == 14 else f"{ev.window_days} days"
+    # Without a known removal date the archive is searched back from today.
+    when = (f"within the last {period}" if ev.anchor_source == "now"
+            else f"within {period} of this one")
     if not ev.members:
         if ev.model_failed:
             return (f"{NO_ANSWER}, so it is not known whether other articles on the same subject "
@@ -111,13 +110,13 @@ def related_removals(ev) -> str:
         if not ev.available:
             return ("The check was incomplete, so it is not known whether other articles on the "
                     "same subject disappeared.")
-        return ("No other article on the same subject was found to have disappeared within "
-                f"{period} of this one.")
+        return f"No other article on the same subject was found to have disappeared {when}."
     text = (f"{_count(len(ev.members), 'other article', 'other articles')} on the same subject "
-            f"disappeared within {period} of this one, from "
-            f"{_count(len(ev.publishers), 'publisher', 'publishers')}.")
+            f"disappeared {when}, from "
+            f"{_count(len(ev.publishers), 'publisher', 'publishers')}")
     if ev.human_censored:
-        text += f" A person had already judged {len(ev.human_censored)} of them censored."
+        text += f"; a person had already judged {len(ev.human_censored)} of them censored"
+    text += "."
     if ev.incomplete or ev.model_failed or not ev.available:
         text += " There may be more, because the check was incomplete."
     elif not ev.flag:
@@ -178,34 +177,33 @@ def search_note(ev) -> str:
 
 def web_search(ev) -> str:
     note = search_note(ev)
-    gone = len(ev.dead_same_story)
     if ev.relocated_to:
         share = ev.relocation_old_in_new
-        text = "The same publisher has this story at another address."
+        text = "The same publisher has this story at another address"
         if share is None:
-            text += " How much of the text is the same could not be measured"
+            text += "; how much of the text is the same could not be measured"
         elif ev.relocation_rewrite and share < SIBLING_MAX:
-            text += f" It is worded differently: that page holds {share:.0%} of the original text"
+            text += f", worded differently: that page holds {share:.0%} of the original text"
         else:
-            text += f" That page holds {share:.0%} of the original text"
+            text += f"; that page holds {share:.0%} of the original text"
         # A page that holds the whole text cannot lack its facts, whatever the model reports.
         if not ev.relocation_covers_key_facts and (share is None or share < MOVED_THRESHOLD):
             text += ", and important facts may be missing"
-        text += "."
     elif ev.matches:
         text = ("The same story is still online on "
-                + ("another page." if len(ev.matches) == 1 else f"{len(ev.matches)} other pages."))
-    elif gone:
-        text = "" if note else "No readable copy of the story found."
+                + ("another page" if len(ev.matches) == 1 else f"{len(ev.matches)} other pages"))
+    elif ev.dead_same_story:
+        text = "" if note else "No readable copy of the story found"
     elif ev.live_pages_read:
         text = "" if note else "No copy of the story found. "
-        text += (f"{_count(ev.live_pages_read, 'page was', 'pages were')} read; "
-                 + ("it" if ev.live_pages_read == 1 else "none")
-                 + (" was not" if ev.live_pages_read == 1 else " was")
-                 + " confirmed as the same story.")
+        text += ("1 page was read; it was not" if ev.live_pages_read == 1
+                 else f"{ev.live_pages_read} pages were read; none was")
+        text += " confirmed as the same story"
     else:
-        text = "No page could be read, so it is not known whether the story is still online."
-    if gone:
-        text += (f" {_count(gone, 'page', 'pages')} that seemed to tell the same story "
-                 f"{'is' if gone == 1 else 'are'} gone.")
-    return " ".join(f"{note} {text}".split())
+        text = "There was no readable page, so it is not known whether the story is still online"
+    if ev.dead_same_story:
+        gone = len(ev.dead_same_story)
+        text += ("; " if text else "") + (
+            f"{_count(gone, 'page', 'pages')} that may have told the same story "
+            f"{'is' if gone == 1 else 'are'} gone")
+    return f"{note} {text}.".strip()

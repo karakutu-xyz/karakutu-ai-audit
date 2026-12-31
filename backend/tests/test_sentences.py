@@ -34,6 +34,7 @@ TECHNICAL = re.compile(
 def assert_plain(text):
     assert not SHOUTED.search(text) and not TECHNICAL.search(text), text
     assert text.endswith(".") and len(text) <= 300
+    assert len(re.findall(r"\.(?= |$)", text)) <= 2, text
 
 
 def topics(*labels, genre=NEWS, scope="local"):
@@ -81,8 +82,8 @@ CASES = [
     (sentences.classification, topics("local government", "public finance"),
      "Local news about local government and public finance."),
     (sentences.classification, topics("a", "b", "c", genre=OPINION, scope="global_scope"),
-     "International article about a, b and c. Type of article: Opinion."),
-    (sentences.classification, topics(scope=None), "News. The topic could not be determined."),
+     "International article (opinion) about a, b and c."),
+    (sentences.classification, topics(scope=None), "News; the topic could not be determined."),
 
     (sentences.similarity, similar(relocated_to=HIT, relocation_old_in_new=1.0),
      "The same publisher has this article at another address. That page holds 100% of its text."),
@@ -92,8 +93,8 @@ CASES = [
      "1 similar page could not be read."),
     (sentences.similarity,
      similar(dict(status="live", same_publisher=True, old_in_new=0.6), rewrite=REWRITE),
-     "No complete copy found. The closest page of the same publisher holds 60% of the text. "
-     "One page of the same publisher may be a rewritten version."),
+     "No complete copy found. The closest page of the same publisher holds 60% of the text; "
+     "one page of the same publisher may be a rewritten version."),
     (sentences.similarity, similar(dict(status="live", same_publisher=True)),
      "No moved copy could be confirmed. The text of the publisher's similar page could not be "
      "compared."),
@@ -142,7 +143,7 @@ CASES = [
      "publishers."),
     (sentences.related_removals, removals("A", human_censored=[0], flag=True, incomplete=True),
      "1 other article on the same subject disappeared within two weeks of this one, from 1 "
-     "publisher. A person had already judged 1 of them censored. There may be more, because the "
+     "publisher; a person had already judged 1 of them censored. There may be more, because the "
      "check was incomplete."),
     (sentences.related_removals, removals("A"),
      "1 other article on the same subject disappeared within two weeks of this one, from 1 "
@@ -153,6 +154,12 @@ CASES = [
     (sentences.related_removals, removals(),
      "No other article on the same subject was found to have disappeared within two weeks of "
      "this one."),
+    (sentences.related_removals, removals(anchor_source="now"),
+     "No other article on the same subject was found to have disappeared within the last two "
+     "weeks."),
+    (sentences.related_removals, removals("A", "B", "C", anchor_source="now"),
+     "3 other articles on the same subject disappeared within the last two weeks, from 3 "
+     "publishers."),
     (sentences.related_removals, removals(available=False),
      "The check was incomplete, so it is not known whether other articles on the same subject "
      "disappeared."),
@@ -204,29 +211,36 @@ CASES = [
      "The web was not searched, because web search is switched off. 2 pages were read; none was "
      "confirmed as the same story."),
     (sentences.web_search, searched(search_queries_failed=3),
-     "The web search failed. No page could be read, so it is not known whether the story is "
-     "still online."),
+     "The web search failed. There was no readable page, so it is not known whether the story "
+     "is still online."),
     (sentences.web_search, searched(matches=[HIT]),
      "The same story is still online on another page."),
     (sentences.web_search, searched(matches=[HIT, HIT], dead_same_story=[GONE]),
-     "The same story is still online on 2 other pages. 1 page that seemed to tell the same story "
+     "The same story is still online on 2 other pages; 1 page that may have told the same story "
      "is gone."),
     (sentences.web_search, searched(live_pages_read=1, dead_same_story=[GONE, GONE]),
-     "No readable copy of the story found. 2 pages that seemed to tell the same story are gone."),
+     "No readable copy of the story found; 2 pages that may have told the same story are gone."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.6,
                                     relocation_covers_key_facts=False),
-     "The same publisher has this story at another address. That page holds 60% of the original "
+     "The same publisher has this story at another address; that page holds 60% of the original "
      "text, and important facts may be missing."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.99,
                                     relocation_covers_key_facts=False),
-     "The same publisher has this story at another address. That page holds 99% of the original "
+     "The same publisher has this story at another address; that page holds 99% of the original "
      "text."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.08,
                                     relocation_rewrite=RewriteSignal(**REWRITE.model_dump())),
-     "The same publisher has this story at another address. It is worded differently: that page "
+     "The same publisher has this story at another address, worded differently: that page "
      "holds 8% of the original text."),
+    (sentences.web_search, searched(search_queries_failed=3, dead_same_story=[GONE]),
+     "The web search failed. 1 page that may have told the same story is gone."),
+    (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.6,
+                                    search_disabled=True, dead_same_story=[GONE]),
+     "The web was not searched, because web search is switched off. The same publisher has this "
+     "story at another address; that page holds 60% of the original text; 1 page that may have "
+     "told the same story is gone."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT),
-     "The same publisher has this story at another address. How much of the text is the same "
+     "The same publisher has this story at another address; how much of the text is the same "
      "could not be measured."),
 ]
 
