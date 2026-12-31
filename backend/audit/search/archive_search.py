@@ -14,7 +14,11 @@ STOP = set(('bir bu ve ile icin gibi daha cok de da ki ne nasil olan olarak '
             'oldu sonra ise ama veya her yeni son ilk dedi iste mi mu haber haberi').split())
 NOTICE = re.compile(
     r'(hakimli[gk]\w*|mahkeme\w*|erisim saglayicilari birligi\w*)'
-    r'.{0,80}erisim engeli getiril(?!me[dmz])\w*|icerik kaldirma hakimlik')
+    r'.{0,80}erisim engeli getiril(di|mis|mistir|mesine karar verildi)\b'
+    r'|icerik kaldirma hakimlik')
+
+# A notice replaces the article, so in a saved text it stands at the very start.
+NOTICE_OPENING = 175
 
 
 def plain(text):
@@ -119,13 +123,13 @@ def check_day(value):
 
 def block_notice(versions):
     """Find a block notice in saved descriptions or text openings."""
-    # "getirilmedi" (was not imposed) is no notice.
+    # Only "was imposed": a block asked for, refused or lifted is no notice.
     # Keep the court or union: the bare phrase also hits somebody else's block.
     for version in sorted(versions, key=lambda v: (v.check_date is None, v.check_date or 0)):
         for where, text in [('description', version.description), ('text', version.news_text)]:
             normalized = normalize(text)
-            hit = NOTICE.search(normalized if where == 'description' else normalized[:160])
-            if hit:
+            hit = NOTICE.search(normalized)
+            if hit and (where == 'description' or hit.end() <= NOTICE_OPENING):
                 words_before = len(normalized[:hit.start()].split())
                 return {'where': where, 'check_date': check_day(version.check_date),
                         'quote': notice_quote(text, words_before)}

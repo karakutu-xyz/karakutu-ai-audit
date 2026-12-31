@@ -331,14 +331,13 @@ class AuditEngine:
                 out = await archive_search.run(article, client=self.archive)
                 line = sentences.archive_search(out)
                 note = archive_search.findings(out, article)
+                outcome = StageOutcome.PASS if out.clear_signs else StageOutcome.INCONCLUSIVE
+                details = out.model_dump(mode='json')
             except Exception:
-                out = archive_search.ArchiveSearchEvidence(available=True)
-                line, note = 'The archive search failed.', ''
-            return StageResult(
-                stage=stage,
-                outcome=StageOutcome.PASS if out.clear_signs else StageOutcome.INCONCLUSIVE,
-                explanation=line, details=out.model_dump(mode='json'),
-            ), {'archive_note': note}
+                outcome, line, note = StageOutcome.INCONCLUSIVE, 'The archive search failed.', ''
+                details = {'available': True, 'copies_search': 'failed', 'reports_search': 'failed'}
+            return StageResult(stage=stage, outcome=outcome, explanation=line,
+                               details=details), {'archive_note': note}
         if name == 'relevance':
             cutoff = self.public_config['relevance_close_cutoff']
             agent = s['agents'].relevance

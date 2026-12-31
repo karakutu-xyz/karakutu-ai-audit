@@ -115,20 +115,23 @@ async def read_article(client, article_id):
 async def saved_copy(article, client):
     """Read the original article and its saved versions."""
     found = await read(client.get_article_by_url, article.url)
-    return await read_article(client, found.id) if found else None
+    if not found or not same_article_variant(article.url, found.url):
+        return None
+    return await read_article(client, found.id)
 
 
 def saved_texts(record):
     """Every saved version, then the article's own text."""
     own = VersionEntry(description=record.description, news_text=record.news_text)
-    return [v for v in [*record.versions, own] if v.description or v.news_text]
+    return [v for v in [*record.versions, own]
+            if rules.plain(v.description) or rules.plain(v.news_text)]
 
 
 def text_of(record):
     """Choose the longest saved article text."""
     texts = [record.news_text, *(v.news_text for v in record.versions)]
     text = max(texts, key=len, default='')
-    return prose_of(text) or rules.plain(text)
+    return prose_of(text).strip() or rules.plain(text)
 
 
 def item_fields(hit):
@@ -180,27 +183,25 @@ async def candidate(hit, client, cache, ev, part):
 async def find_copies(article, saved, client, ev, cache, bodies, newspaper):
     """Measure other-outlet copies against the original vocabulary."""
     own = distinctive_words(prose_of(article.content or '') or article.content or '')
+    bodies = [body for body in bodies if body]
+    if len(own) < 20 or not bodies:
+        return
     failed = False
-    possible = False
     for body in bodies:
-        if body is None:
-            continue
-        possible = True
         rows = await search(client, body, ev)
         failed |= rows is None
         picked = [h for h in rows or [] if not own_article(h, article, saved)
                   and host(h.link) != host(article.url)
-                  and rules.normalize(h.newspaper) != rules.normalize(newspaper)]
+                  and not (newspaper and rules.normalize(h.newspaper) == rules.normalize(newspaper))]
         for hit in picked[:3]:
             _, text = await candidate(hit, client, cache, ev, 'copies')
-            share, count = word_overlap(own, text)
-            if text and count >= 20 and share >= SAME_STORY_MIN:
+            share, _ = word_overlap(own, text)
+            if share >= SAME_STORY_MIN:
                 ev.copies.append(Copy(**item_fields(hit), shared_words=share,
                                       online_at_last_check=hit.status == 200))
         if ev.copies:
             break
-    comparable = possible and len(own) >= 20
-    ev.copies_search = 'failed' if failed else 'done' if comparable else 'not_possible'
+    ev.copies_search = 'failed' if failed else 'done'
 
 
 async def find_reports(article, saved, client, ev, cache, body):

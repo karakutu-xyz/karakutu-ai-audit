@@ -226,13 +226,13 @@ def archive_search(ev) -> str:
         return 'Not searched: access to the archive is switched off.'
     signs = []
     if ev.notice:
-        signs.append('a saved copy of the article carries a block notice')
+        signs.append('a saved copy carries a block notice')
     if len(ev.reports) == 1:
         report = ev.reports[0]
-        signs.append("a block report quotes this article's headline "
+        signs.append("a block report quotes the headline "
                      f'({report.newspaper}, {readable_date(report.publish_date)})')
     elif ev.reports:
-        signs.append(f"{len(ev.reports)} block reports quote this article's headline")
+        signs.append(f"{len(ev.reports)} block reports quote the headline")
     gaps = []
     if not ev.saved_copy_read:
         gaps.append('the saved copy could not be read, so its notice was not checked')
@@ -242,12 +242,12 @@ def archive_search(ev) -> str:
         gaps.append('block reports could not be looked for')
     if ev.reports_unread:
         n = ev.reports_unread
-        gaps.append(f'{n} report {"text could" if n == 1 else "texts could"} not be read')
+        gaps.append(f'{n} {"report" if n == 1 else "reports"} could not be read')
     if signs:
         lead = 'Clear sign of a block: ' if len(signs) == 1 else 'Clear signs of a block: '
         first = lead + ', and '.join(signs)
         if gaps:
-            first += '; there may be more, because ' + ' and '.join(gaps)
+            first += '; ' + ' and '.join(gaps)
     elif gaps:
         first = 'It is not known whether there are signs of a block: ' + ' and '.join(gaps)
     else:
@@ -262,7 +262,7 @@ def archive_search(ev) -> str:
             who = '' if n == 1 else f'{len(online)} of them '
             second += f", {who}online at the archive's last check"
         if ev.copies_search == 'failed':
-            second += '; the search for more copies failed'
+            second += '; one search for copies failed'
         elif ev.copies_unread:
             n = ev.copies_unread
             second += f'; {n} {"text could" if n == 1 else "texts could"} not be read'

@@ -55,8 +55,11 @@ def test_notices_all_versions_and_bounds(where):
     assert hit['check_date'] == '2001-09-09'
     assert rules.block_notice([VersionEntry(news_text='x ' * 81 + notice)]) is None
     assert rules.block_notice([VersionEntry(news_text='erişim engeli getirilmiştir')]) is None
-    for text, found in [('getirilmedi', False), ('getirilmemiştir', False),
-                        ('getirilmesine karar verildi', True)]:
+    for text, found in [('getirildi', True), ('getirilmesine karar verildi', True),
+                        ('getirilmedi', False), ('getirilmiyor', False),
+                        ('getirilmesi talebini reddetti', False),
+                        ('getirilmesini talep etti', False),
+                        ('getirilmesine karar verilmedi', False)]:
         version = VersionEntry(description='Mahkeme kararıyla erişim engeli ' + text)
         assert bool(rules.block_notice([version])) is found
 
@@ -169,7 +172,7 @@ async def test_failed_first_search_never_becomes_nothing_found():
 
 async def test_quoted_old_headline_same_outlet_and_own_skipped():
     earlier = 'Council quietly opens an unusual reservoir'
-    client = Archive([[], [], [hit(1), hit(2, outlet='Original', title=earlier)]])
+    client = Archive([[], [], [hit(1, title=earlier), hit(2, outlet='Original', title=earlier)]])
 
     async def by_url(url, **kwargs):
         return ArticleRecord(id=1, url=url, versions=[
@@ -391,27 +394,27 @@ NO_COPY = 'No copy at another outlet was found in the archive.'
 @pytest.mark.parametrize('changes,line', [
     ({}, NOTHING_FOUND + NO_COPY),
     ({'notice': NOTICE, 'copies': [COPY]},
-     'Clear sign of a block: a saved copy of the article carries a block notice. The same story '
+     'Clear sign of a block: a saved copy carries a block notice. The same story '
      "is likely at 1 other outlet, online at the archive's last check."),
     ({'notice': NOTICE, 'reports': [QUOTED],
       'copies': [COPY, step.Copy(newspaper='Beacon', shared_words=0.7)]},
-     'Clear signs of a block: a saved copy of the article carries a block notice, and a block '
-     "report quotes this article's headline (Lantern, 4 May 2024). The same story is likely at "
+     'Clear signs of a block: a saved copy carries a block notice, and a block '
+     "report quotes the headline (Lantern, 4 May 2024). The same story is likely at "
      "2 other outlets, 1 of them online at the archive's last check."),
     ({'reports': [QUOTED], 'copies_search': 'failed'},
-     "Clear sign of a block: a block report quotes this article's headline (Lantern, 4 May 2024). "
+     "Clear sign of a block: a block report quotes the headline (Lantern, 4 May 2024). "
      'The search for copies at other outlets failed.'),
     ({'notice': NOTICE, 'reports_search': 'failed'},
-     'Clear sign of a block: a saved copy of the article carries a block notice; there may be '
-     'more, because the search for block reports failed. ' + NO_COPY),
+     'Clear sign of a block: a saved copy carries a block notice; the '
+     'search for block reports failed. ' + NO_COPY),
     ({'saved_copy_read': False, 'reports_unread': 1},
      'It is not known whether there are signs of a block: the saved copy could not be read, so '
-     'its notice was not checked and 1 report text could not be read. ' + NO_COPY),
+     'its notice was not checked and 1 report could not be read. ' + NO_COPY),
     ({'reports_search': 'not_possible', 'copies_search': 'not_possible'},
      'It is not known whether there are signs of a block: block reports could not be looked for. '
      'Copies at other outlets could not be looked for or compared.'),
     ({'reports_unread': 2},
-     'It is not known whether there are signs of a block: 2 report texts could not be read. '
+     'It is not known whether there are signs of a block: 2 reports could not be read. '
      + NO_COPY),
     ({'copies_unread': 1},
      NOTHING_FOUND + 'Copies at other outlets could not all be compared, because 1 text could '
@@ -440,6 +443,7 @@ async def test_a_found_notice_reaches_the_step_line_and_the_result_text():
 
 @pytest.mark.parametrize('share,words,copies', [(0.55, 20, 1), (0.54, 20, 0), (0.55, 19, 0)])
 async def test_copy_threshold_boundary(monkeypatch, share, words, copies):
+    monkeypatch.setattr(step, 'distinctive_words', lambda text: frozenset(range(words)))
     monkeypatch.setattr(step, 'word_overlap', lambda own, text: (share, words))
     ev = await step.run(ARTICLE, client=Archive([[hit()], [], []], {2: WORDS}))
     assert len(ev.copies) == copies
@@ -454,11 +458,27 @@ async def test_another_articles_record_is_an_unread_text():
     assert not ev.notice and not ev.saved_copy_read and ev.reports_unread == 1
 
 
-async def test_saved_copy_without_text_was_not_checked():
+@pytest.mark.parametrize('record', [
+    dict(id=1, url=ARTICLE.url), dict(id=1, url=ARTICLE.url, news_text='<p>&nbsp;</p>'),
+    dict(id=1, url='https://original.example.invalid/another-story',
+         description='Mahkeme kararıyla erişim engeli getirildi.')])
+async def test_saved_copy_without_text_or_of_another_article_was_not_checked(record):
     client = Archive([[], [], []])
-    client.get_article_by_url = lambda url, **kwargs: answer(ArticleRecord(id=1, url=url))
+    client.get_article_by_url = lambda url, **kwargs: answer(ArticleRecord(**record))
     ev = await step.run(ARTICLE, client=client)
-    assert 'notice was not checked' in sentences.archive_search(ev)
+    assert not ev.notice and 'notice was not checked' in sentences.archive_search(ev)
+
+
+async def test_blank_candidate_is_an_unread_text():
+    ev = await step.run(ARTICLE, client=Archive([[hit()], [], []], {2: '   '}))
+    assert ev.copies_unread == 1
+
+
+async def test_unknown_outlet_names_are_not_the_same_outlet():
+    client = Archive([[hit(outlet='')], []], {2: WORDS})
+    client.get_article_by_url = lambda url, **kwargs: answer(
+        ArticleRecord(id=1, url=url, news_text=WORDS))
+    assert len((await step.run(ARTICLE, client=client)).copies) == 1
 
 
 async def test_notice_in_the_latest_text_alone_is_found():
@@ -502,15 +522,17 @@ async def test_refused_evidence_read_never_renews_the_shared_sign_in():
         await client.close()
 
 
-@pytest.mark.parametrize('broken', ['archive_search', 'findings'])
+@pytest.mark.parametrize('broken', ['archive_search', 'findings', 'model_dump'])
 async def test_a_crash_while_writing_the_step_never_stops_the_audit(monkeypatch, broken):
     from audit.domain import AuditRequest
     from audit.engine import AuditEngine
 
-    def crash(*args):
+    def crash(*args, **kwargs):
         raise RuntimeError('Private article data')
 
-    monkeypatch.setattr(sentences if broken == 'archive_search' else step, broken, crash)
+    owner = {'archive_search': sentences, 'findings': step,
+             'model_dump': step.ArchiveSearchEvidence}[broken]
+    monkeypatch.setattr(owner, broken, crash)
     engine = AuditEngine({'model_enabled': True})
     try:
         state = {'request': AuditRequest(removed_article=ARTICLE), 'agents': None}
@@ -520,12 +542,23 @@ async def test_a_crash_while_writing_the_step_never_stops_the_audit(monkeypatch,
     assert result.explanation == 'The archive search failed.' and updates == {'archive_note': ''}
 
 
-def test_longest_ordinary_step_line_fits_the_record():
-    line = sentences.archive_search(evidence(
-        notice=NOTICE, reports=[QUOTED] * 5, reports_unread=1,
-        copies=[COPY, step.Copy(newspaper='Beacon', shared_words=0.7)]))
-    assert "5 block reports quote this article's headline" in line
-    assert len(line.encode()) <= 300
+def test_every_step_line_fits_the_record():
+    from itertools import product
+    from audit.record import _cap
+
+    report = step.Report(newspaper='An Invented Daily Newspaper', publish_date='2024-09-24')
+    other = step.Copy(newspaper='Beacon', shared_words=0.7)
+    for notice, reports, report_search, unread, copies, copy_search, copies_unread in product(
+            [None, NOTICE], [[], [report], [report] * 5], ['done', 'failed'], [0, 5],
+            [[], [COPY], [COPY, other]], ['done', 'failed'], [0, 6]):
+        line = sentences.archive_search(evidence(
+            notice=notice, reports=reports, reports_search=report_search, reports_unread=unread,
+            copies=copies, copies_search=copy_search, copies_unread=copies_unread,
+            saved_copy_read=True))
+        if report_search == 'failed' and (reports or unread):
+            continue  # a failed search has no reports to read
+        assert _cap(line, 300) == line, line
+
 
 
 async def test_same_unread_text_counts_once_in_each_part():

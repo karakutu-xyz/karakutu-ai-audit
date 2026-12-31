@@ -4155,7 +4155,7 @@ test("archive signs and copies stay in linked evidence lines", () => {
   assert.equal(lines[0].quote, "Invented court notice");
   assert.match(lines[1].text, /^Quotes the headline/);
   assert.equal(lines[1].url, "https://report.example.invalid/story");
-  assert.match(lines[2].text, /63% of the article's words/);
+  assert.match(lines[2].text, /63% of the article's distinctive words/);
   assert.match(lines[2].text, /online at the archive's last check/);
   assert.match(lines[3].text, /Failed searches: 1/);
   assert.match(lines[4].text, /Copy texts could not be read: 2/);
