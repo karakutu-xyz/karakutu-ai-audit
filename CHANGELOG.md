@@ -40,6 +40,18 @@
   uses one attempt at the next start, as before.
 - Keep saved runs readable with their own workflow steps, titles and order; audit
   record 2.2 preserves recorded steps and accepts historical names and outcomes.
+- Make the review screens say only what is known. A failed run of a real article links
+  to the article, and says whether a newer audit exists, instead of suggesting a
+  benchmark. Article rows say when their reasons come from an earlier audit, and that
+  a retry waits while automatic audits are off. The “Needs a person” filter shows no
+  number until the list has loaded, and a first status read that fails is reported.
+- Show an audit's steps the same way on the article and the run page: one row per step
+  with what it found, its evidence one click away and its prompts and raw data two. The
+  run page puts them right after the result. A step that ended the audit early is marked
+  “Verdict decided here”.
+- Say on the article page that an earlier audit still needs a person, with its reasons
+  and a link to it, while a newer audit waits, runs, failed or was stopped. The article
+  detail response names that audit in `earlier_alert`.
 
 - Say so when automatic audits switched themselves off after three failed audits in
   a row: in the sync notice on every page and in Settings. The reason is saved with

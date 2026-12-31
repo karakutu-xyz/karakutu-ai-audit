@@ -93,5 +93,5 @@ export function shortWorkflow(id: string) {
 
 export function containment(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) &&
-    value >= 0 && value <= 1 ? `${(value * 100).toFixed(1)}% containment` : "";
+    value >= 0 && value <= 1 ? `holds ${Math.floor(value * 100)}% of the text` : "";
 }

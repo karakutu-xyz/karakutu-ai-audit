@@ -131,7 +131,9 @@ Steps are wired in several places. Follow an existing step such as `relevance` a
 
 Saved runs keep the names, titles and order of the workflow saved with them, so
 nothing in the UI or API models needs a change. `STEPS` in `provenance.py` is the
-only place with titles. A step with its own evidence lines needs `evidenceSummary.ts`.
+only place with titles. Its fetched pages, numbers and
+yes/no values show as evidence; only a step with its own evidence lines needs
+`evidenceSummary.ts`.
 
 ## Change the API or the database
 

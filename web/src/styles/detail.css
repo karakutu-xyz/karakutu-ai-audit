@@ -26,7 +26,6 @@
   overflow-wrap: anywhere;
 }
 
-.flag-list,
 .expected-comparison {
   margin-top: var(--space-2);
 }
@@ -69,73 +68,6 @@
 
 .ruled-section > .help {
   margin-bottom: var(--space-3);
-}
-
-.step-table {
-  min-width: var(--step-table-width);
-}
-
-.step-table th {
-  font-weight: 500;
-}
-
-.step-toggle {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  min-width: var(--article-column);
-  border: 0;
-  text-align: left;
-  background: var(--transparent);
-  padding: 0;
-  font-weight: 600;
-}
-
-.step-chevron {
-  display: inline-flex;
-  transition: transform var(--motion-fast);
-}
-
-.step-toggle[aria-expanded="true"] .step-chevron {
-  transform: rotate(90deg);
-}
-
-.step-toggle:disabled {
-  border: 0;
-  background: var(--transparent);
-}
-
-.step-reason {
-  max-width: var(--article-column);
-  margin-top: var(--space-1);
-  color: var(--secondary);
-}
-
-.model-cell {
-  max-width: var(--model-column);
-  overflow-wrap: anywhere;
-}
-
-.step-records {
-  max-width: 100%;
-  padding: var(--space-2);
-  background: var(--page);
-}
-
-.step-records > p {
-  max-width: var(--measure);
-}
-
-.step-json {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-
-.step-records > details {
-  border-top: var(--rule-width) solid var(--rule);
 }
 
 .json-inspector,
@@ -331,12 +263,6 @@ pre {
   }
 }
 
-@media (min-width: 1000px) {
-  .step-json {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 .experimental-result {
   color: var(--secondary);
   font-size: 12px;
@@ -350,4 +276,105 @@ pre {
   border-radius: 3px;
   padding: 10px 14px;
   margin: 12px 0;
+}
+
+.audit-steps {
+  padding: 0;
+  margin: var(--space-2) 0 0;
+  list-style: none;
+}
+
+.audit-steps > li {
+  display: grid;
+  grid-template-columns: var(--space-3) minmax(0, 1fr);
+  gap: var(--space-half) var(--space-1);
+  padding: var(--space-2) 0 var(--space-2) var(--space-1);
+  border-top: var(--rule-width) solid var(--rule);
+  border-left: 3px solid var(--transparent);
+}
+
+.audit-steps > li.ending {
+  border-left-color: var(--ink);
+  background: var(--surface);
+}
+
+.audit-steps > li.idle {
+  color: var(--secondary);
+}
+
+.audit-steps > li.idle h3 {
+  font-weight: 500;
+}
+
+.step-number {
+  color: var(--secondary);
+  font: 600 var(--text-md)/var(--leading-body) var(--font-serif);
+}
+
+.step-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: start;
+  gap: var(--space-half) var(--space-1);
+}
+
+.step-name h3 {
+  line-height: var(--leading-body);
+}
+
+.step-decided {
+  color: var(--surface);
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.step-found {
+  grid-column: 2;
+  max-width: var(--measure);
+  overflow-wrap: anywhere;
+}
+
+.step-details summary {
+  padding: var(--space-half) 0;
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+
+.step-details > p:not(.help) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.step-evidence {
+  padding-left: var(--space-2);
+  margin: var(--space-half) 0 var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.step-evidence li {
+  padding: var(--space-half) 0;
+}
+
+.step-raw {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+@media (min-width: 800px) {
+  .audit-steps > li {
+    grid-template-columns: var(--space-3) 200px minmax(0, 1fr);
+  }
+
+  .step-found {
+    grid-column: 3;
+  }
+}
+
+.run-facts .facts-grid {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  border: 0;
 }

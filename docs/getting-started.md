@@ -166,8 +166,9 @@ parts fit together, read [Architecture](architecture.md). Every variable and its
    evidence.
 
 8. **Read the result.** Review the verdict, findings and evidence on the article
-   page. Choose **Open full run** to inspect **Workflow steps**, inputs, exact
-   model messages and output, and record a review. A person decides; a missing
+   page. **What the audit did** shows each step; its **Prompts and raw data** has the
+   inputs, exact model messages and output. Record your review there. **Open full
+   run** adds the run facts and the saved workflow. A person decides; a missing
    search hit is never evidence of censorship. `GET /api/runs/{run_id}` returns
    the lean audit result with bounded evidence. `GET /api/runs/{run_id}/details`
    returns private review details, including input and step records with model

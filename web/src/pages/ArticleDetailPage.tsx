@@ -1,4 +1,4 @@
-import { ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
+import { EarlierAudit, ExperimentalResult, PersonCallout } from "../components/NeedsPerson";
 import { useEffect, useRef, useState } from "react";
 import { useApi, useArticle, useRun } from "../api/hooks";
 import { ApiError, auditArticle, articleAuditError, withheldRunId } from "../api/client";
@@ -20,7 +20,7 @@ import { ErrorState } from "../components/ErrorState";
 import { Loading } from "../components/Loading";
 import { EmptyState } from "../components/EmptyState";
 import { Review } from "../features/review/Review";
-import { AuditStory } from "../features/steps/AuditStory";
+import { AuditSteps } from "../features/steps/AuditSteps";
 import { ArticleText } from "../features/articles/ArticleText";
 import { externalUrl, originalIsDead } from "../features/steps/evidenceSummary";
 import type { ArticleRun } from "../types";
@@ -84,7 +84,12 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
       };
       setData({
         ...article, retry: null, needs_human_check: result.needs_human_check,
-        needs_human_check_reasons: [], latest_run_id: accepted.id,
+        needs_human_check_reasons: [],
+        earlier_alert: latest && article.needs_human_check
+          ? { run_id: latest.id, created_at: latest.created_at,
+              reasons: article.needs_human_check_reasons }
+          : article.earlier_alert,
+        latest_run_id: accepted.id,
         latest_run_status: history.status,
         latest_verdict: history.verdict, latest_run_at: history.created_at,
         status: pending(accepted.status) ? "in_progress"
@@ -109,6 +114,9 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
     }
   }
 
+  // The run is read more often than the article: its new result settles the earlier alert.
+  const earlier = article?.earlier_alert && (run ?? latest)?.status !== "succeeded"
+    && <EarlierAudit alert={article.earlier_alert} />;
   const source = run?.steps.find((step) => step.name === "source");
   const original = article?.links.original_url ?? "";
   const originalHref = externalUrl(original);
@@ -151,6 +159,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                     </p>
                     {total > 0 && <progress aria-label="Audit progress"
                       max={total} value={done} />}
+                    {earlier}
                   </>
                 ) : summary ? (
                   <>
@@ -170,6 +179,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
                       status={status} />}
                     {(run?.needs_human_check ?? article.needs_human_check)
                       && <PersonCallout />}
+                    {earlier}
                     {summary.sentences.map((sentence, index) => (
                       <p className="findings" key={index}>{sentence}</p>
                     ))}
@@ -185,7 +195,7 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
             )}
             {detail.error && <ErrorState message={detail.error}
               onRetry={detail.refresh} />}
-            {summary && <AuditStory summary={summary} run={run} />}
+            {summary && <AuditSteps summary={summary} run={run} />}
             <ArticleText key={`${articleRef}:${epoch}`} article={article} />
           </article>
           <aside className="article-rail" aria-label="Article facts and actions">
