@@ -85,6 +85,7 @@ class ArchivePoller:
         self.controls_lock = asyncio.Lock()
         self.run_outcome_lock = asyncio.Lock()
         self.consecutive_run_failures = 0
+        self.failure_streak_has_first_attempt = False
         self.failure_article_refs: set[str] = set()
         self.wake = asyncio.Event()
         self.next_poll_at = None
@@ -159,6 +160,7 @@ class ArchivePoller:
                 or (reset is not None
                     and (not reset or "auto_audit_enabled" in reset))):
             self.consecutive_run_failures = 0
+            self.failure_streak_has_first_attempt = False
             self.failure_article_refs.clear()
         if (previous.polling_enabled != current.polling_enabled
                 or previous.interval_minutes != current.interval_minutes):
@@ -173,15 +175,21 @@ class ArchivePoller:
             async with self.run_outcome_lock:
                 if not failed:
                     self.consecutive_run_failures = 0
+                    self.failure_streak_has_first_attempt = False
                     self.failure_article_refs.clear()
                     return
                 if article_ref is None or article_ref not in self.failure_article_refs:
                     if article_ref is not None:
                         self.failure_article_refs.add(article_ref)
                     self.consecutive_run_failures += 1
+                if not self.failure_streak_has_first_attempt:
+                    self.failure_streak_has_first_attempt = (article_ref is None or
+                        await store_in_thread(
+                            self.state.store.first_automatic_attempt, article_ref))
                 async with self.controls_lock:
                     # Enabling may have reset the count while this task waited.
                     if (self.consecutive_run_failures >= POLL_FAILURE_PAUSE
+                            and self.failure_streak_has_first_attempt
                             and self.controls.effective.auto_audit_enabled):
                         # The reason is saved with the setting, in the same row.
                         await self._write_controls({"auto_audit_enabled": False},
@@ -550,6 +558,11 @@ class ArchivePoller:
                 if state in ARCHIVE_FAILURES:
                     # Stop on archive refusal; retain this completed read turn.
                     return state
+                if (ref in due_retries and state == "ok" and read_attempt.get("completed")
+                        and self.auto_queue_enabled and not self.state.queue_paused):
+                    await store_in_thread(store.fail_retry_without_text, ref,
+                        workflow_id=self.state.workflow["id"], expected_url=article["url"],
+                        expected_archive_id=article["archive_id"])
                 continue
             async with self.state.article_lock:
                 if (self.model_signature is not None

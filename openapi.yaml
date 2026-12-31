@@ -691,6 +691,7 @@ components:
           - audit_failed
           - interrupted
           - cancelled
+          - archive_text_missing
           title: Code
           type: string
         message:
@@ -1998,6 +1999,7 @@ components:
           - interrupted
           - audit_failed
           - cancelled
+          - archive_text_missing
           title: Code
           type: string
         message:

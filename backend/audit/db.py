@@ -610,6 +610,8 @@ ERRORS = {
     # in the article's `retry` field, which stays current; a saved hint would not.
     "interrupted": "The service stopped before this audit completed.",
     "audit_failed": "The audit could not be completed.",
+    "archive_text_missing": ("The archive did not return this article's text, "
+                             "so this attempt could not audit it."),
     "cancelled": ("A person stopped this audit before it finished. "
                   "Submit a new run to retry."),
 }
@@ -857,6 +859,30 @@ class Store:
                             label=label, article_title=input["removed_article"]["title"],
                             expected_verdict=expected_verdict, synthetic=synthetic))
         return self.run(run_id)
+
+    def fail_retry_without_text(self, ref: str, *, workflow_id: str,
+                                expected_url: str, expected_archive_id: str | None) -> bool:
+        """Use up a due retry whose article has no text in the archive.
+
+        Nothing is saved when the article changed or its schedule ended during the read.
+        """
+        with Session(self.engine) as session, session.begin():
+            begin_write(session.connection())
+            article = session.get(ArticleRow, ref)
+            if (article is None or article.url != expected_url
+                    or article.archive_id != expected_archive_id
+                    or not self._automatic_attempt_allowed(session, article)):
+                return False
+            timestamp = now()
+            input = {"removed_article": {key: getattr(article, key) for key in
+                     ("url", "title", "content", "published_at")}, "similar_articles": []}
+            article.updated_at = timestamp
+            session.add(Run(id="run_" + uuid4().hex, article_ref=ref,
+                workflow_id=workflow_id, category="live", origin="poll", status="failed",
+                created_at=timestamp, finished_at=timestamp, input=input, steps=[], model={},
+                article_title=article.title, synthetic=False, needs_human_check=False,
+                error={"code": "archive_text_missing", "message": ERRORS["archive_text_missing"]}))
+            return True
 
     def start_run(self, run_id: str):
         return self._update(run_id, statuses=("queued",), status="running")
@@ -1156,6 +1182,12 @@ class Store:
                 ArticleRow.ref, ArticleRow.category, ArticleRow.archive_id,
             ).where(ArticleRow.ref == ref)).one_or_none()
             return article is not None and self._automatic_attempt_allowed(session, article, at)
+
+    def first_automatic_attempt(self, ref: str) -> bool:
+        """True while the article has no earlier automatic run than its latest."""
+        with Session(self.engine) as session:
+            return session.scalar(select(func.count()).select_from(Run).where(
+                Run.article_ref == ref, Run.origin == "poll")) <= 1
 
     def active_poll_runs(self) -> int:
         with Session(self.engine) as session:
