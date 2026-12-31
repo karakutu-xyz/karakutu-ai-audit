@@ -67,9 +67,7 @@
   --measure: 72ch;
   /* Fits the content column of a 1024px window; narrower windows scroll the table. */
   --ledger-width: 900px;
-  --step-table-width: 900px;
   --article-column: 280px;
-  --model-column: 200px;
   --filter-width: 180px;
   --dialog-width: 520px;
   --dialog-wide: 760px;

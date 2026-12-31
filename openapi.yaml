@@ -40,6 +40,10 @@ components:
         content:
           title: Content
           type: string
+        earlier_alert:
+          anyOf:
+          - $ref: '#/components/schemas/EarlierAlert'
+          - type: "null"
         host:
           title: Host
           type: string
@@ -157,6 +161,7 @@ components:
       - latest_run_at
       - run_count
       - retry
+      - earlier_alert
       - content
       - language
       - archive_id
@@ -682,6 +687,25 @@ components:
       - url
       - reason
       title: DeadCopy
+      type: object
+    EarlierAlert:
+      properties:
+        created_at:
+          title: Created At
+          type: string
+        reasons:
+          items:
+            type: string
+          title: Reasons
+          type: array
+        run_id:
+          title: Run Id
+          type: string
+      required:
+      - run_id
+      - created_at
+      - reasons
+      title: EarlierAlert
       type: object
     Error:
       additionalProperties: false

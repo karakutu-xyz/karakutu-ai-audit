@@ -74,8 +74,14 @@ Run focused tests, then `uv run pytest -q`, `uv run ruff check .`, `npm --prefix
   filter on the server (default All, which omits category); all run filters apply on
   the server. Each ledger remembers its own service epoch for paging.
 - `RetryState` owns retry wording; a failed or retrying audit never needs a person.
-  The Articles list keeps an earlier succeeded run's alert until a newer run succeeds;
-  article detail shows its latest run only.
+  Ledger rows give a retry time only while automatic audits are known to be on.
+  The Articles list keeps an earlier succeeded run's alert until a newer run succeeds
+  and says that its reasons come from an earlier audit; article detail shows its
+  latest run only.
+- Do not show a value the page has not read yet: a missing count is no number, not
+  zero, and an unread run order or schedule gives no advice that depends on it.
+  Only benchmark runs may suggest a new benchmark; a failed run of a real article
+  links to its article.
 - `VerdictChip` owns verdict labels/tones. Each verdict area has one authored
   disclaimer: “This is not a finding of censorship; a person decides.” Do not
   repeat it in shell or review UI. Article stories use `human_review_note` when
@@ -92,6 +98,7 @@ Run focused tests, then `uv run pytest -q`, `uv run ruff check .`, `npm --prefix
   Epoch changes reset paging; out-of-range offsets replace to the last valid page.
   Retained data shows refresh errors with retry. Reset drafts explicitly on
   service epochs without remounting read views.
-- Expanded steps show Step input beside exact system/user model messages, in two
-  columns from 1000px and stacked below, followed by exact output JSON. Use labelled chevron buttons with `aria-expanded`
-  and `aria-controls`; keep evidence and model calls in disclosures.
+- `AuditSteps` is the only view of an audit's steps, on the article and the run page.
+  It shows the titles, order, status and sentences of the run's own `RunStory` as sent,
+  so a new step type needs no UI change; `evidenceSummary.ts` adds plain evidence lines.
+  Keep evidence, then prompts and raw data, in native disclosures.

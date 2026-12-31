@@ -236,8 +236,32 @@ def test_articles_keep_alert_during_unsuccessful_rerun(database_url, status):
         assert detail["latest_run_id"] == latest["id"]
         assert detail["needs_human_check"] is False
         assert detail["needs_human_check_reasons"] == []
+        assert detail["earlier_alert"] == {
+            "run_id": earlier["id"], "created_at": earlier["created_at"],
+            "reasons": ["POSSIBLE_CENSORSHIP", "RELATED_REMOVALS"]}
         assert "alert_verdict" not in detail
         assert "flags" not in detail
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(("runs", "open_alert"), [
+    ([("INCONCLUSIVE", "succeeded")], None),
+    ([("INCONCLUSIVE", "succeeded"), ("MOVED", "succeeded")], None),
+    ([("INCONCLUSIVE", "succeeded"), ("MOVED", "succeeded"), (None, "failed")], None),
+    ([(None, "failed"), (None, "queued")], None),
+    ([("INCONCLUSIVE", "succeeded"), (None, "failed"), (None, "cancelled")], 0),
+])
+def test_article_detail_names_the_earlier_audit_until_a_newer_result(
+        database_url, runs, open_alert):
+    store = Store(database_url)
+    try:
+        workflow(store)
+        added = [add_run(store, verdict, [], status=status) if verdict
+                 else add_run(store, status=status) for verdict, status in runs]
+        earlier = store.article(added[0]["article_ref"])["earlier_alert"]
+        assert (earlier and earlier["run_id"]) == (
+            None if open_alert is None else added[open_alert]["id"])
     finally:
         store.close()
 

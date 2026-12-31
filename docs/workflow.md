@@ -228,9 +228,9 @@ search result. No API credentials enter public config, status or provenance.
 
 ## Review a saved run
 
-Open a run from the Runs ledger (`/runs/<id>`). The page puts the saved prediction and its findings first, then the run facts, the saved workflow steps and an append-only human reaction (**Human review**). Reviewer identity is required; the note and expected verdict are optional.
+Open a run from the Runs ledger (`/runs/<id>`). The page puts the saved prediction first, with the stored findings behind **Full written result**, then **What the audit did**, an append-only human reaction (**Human review**) and the run facts. Reviewer identity is required; the note and expected verdict are optional.
 
-Each step row opens to its recorded explanation, the **Step input** beside the exact system/user messages of each model call, output JSON, and **Evidence** and **Model calls** (prompts, model responses and fetch/search/archive evidence). **Article and records** shows the submitted text, with the exact run input and output on demand. **Saved workflow** opens the run's preserved definition, not the currently configured workflow. These are presentation changes only; stored runs and verdict rules are unchanged.
+Each step row shows its recorded explanation. **Evidence** opens its pages, quotes and counts; **Prompts and raw data** opens the exact messages of each model call, the step's result and input, its fetch/search/archive requests and the full model calls. **Verdict decided here** marks a step that ended the audit early; after a full audit no step is marked, because the verdict weighs all of them. **Article and records** shows the submitted text, with the exact run input and output on demand. **Saved workflow** opens the run's preserved definition, not the currently configured workflow. These are presentation changes only; stored runs and verdict rules are unchanged.
 
 ## Run lifecycle and operator controls
 

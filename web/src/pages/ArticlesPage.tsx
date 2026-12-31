@@ -2,9 +2,11 @@ import { NeedsPerson, NeedsPersonFilter } from "../components/NeedsPerson";
 import { useLayoutEffect, type MouseEvent } from "react";
 import { useApi, useArticles, useArticleInventory } from "../api/hooks";
 import { Link, navigate, useRoute, useScrollRestoration } from "../router";
-import { VERDICTS, type ArticleStatus, type ArticleSummary } from "../types";
+import {
+  VERDICTS, type ArticleStatus, type ArticleSummary, type ServiceStatus,
+} from "../types";
 import { articleDate, date } from "../format";
-import { RetryState } from "../components/RetryState";
+import { RetryRowState } from "../components/RetryState";
 import { VerdictChip, verdictLabel } from "../components/VerdictChip";
 import {
   ArticleStatusChip, articleStatuses,
@@ -14,7 +16,9 @@ import { ErrorState } from "../components/ErrorState";
 import { Loading } from "../components/Loading";
 import { ArchiveImport, archiveImportAvailable } from "../components/ArchiveImport";
 
-function ArticleRow({ article, back }: { article: ArticleSummary; back: string }) {
+function ArticleRow({ article, back, service }: {
+  article: ArticleSummary; back: string; service: ServiceStatus | null;
+}) {
   const href = `/articles/${encodeURIComponent(article.ref)}`;
   const state = { articlesBack: back };
   function openRow(event: MouseEvent<HTMLTableRowElement>) {
@@ -38,11 +42,11 @@ function ArticleRow({ article, back }: { article: ArticleSummary; back: string }
       <td><ArticleStatusChip status={article.status}
         retrying={article.retry?.state === "scheduled"} /></td>
       <td>
-        {article.retry ? <RetryState retry={article.retry} />
+        {article.retry ? <RetryRowState retry={article.retry} status={service} />
           : article.latest_verdict || article.status === "failed"
             ? <VerdictChip verdict={article.latest_verdict} status={article.status} />
             : null}
-        <NeedsPerson item={article} />
+        <NeedsPerson item={article} earlier={article.status !== "audited"} />
       </td>
       <td>{article.run_count}</td>
       <td>{articleDate(article.latest_run_at)}</td>
@@ -158,7 +162,7 @@ export function ArticlesPage() {
           </select>
         </label>
         <NeedsPersonFilter value={needsPerson}
-          count={data?.needs_human_check_count ?? 0}
+          count={data?.needs_human_check_count}
           onChange={(value) => update("needs_human_check", value)} />
         <label>
           Category
@@ -183,7 +187,7 @@ export function ArticlesPage() {
                 ))}
               </tr></thead>
               <tbody>{articles.map((article) => (
-                <ArticleRow key={article.ref} article={article}
+                <ArticleRow key={article.ref} article={article} service={service}
                   back={`${route.pathname}${route.search}`} />
               ))}</tbody>
             </table>

@@ -91,7 +91,7 @@ Article row links retain the ledger address for the All articles link.
 - `src/pages/`: Articles, article detail, Runs, run detail, Benchmarks and Settings.
 - `src/features/review/`: append-only human reactions and draft form.
 - `src/features/articles/`: collapsed article text and saved snapshot versions.
-- `src/features/steps/`: story, stored evidence projections, exact step records and model calls.
+- `src/features/steps/`: the step view of both detail pages and its plain evidence lines.
 - `src/features/workflow/`: read-only preserved source/settings inspector.
 - `src/dialogs/`: benchmark creation and connection forms.
 - `src/styles/`: tokens, base rules, shell, ledger, detail and forms.
@@ -100,8 +100,8 @@ Article row links retain the ledger address for the All articles link.
 
 Run detail and ledger rows refresh after stopping. Cancelled runs show "Stopped
 by a person", the saved story headline and no verdict chip or tone. Interrupted
-`CancelledError` steps show neutral "Stopped"; expanded JSON retains the original
-failed record. Unreached steps remain pending.
+`CancelledError` steps show neutral "Stopped"; the raw data retains the original
+failed record. Steps an ended run never reached say "Not run".
 
 Queue reads poll every 1.5 seconds while active or paused and every 30 seconds
 while idle in a visible tab. Successful controls invalidate queue reads at once.
@@ -128,7 +128,9 @@ epoch change never show the previous epoch's data.
 
 Service status is read immediately and every five seconds, including during
 run polling and on other pages. An outage makes the pill say mode unknown,
-while retaining the last known mode internally. When a later response reports a
+while retaining the last known mode internally. Beside the pill, a failed read is
+reported at once when no status was read since the page was opened, and otherwise
+once the last good read is over two minutes old. When a later response reports a
 change between test/live, reads reload and review/benchmark drafts reset.
 The page stays mounted; its reads discard all data from the previous epoch.
 The mode pill stays in the sticky top bar. Service capabilities and
@@ -152,27 +154,31 @@ Reloading clears the token; nothing uses local/session storage.
 A run's immutable workflow id loads independently of run polling and has a
 separate retry action. The current definition is a fallback only when its id
 matches the run. A version link opens `/settings?workflow_id=…`; the snapshot is
-also inspectable inline. Step buttons expose their expanded state and control
-the corresponding detail row. Expanded steps show exact input/output JSON
-directly, with separate copy controls and internal scrolling; evidence and model
-calls retain their disclosures. JSON panels sit side by side from 1000px and
-stack below. The run's model name takes precedence over distinct step models;
-missing model metadata says “Not recorded”, and steps with no calls say
-“No model call”. Exact saved inputs, findings, outputs, evidence and model
-records are preserved. The verdict area contains the single authored
+also inspectable inline. Run detail shows the result and its sentences first, with the
+stored findings behind “Full written result”, then the steps, Human review and the run
+facts. The run's model name takes precedence over distinct step models.
+
+`AuditSteps` shows the steps on both detail pages: one row per step of the run's own
+summary, with its title, the sentence the service sent, and a status only when it did
+not complete. It works for any step type and number of steps. “Verdict decided here”
+marks a step only when it ended the audit early (`short_circuited_at`, or the source
+step when the original page is still live); after a full audit no step is marked. The
+first disclosure lists plain evidence, the second holds each prompt as text and the
+exact saved result, input, requests and model calls with copy controls. A step without
+plain evidence opens its raw data directly. A skipped step shows only its saved reason
+and offers no records to open; a pending step has none. The verdict area contains the single authored
 “not a finding of censorship” line; stored source/JSON may include its original
 guardrail wording.
 
 Article detail reads `/api/articles/:ref` and the latest `/api/runs/:id/details` through
-hooks. Its story uses the latest computed `RunStory`, preferring the full run's
-summary as its records arrive. Completed steps show footnotes derived only from
-recognized fields in that run's stored step output/evidence: fetched URLs and
-HTTP status, containment, story matches, attribution quotes and related removals.
-Web evidence separates attempted/failed queries, web search hits, archive
-candidates, cited-source leads and the merged candidate total; historical totals
-are labelled as candidates. Total query failure explicitly says the web was not
-searched.
-Failed/skipped steps keep their stored reasons. A null or failed original probe
+hooks. Its steps use the latest computed `RunStory`, preferring the full run's
+summary as its records arrive. While the latest run has no result, `earlier_alert` adds
+the box that sends the reader to the earlier run that still needs a person. Evidence lines are derived only from
+recognized fields in that run's stored step output/evidence: fetched URLs and whether
+they open, how much of the text a page holds, story matches, attribution quotes,
+related removals and search counts. Other step types show their fetched pages, numbers
+and yes/no values, never their stored texts. Total query failure explicitly says the
+web was not searched. A null or failed original probe
 and a dead cited source never mark the original URL unavailable; that note needs
 an explicit 404/410 original probe record. No archive link is fabricated.
 

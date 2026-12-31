@@ -245,7 +245,7 @@ export function RunsPage({
           </select>
         </label>
         <NeedsPersonFilter value={needsPerson}
-          count={data?.needs_human_check_count ?? 0}
+          count={data?.needs_human_check_count}
           onChange={(value) => update("needs_human_check", value)} />
         <label>
           Status
