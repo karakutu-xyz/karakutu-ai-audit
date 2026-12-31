@@ -314,8 +314,9 @@ it unless the article's URL changes.
 Each failure decision (listing page, article text read, decision refresh) uses
 that read's own outcome, not the client's shared archive label, which other
 callers' reads (running audits) also update; Settings still shows that shared
-label as the latest archive state. A failed refresh or missing text creates no run
-and increments `unreadable`, even when stale text is cached. Failed reads share a
+label as the latest archive state. A failed refresh or missing text increments
+`unreadable`, even when stale text is cached, and creates no run except for a due
+retry without text (below). Failed reads share a
 cooldown per ref/URL, including empty text: ten minutes initially, doubling after
 each failure to a maximum of 24 hours. A readable result clears the failure count.
 Deadlines and counts live only in memory and reset on service restart. An
@@ -326,13 +327,18 @@ repeated submit failures despite readable refreshes; the sweep moves on.
 A live archive article (`ka-` ref and non-null archive id) receives one automatic
 attempt plus up to three retries at +1 h, +24 h and +48 h from its first failure.
 Only articles whose entire run history consists of failed `poll` runs qualify,
-including `audit_failed` and crash `interrupted` failures. The next deadline is the
+including `audit_failed`, `archive_text_missing` and crash `interrupted` failures. The next deadline is the
 later of that fixed offset and one hour after the latest failure. This one-hour
 floor prevents catch-up bursts after downtime, auto-audit being off, or old saved
 failures. Four failed attempts leave the article finally failed locally with
 `reason: retries_exhausted` and no next retry. A success of any origin, a manual
 audit (including a manual failure), or a person's stop ends the schedule. Queued
 and running work also has no retry state and cannot queue another attempt.
+When the archive answers a due retry without the article's text (article gone, or empty
+text), the attempt is saved as a failed `poll` run with error `archive_text_missing`, no
+steps and no output, so the schedule ends after four attempts. An unreachable archive, a
+refused login or a refused read uses no attempt, and a first audit without text saves
+nothing. Such a run does not count toward the failure streak.
 Retry state is derived from saved runs and survives restarts without a new table.
 Article list and detail expose nullable `retry`: `state` (`scheduled` or
 `exhausted`), `attempts`, `max_attempts` (4), nullable `next_retry_at`, and nullable
@@ -383,14 +389,15 @@ not restarted: one hit by an outage is recorded as failed if the database answer
 in time, and otherwise keeps its last status until a person stops it or the service
 restarts. Test mode never restarts demo rows.
 
-At three or more distinct articles failing in the current poll failure streak,
-the poller attempts to turn auto-audit off through a saved settings override.
+At three or more distinct articles failing in the current poll failure streak, at
+least one of them on its first automatic attempt, the poller attempts to turn auto-audit off through a saved settings override.
 The same write saves the reason in the same row, and `auto_audit_pause_reason` then
 reads `repeated_run_failures`; a failed write saves neither, stays silent, and the
 next failed run retries. If auto-audit is already off, no write or
 new pause reason is made. The threshold check and disable write share the controls
 lock with enable requests, so an enable reset supersedes a pending failure pause.
-Retries count toward that streak, but each article counts at most once per streak.
+Retries count toward that streak, but each article counts at most once per streak, and
+failed retries alone never switch auto-audit off: after a restart several may be due at once.
 A successful poll run resets the count and article set; waiting/re-queued runs,
 operator stops and manual/benchmark runs do not affect it. Turning auto-audit on
 again resets the count and article set. Each article is counted once even if
@@ -1012,8 +1019,8 @@ run or refreshes and shows no error). Full data remains at `/api/runs/{id}/detai
 Only a succeeded live run with output can serialize to the v2 record for karakutu.
 Benchmark, queued, running, failed (including interrupted) and cancelled runs
 produce no record; their API result has `record_id: null` and `lineage: null`.
-API errors retain the stored fixed `audit_failed`, `interrupted` or `cancelled`
-code and message. Failed and retrying audits are excluded from record export and
+API errors retain the stored fixed `audit_failed`, `interrupted`, `cancelled` or
+`archive_text_missing` code and message. Failed and retrying audits are excluded from record export and
 any future consumer write-back. Records use initial lineage or point to the latest
 earlier succeeded live run with output for the same article, skipping failures.
 No route posts records yet.

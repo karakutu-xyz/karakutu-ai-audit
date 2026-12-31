@@ -76,6 +76,8 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    A poll run still `running` after a crash becomes `failed` / `interrupted` and
    counts as a failed automatic attempt; failed automatic audits retry at +1 h,
    +24 h and +48 h from the first failure, then end as `retries_exhausted`.
+   A due retry that the archive answers without text also uses an attempt
+   (`archive_text_missing`).
    Untried due retries take priority; all remaining automatic candidates share
    one in-memory least-recently-tried queue. Arrival uses the current read counter;
    actual archive reads alone advance a candidate's key. Cooldown skips retain
@@ -86,8 +88,8 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    a task, with growing waits for repeated losses; that uses no automatic attempt.
    Poll runs wait queued for current workflow models and can re-queue up to three
    times per process after a failure during a model outage. Three distinct articles
-   failing in a row (each counted once per streak) attempt to persistently disable
-   auto-audit; failed writes
+   failing in a row (each counted once per streak, at least one on its first automatic
+   attempt) attempt to persistently disable auto-audit; failed writes
    retry on later failures. Enable requests reset the count under the same lock.
    See [Archive polling](data-and-api.md#archive-polling).
 

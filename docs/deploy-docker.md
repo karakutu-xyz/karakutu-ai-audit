@@ -138,7 +138,8 @@ Stopping the stack preserves the named volume. What happens to unfinished audits
 they started:
 
 - Automatic audits go back to the queue on a clean stop and resume after the next start while
-  the workflow is unchanged. If the API was killed instead, one that was running ends as failed
+  the workflow is unchanged. A stop gives the API 30 seconds (`stop_grace_period`) and open
+  requests 5 of them. If the API was killed instead, one that was running ends as failed
   with `interrupted` and counts as a failed attempt in its retry schedule. Do not start a manual
   audit just to repeat it: that ends the schedule. See
   [Archive polling](data-and-api.md#archive-polling).

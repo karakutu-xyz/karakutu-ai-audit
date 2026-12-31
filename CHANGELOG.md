@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Failed retries alone no longer switch automatic audits off: at least one of the three
+  failed articles in a row must have failed on its first automatic attempt. A restart
+  with several retries due therefore leaves automatic audits on.
+- A due retry whose article has no text in the archive now uses one of the four
+  attempts and is saved as failed with the new code `archive_text_missing`, so its
+  schedule ends. An archive that cannot be reached or refuses the read uses none.
+- Findings say more: a result says "Related removals: not checked" with the reason when
+  that check could not run; a failed audit still names a dead source or a removal pattern
+  that finished steps had confirmed, without raising the alert; its text says that the
+  article still needs an audit that completes. The source step says whether the credited
+  outlet was searched, was not searched, returned nothing or could not be searched.
+- An audit counts once toward the search breaker, so one article with several refused
+  queries no longer stops the search for every audit. A Brave answer in its documented
+  error shape is a refusal, never an empty result. Web search leaves out the date hint
+  for an impossible or future publication date.
+- The API container ends open requests after 5 seconds at a stop and has 30 seconds in
+  total, so running automatic audits return to the queue instead of using an attempt.
+
 - **Verdict change:** an audit that would end `INCONCLUSIVE` although the model gave no
   usable answer in the whole run now ends `AUDIT_FAILED`. Before, a model server that
   listed its model but answered no call could produce a finished inconclusive result when
