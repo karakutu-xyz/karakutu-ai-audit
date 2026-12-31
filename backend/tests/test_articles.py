@@ -1214,10 +1214,14 @@ def test_story_never_blames_the_model_for_a_stopped_step(run_status):
         "details": {"error_type": "CancelledError"}}}
     story = summarize_run({"status": run_status, "verdict": None, "steps": [stopped]}, STEPS)
     step = story["steps"][0]
-    assert step["line"] == "Stage did not complete: the audit was stopped."
+    assert step["line"] == "This step did not finish: the audit was stopped."
     assert step["outcome"] is None
     assert step["status"] == ("stopped" if run_status == "cancelled" else "failed")
     assert "model" not in step["line"]
+    # A saved line that already says so keeps its own words.
+    stopped["output"]["explanation"] = "Stage did not complete: the audit was stopped."
+    story = summarize_run({"status": run_status, "verdict": None, "steps": [stopped]}, STEPS)
+    assert story["steps"][0]["line"] == "Stage did not complete: the audit was stopped."
 
 
 def test_model_failures_keep_their_wording():
@@ -1225,7 +1229,8 @@ def test_model_failures_keep_their_wording():
     from audit.workflow import pipeline
 
     assert pipeline._stage_failed(StageName.RELEVANCE).explanation == \
-        "Stage did not complete: the analysis model failed."
+        "This step did not finish: the AI model gave no usable answer."
+    # A saved failure keeps the words it was saved with.
     failed = {"name": "relevance", "status": "failed", "output": {
         "explanation": "Stage did not complete: the analysis model failed.", "outcome": "inconclusive",
         "details": {}}}

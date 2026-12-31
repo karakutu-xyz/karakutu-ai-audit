@@ -25,7 +25,7 @@ from audit.search.searxng import Search  # noqa: F401 — compatibility export
 from audit.search.factory import create_search
 from audit.search.pacing import run_failures, run_search_budget
 from audit import network_logging  # noqa: F401 — install safe client diagnostics
-from audit.workflow import classification, similarity, relevance, related_removals, source, web_search, pipeline
+from audit.workflow import classification, similarity, relevance, related_removals, sentences, source, web_search, pipeline
 from audit.workflow.agents import build_stage_agents
 from audit.search.fetch import normalize_url
 
@@ -254,11 +254,11 @@ class AuditEngine:
                 # A person stopped the run (or the service shut down); the model did not fail.
                 result = pipeline._stage_failed(StageName(name), pipeline.STOPPED)
                 result.details = {'error_type': 'CancelledError'}
-                updates = {'stopped':'stage was cancelled', 'failure':'The audit was cancelled.'}
+                updates = {'stopped':'the audit was stopped', 'failure':'The audit was cancelled.'}
             except Exception as exc:
                 result = pipeline._stage_failed(StageName(name), pipeline.UNEXPECTED_ERROR)
                 result.details = {'error_type':type(exc).__name__}
-                updates = {'stopped':'stage did not complete', 'failure':'An audit stage failed unexpectedly.'}
+                updates = {'stopped':'an earlier step did not finish', 'failure':'An audit stage failed unexpectedly.'}
             finally:
                 trace.reset(token)
                 evidence.record_full_evidence.reset(evidence_token)
@@ -267,7 +267,7 @@ class AuditEngine:
                     step_inputs.observed_related(inp, updates, events)
                 except Exception as exc:  # noqa: BLE001 — recording must never change an audit
                     inp['record_error'] = type(exc).__name__
-            status = 'skipped' if result.skipped else ('failed' if result.explanation.startswith('Stage did not complete') else 'completed')
+            status = 'skipped' if result.skipped else ('failed' if result.explanation.startswith(pipeline.STEP_FAILED) else 'completed')
             step = dump({'name':name, 'status':status,
                     'model':next((e.get('request', {}).get('model') for e in events if e['type'] == 'model'), None), 'input':inp, 'output':dump(result),
                     'model_calls':[e for e in events if e['type'] == 'model'],
@@ -287,12 +287,12 @@ class AuditEngine:
             return pipeline._skipped(stage, s['stopped']), {}
         if self.synthetic:
             if name == 'classification':
-                return pipeline._stage_failed(stage), {'stopped':'model is disabled; audit did not run', 'failure':'Model is disabled; the audit did not run.'}
+                return pipeline._stage_failed(stage, pipeline.MODEL_OFF), {'stopped':'the AI model is switched off, so the audit did not run', 'failure':'Model is disabled; the audit did not run.'}
         if name == 'classification':
             try:
                 out = await classification.run(article, s['agents'].classification, self.catalog)
             except Exception:
-                out = classification.ClassificationOutcome(explanation='Classification did not complete; no tags assigned.', details={'crashed':True})
+                out = classification.ClassificationOutcome(explanation='Sorting the article by topic failed. The audit went on without it.', details={'crashed':True})
             result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.classification is not None else StageOutcome.INCONCLUSIVE, explanation=out.explanation, skipped=bool(out.details.get('skipped')), details=out.details)
             return result, {'classification':out.classification}
         if name == 'similarity':
@@ -300,11 +300,11 @@ class AuditEngine:
                 out = await similarity.run(article, client=self.archive)
             except Exception:
                 out = similarity.SimilarityEvidence(reason='Similar-link lookup failed; continuing without archive candidates')
-            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.relocated_to else StageOutcome.INCONCLUSIVE, explanation=out.reason, details=pipeline._similarity_details(out))
+            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.relocated_to else StageOutcome.INCONCLUSIVE, explanation=sentences.similarity(out), details=pipeline._similarity_details(out))
             updates = {'similarity':out}
             if out.relocated_to:
                 updates.update({
-                    'stopped': 'similarity found a measured relocation',
+                    'stopped': 'the article was found at another address of the same publisher',
                     'web': web_search.WebSearchEvidence(
                         relocated_to=out.relocated_to,
                         relocation_old_in_new=out.relocation_old_in_new,
@@ -330,7 +330,7 @@ class AuditEngine:
             outcome = (StageOutcome.INCONCLUSIVE if out.confidence is None else
                        StageOutcome.PASS if out.is_relevant else StageOutcome.FAIL)
             return StageResult(stage=stage, outcome=outcome, confidence=out.confidence,
-                               explanation=out.reasoning, details=out.details), {'relevance':out}
+                               explanation=sentences.relevance(out), details=out.details), {'relevance':out}
         if name == 'related_removals':
             try:
                 out = await related_removals.run(article, s['agents'].related_removals, client=self.archive, gist=s['classification'].gist if s.get('classification') else '')
@@ -342,7 +342,7 @@ class AuditEngine:
                 out.kept_in_scope = not s['relevance'].is_relevant
             unchecked = (not out.available) or out.model_failed
             out.kept_unchecked = not s['relevance'].is_relevant and not out.flag and unchecked
-            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.flag else StageOutcome.INCONCLUSIVE if not out.available or out.model_failed else StageOutcome.FAIL, explanation=out.reason, details=pipeline._related_details(out))
+            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.flag else StageOutcome.INCONCLUSIVE if not out.available or out.model_failed else StageOutcome.FAIL, explanation=sentences.related_removals(out), details=pipeline._related_details(out))
             updates = {'related':out, 'flags':flags}
             if not s['relevance'].is_relevant and not out.flag and not unchecked:
                 updates.update({'stopped':'the article was judged of low public interest', 'low_interest':True, 'short_circuit':StageName.RELEVANCE})
@@ -355,10 +355,10 @@ class AuditEngine:
             flags = list(s['flags'])
             if out.dead_source:
                 flags.append(AuditFlag.SOURCE_DEAD)
-            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.live_at_original_url or out.source_status in ('live','dead') else StageOutcome.INCONCLUSIVE, explanation=out.reasoning, details=pipeline._source_details(out))
+            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.live_at_original_url or out.source_status in ('live','dead') else StageOutcome.INCONCLUSIVE, explanation=sentences.source(out), details=pipeline._source_details(out))
             updates = {'source':out, 'flags':flags}
             if out.live_at_original_url:
-                updates.update({'stopped':'the removed URL is live with its text substantially intact', 'web':web_search.WebSearchEvidence(live_at_original_url=True, original_url=article.url, original_url_containment=out.self_containment, reasoning='Web search skipped: the removed URL answers with the article text.')})
+                updates.update({'stopped':'the article is still online at its original address', 'web':web_search.WebSearchEvidence(live_at_original_url=True, original_url=article.url, original_url_containment=out.self_containment, reasoning='Web search skipped: the removed URL answers with the article text.')})
             return result, updates
         sim, src = s['similarity'], s['source']
         leads = list(sim.hits)
@@ -378,9 +378,10 @@ class AuditEngine:
             failed = pipeline._stage_failed(stage)
             note = web_search.search_failure_note(exc.evidence) if exc.evidence else ''
             if exc.evidence is not None:
-                # The note follows: a failed step is recognised by its leading sentence.
+                # The note follows: a failed step is recognised by its lead.
                 failed = failed.model_copy(update={
-                    'explanation': (failed.explanation + ' ' + note).strip(),
+                    'explanation': (failed.explanation + ' '
+                                    + sentences.search_note(exc.evidence)).strip(),
                     'details': (pipeline._web_details(exc.evidence)
                                 | web_search.overlap_details(exc.evidence)),
                 })
@@ -390,7 +391,7 @@ class AuditEngine:
         return StageResult(
             stage=stage,
             outcome=StageOutcome.PASS if out.matches else StageOutcome.FAIL,
-            explanation=out.reasoning,
+            explanation=sentences.web_search(out),
             details=pipeline._web_details(out) | web_search.overlap_details(out),
         ), {'web':out}
 

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Each step of a new audit now says what it found in one or two plain sentences, also when it
+  was skipped or did not finish. The step `explanation` in run details and exports and the
+  stage `summary` in the audit record hold the new sentences. The precise wording and the numbers
+  stay in the step details; web search now also keeps its `reasoning` there. Verdicts,
+  findings, thresholds and prompts are unchanged. Saved runs keep their text.
 - Failed retries alone no longer switch automatic audits off: at least one of the three
   failed articles in a row must have failed on its first automatic attempt. A restart
   with several retries due therefore leaves automatic audits on.

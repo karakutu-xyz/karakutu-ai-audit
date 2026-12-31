@@ -5,7 +5,7 @@ Read README, docs/architecture.md, docs/workflow.md and docs/contributing.md bef
 ## Architecture
 
 - TypeScript/React/Vite in `web/`; FastAPI in `backend/audit/api.py`; SQLAlchemy with SQLite (default) or PostgreSQL/psycopg in `db.py`.
-- `engine.py` is the LangGraph composition root, six ordered steps; `workflow/` owns prompts/rules and the editable-prompt registry (byte-exact defaults stay in `prompts.py`); `search/` is the only caller-influenced page-fetch boundary.
+- `engine.py` is the LangGraph composition root, six ordered steps; `workflow/` owns prompts/rules and the editable-prompt registry (byte-exact defaults stay in `prompts.py`); `workflow/sentences.py` writes each step's plain `explanation`, which nothing may read back except the failed-step lead `pipeline.STEP_FAILED`; `search/` is the only caller-influenced page-fetch boundary.
 - `model.py` is a bounded OpenAI-compatible JSON adapter, not pydantic-ai. Model output never has authority to declare censorship. `workflow/pipeline.py` selects evidence verdicts and assembles low-interest responses; engine handles failed execution exits.
 - `provenance.py` fingerprints backend source, prompts, locked dependencies, search configuration and behavior settings. Active DB prompt texts and effective step models join the format-3 definition; submissions capture both before queueing. Model assignments and prompt activations share one lock and atomically save snapshots; latest API model assignments override env (null selects the default). Every run/reaction links its immutable workflow snapshot. Never mutate historical run input or workflow snapshots.
 - `config.py` reads environment when constructed; tests inject Settings/engines. One process; no multiprocess workers against the in-process queue.
