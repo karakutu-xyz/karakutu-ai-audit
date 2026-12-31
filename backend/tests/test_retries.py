@@ -1,5 +1,7 @@
 """Durable automatic retries over fabricated articles and deterministic UTC times."""
+import asyncio
 from datetime import datetime, timedelta, timezone
+import threading
 
 from fastapi.testclient import TestClient
 import pytest
@@ -361,6 +363,8 @@ async def test_readable_retry_leaves_candidates(tmp_path, database_url, monkeypa
         await poller.run_cycle()
         assert "ka-1" in poller.tried_refs
         archive.read_failure = False
+        # The completed missing read consumed attempt two; the next is due at +24 h.
+        monkeypatch.setattr(db, "now", lambda: at(24))
         app.state.article_fill_clock = lambda: float("inf")
         cycle = await poller.run_cycle()
         assert cycle["queued"] == 1
@@ -402,7 +406,7 @@ async def test_deferred_retry_progresses_under_continuous_intake(
         archive.reads.clear()
         queued = []
         for cycle in range(6):
-            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + cycle))
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + 24 * cycle))
             app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
             archive.items = incoming[:cycle + 2]  # One newer article every cycle.
             if cycle == 3:
@@ -481,7 +485,7 @@ async def test_read_order_bounds_wait_for_multiple_unreadable_retries(
         archive.get_article = unreadable
         archive.reads.clear()
         for cycle in range(8):
-            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + cycle))
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + 24 * cycle))
             app.state.article_fill_clock = lambda cycle=cycle: 86400 * (cycle + 1)
             archive.items = incoming[:cycle + 3]
             await poller.run_cycle()
@@ -520,7 +524,7 @@ async def test_untried_due_retries_take_priority_over_tried_work(
                 ref, store.article_for_polling(ref), refresh=True)
             archive.reads.pop()  # Fixture setup is outside the polling budget.
             failed(store, ref, cycle, monkeypatch)
-            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(2 + cycle))
+            monkeypatch.setattr(db, "now", lambda cycle=cycle: at(25 + cycle))
             app.state.article_fill_clock = lambda: float("inf")
             await poller.run_cycle()
             for run in runs(app):
@@ -669,3 +673,272 @@ async def test_returning_due_retry_already_read_has_no_untried_priority(
         archive.reads.clear()
         await poller.run_cycle()
         assert archive.reads == ["3"]  # Waiting fresh work precedes the returning retry.
+
+
+async def test_three_executed_first_attempts_disable_auto_audit(tmp_path, database_url, monkeypatch):
+    app = create_app(settings(tmp_path, database_url=database_url, auto_audit_enabled=True), FakeEngine(fail=True))
+    async with app.router.lifespan_context(app):
+        store, poller = app.state.store, app.state.poller
+        monkeypatch.setattr(db, "now", lambda: at(0))
+        for number in range(1, 4):
+            article(store, number)
+            poller.submit(None, "live", "poll", article_ref=f"ka-{number}")
+            await await_run_tasks(app)
+        assert poller.consecutive_run_failures == 3
+        assert not poller.controls.effective.auto_audit_enabled
+
+
+@pytest.mark.parametrize("queued", [False, True])
+async def test_restarted_retry_failures_keep_auto_audit_on(
+        tmp_path, database_url, monkeypatch, queued):
+    config = settings(tmp_path, database_url=database_url, auto_audit_enabled=True)
+    app = create_app(config, FakeEngine(fail=True))
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        workflow(store)
+        for number in range(1, 5):
+            article(store, number)
+            failed(store, f"ka-{number}", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        if queued:
+            app.state.queue_open.clear()
+            for number in range(1, 5):
+                app.state.poller.submit(None, "live", "poll", article_ref=f"ka-{number}")
+    app = create_app(config, FakeEngine(fail=True))
+    async with app.router.lifespan_context(app):
+        poller = app.state.poller
+        if not queued:
+            for number in range(1, 5):
+                poller.submit(None, "live", "poll", article_ref=f"ka-{number}")
+                await await_run_tasks(app)
+        if queued:
+            await await_run_tasks(app)
+        assert all(row.status == "failed" for row in runs(app))
+        assert len(runs(app)) == 8
+        assert poller.consecutive_run_failures == 4
+        assert poller.controls.effective.auto_audit_enabled
+
+
+@pytest.mark.parametrize("first_position", [0, 1, 2])
+async def test_mixed_executed_failures_disable_at_third(tmp_path, database_url, monkeypatch, first_position):
+    app = create_app(settings(tmp_path, database_url=database_url, auto_audit_enabled=True), FakeEngine(fail=True))
+    async with app.router.lifespan_context(app):
+        store, poller = app.state.store, app.state.poller
+        workflow(store)
+        for number in range(1, 4):
+            article(store, number)
+            if number - 1 != first_position:
+                failed(store, f"ka-{number}", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        for number in range(1, 4):
+            poller.submit(None, "live", "poll", article_ref=f"ka-{number}")
+            await await_run_tasks(app)
+            assert poller.controls.effective.auto_audit_enabled == (number < 3)
+
+
+@pytest.mark.parametrize("reset", ["success", "enable"])
+async def test_breaker_reset_forgets_first_attempt(tmp_path, database_url, monkeypatch, reset):
+    app = create_app(settings(tmp_path, database_url=database_url, auto_audit_enabled=True), FakeEngine(fail=True))
+    async with app.router.lifespan_context(app):
+        store, poller = app.state.store, app.state.poller
+        workflow(store)
+        article(store, 1)
+        poller.submit(None, "live", "poll", article_ref="ka-1")
+        await await_run_tasks(app)
+        if reset == "success":
+            await poller.record_run_outcome(failed=False)
+        else:
+            await poller.update_controls({"auto_audit_enabled": True})
+        assert poller.consecutive_run_failures == 0
+        for number in range(2, 5):
+            article(store, number)
+            failed(store, f"ka-{number}", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(2))
+        for number in range(2, 5):
+            poller.submit(None, "live", "poll", article_ref=f"ka-{number}")
+            await await_run_tasks(app)
+        assert poller.consecutive_run_failures == 3
+        assert poller.controls.effective.auto_audit_enabled
+
+
+async def test_enabling_during_the_attempt_lookup_leaves_no_first_attempt(
+        tmp_path, database_url, monkeypatch):
+    app = create_app(settings(tmp_path, database_url=database_url, auto_audit_enabled=True),
+                     FakeEngine())
+    async with app.router.lifespan_context(app):
+        poller = app.state.poller
+        looking, release = threading.Event(), threading.Event()
+
+        def lookup(_ref):
+            looking.set()
+            assert release.wait(5)
+            return True
+
+        monkeypatch.setattr(app.state.store, "first_automatic_attempt", lookup)
+        failure = asyncio.create_task(
+            poller.record_run_outcome(failed=True, article_ref="ka-1"))
+        assert await asyncio.to_thread(looking.wait, 5)
+        await poller.update_controls({"auto_audit_enabled": True})
+        release.set()
+        await failure
+        monkeypatch.setattr(app.state.store, "first_automatic_attempt", lambda _ref: False)
+        for ref in ("ka-2", "ka-3", "ka-4"):
+            await poller.record_run_outcome(failed=True, article_ref=ref)
+        assert poller.consecutive_run_failures == 3
+        assert poller.controls.effective.auto_audit_enabled
+
+
+def test_first_automatic_attempt_reads_count_only(database_url, monkeypatch):
+    store = Store(database_url)
+    workflow(store)
+    article(store, 1)
+    failed(store, "ka-1", 0, monkeypatch)
+    queries = []
+
+    def record_sql(conn, cursor, statement, params, context, many):
+        queries.append(statement)
+
+    event.listen(store.engine, "before_cursor_execute", record_sql)
+    try:
+        assert store.first_automatic_attempt("ka-1")
+        assert len(queries) == 1 and "count(" in queries[0].lower()
+        assert all(f"runs.{column}" not in queries[0]
+                   for column in ("input", "output", "steps", "error"))
+    finally:
+        event.remove(store.engine, "before_cursor_execute", record_sql)
+    failed(store, "ka-1", 1, monkeypatch)
+    assert not store.first_automatic_attempt("ka-1")
+    store.close()
+
+
+@pytest.mark.parametrize("missing,saved_empty", [
+    ("empty", True), ("gone", False), ("gone", True),
+])
+async def test_missing_retry_text_exhausts_attempts(
+        tmp_path, database_url, monkeypatch, missing, saved_empty):
+    import httpx
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True) as (app, archive, _):
+        store, poller = app.state.store, app.state.poller
+        archive.items = archive.items[:1]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text("ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        if saved_empty:
+            with Session(store.engine) as session, session.begin():
+                session.execute(update(db.ArticleRow).where(db.ArticleRow.ref == "ka-1")
+                                .values(content=""))
+        archive.empty = missing == "empty"
+        archive.read_failure = missing == "gone"
+        for attempt, hour in enumerate((1, 24, 48), 2):
+            monkeypatch.setattr(db, "now", lambda hour=hour: at(hour))
+            app.state.article_fill_attempts.clear()
+            cycle = await poller.run_cycle()
+            assert cycle["queued"] == 0
+            assert len(runs(app)) == attempt
+            run = store.run(runs(app)[-1].id)
+            assert run["error"] == {"code": "archive_text_missing", "message": (
+                "The archive did not return this article's text, so this attempt could not audit it.")}
+            assert run["status"] == "failed" and run["origin"] == "poll"
+            assert run["category"] == "live" and not run["synthetic"]
+            assert run["created_at"] == run["finished_at"] == at(hour)
+            assert run["workflow_id"] == app.state.workflow["id"]
+            assert run["steps"] == [] and run["model"] == {}
+            assert run["output"] is run["verdict"] is None
+            assert runs(app)[-1].flags is None
+            assert not run["needs_human_check"]
+            assert run["input"]["removed_article"]["content"] == (
+                store.article_for_polling("ka-1")["content"])
+            assert store.article("ka-1")["retry"]["attempts"] == attempt
+        assert store.article("ka-1")["retry"]["state"] == "exhausted"
+        monkeypatch.setattr(db, "now", lambda: at(100))
+        app.state.article_fill_attempts.clear()
+        await poller.run_cycle()
+        assert len(runs(app)) == 4
+        assert poller.consecutive_run_failures == 0
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://testserver") as client:
+            assert (await client.get(f"/api/runs/{run['id']}")).status_code == 200
+            assert (await client.get("/api/articles/ka-1")).status_code == 200
+
+
+@pytest.mark.parametrize("read_state", ["unreachable", "rejected", "auth_unavailable"])
+async def test_missing_retry_text_archive_failure_preserves_schedule(
+        tmp_path, database_url, monkeypatch, read_state):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True) as (app, archive, _):
+        store, poller = app.state.store, app.state.poller
+        archive.items = archive.items[:1]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text("ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        before = store.article("ka-1")["retry"]
+
+        async def unavailable(article_id):
+            archive.state = read_state
+            return None
+
+        archive.get_article = unavailable
+        monkeypatch.setattr(db, "now", lambda: at(1))
+        app.state.article_fill_attempts.clear()
+        await poller.run_cycle()
+        assert len(runs(app)) == 1
+        assert store.article("ka-1")["retry"] == before
+        assert poller.consecutive_run_failures == 0
+
+
+async def test_missing_fresh_text_saves_no_run(tmp_path, database_url):
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True) as (app, archive, _):
+        archive.items = archive.items[:1]
+        archive.empty = True
+        await app.state.poller.run_cycle()
+        assert runs(app) == []
+        assert app.state.poller.consecutive_run_failures == 0
+
+
+@pytest.mark.parametrize("race", ["manual", "url", "archive_id", "stop", "off", "pause",
+                                   "exception"])
+async def test_missing_retry_text_races_save_no_extra_run(tmp_path, database_url, monkeypatch, race):
+    from sqlalchemy import update
+    from sqlalchemy.orm import Session
+
+    async with service(tmp_path, database_url=database_url, auto_audit_enabled=True) as (app, archive, _):
+        store, poller = app.state.store, app.state.poller
+        archive.items = archive.items[:1]
+        store.import_articles(archive.items)
+        workflow(store)
+        await poller.fill_archive_text("ka-1", store.article_for_polling("ka-1"), refresh=True)
+        failed(store, "ka-1", 0, monkeypatch)
+        monkeypatch.setattr(db, "now", lambda: at(1))
+        app.state.article_fill_attempts.clear()
+
+        async def interleaved(article_id):
+            if race in {"manual", "stop"}:
+                run = store.create_run(workflow_id="wf_test", category="live",
+                    origin="article" if race == "manual" else "poll", input={},
+                    article_ref="ka-1")
+                if race == "stop":
+                    store.cancel_run(run["id"])
+            elif race in {"url", "archive_id"}:
+                values = ({"url": "https://paper.example/replaced"} if race == "url"
+                          else {"archive_id": "999"})
+                with Session(store.engine) as session, session.begin():
+                    session.execute(update(db.ArticleRow).where(db.ArticleRow.ref == "ka-1")
+                                    .values(**values))
+            elif race == "off":
+                await poller.update_controls({"auto_audit_enabled": False})
+            elif race == "pause":
+                app.state.queue_paused = True
+            elif race == "exception":
+                raise RuntimeError("Fabricated read failure")
+            return None
+
+        archive.get_article = interleaved
+        await poller.run_cycle()
+        assert len(runs(app)) == (2 if race in {"manual", "stop"} else 1)
+        assert not any(row.error and row.error["code"] == "archive_text_missing"
+                       for row in runs(app))
+        assert poller.consecutive_run_failures == 0

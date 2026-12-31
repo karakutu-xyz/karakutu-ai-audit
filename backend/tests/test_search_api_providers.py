@@ -667,7 +667,7 @@ async def test_query_specific_rejection_is_not_remembered_for_the_run():
         run_failures.reset(token)
 
 
-async def test_three_query_specific_refusals_open_breaker():
+async def test_one_audit_cannot_open_the_breaker_for_the_others():
     calls = []
 
     def route(request):
@@ -677,16 +677,58 @@ async def test_three_query_specific_refusals_open_breaker():
     search = provider(BraveSearchProvider, route)
     events = []
     token = trace.set(events)
-    memory_token = run_failures.set({})
     try:
-        for _ in range(3):
-            assert await search.search_checked(QUERY) == ([], True)
-            assert search.state == 'rejected' and run_failures.get() == {}
+        # Equal but separate memories: each audit counts once, however often it is refused.
+        for audit in range(1, 4):
+            memory_token = run_failures.set({})
+            try:
+                for _ in range(4 if audit < 3 else 1):
+                    assert await search.search_checked(QUERY) == ([], True)
+                    assert events[-1]['error_type'] == 'HTTPStatusError'
+                    assert search.state == 'rejected' and run_failures.get() == {}
+                assert search._pacing.refusals == audit
+            finally:
+                run_failures.reset(memory_token)
+        # The third refused audit opens it, also for an audit that starts now.
         assert await search.search_checked(QUERY) == ([], True)
-        assert len(calls) == 3
-        assert events[-1]['error_type'] == 'CircuitOpen'
+        assert len(calls) == 9 and events[-1]['error_type'] == 'CircuitOpen'
     finally:
-        run_failures.reset(memory_token)
+        trace.reset(token)
+
+
+async def test_interleaved_audits_count_once_each_and_a_new_streak_counts_again():
+    statuses = iter([400, 400, 400, 400, 200, 400])
+    search = provider(BraveSearchProvider, lambda request: httpx.Response(
+        next(statuses), json=payload(BraveSearchProvider, [])))
+
+    async def ask(memory):
+        token = run_failures.set(memory)
+        try:
+            await search.search_checked(QUERY)
+        finally:
+            run_failures.reset(token)
+
+    first, second = {}, {}
+    for memory in (first, second, first, second):
+        await ask(memory)
+    assert search._pacing.refusals == 2 and search._pacing.open_until == 0
+    await ask(first)
+    assert search._pacing.refusals == 0
+    await ask(first)
+    assert search._pacing.refusals == 1
+
+
+async def test_brave_error_body_with_a_success_status_is_a_refusal():
+    search = provider(BraveSearchProvider, lambda request: httpx.Response(200, json={
+        'type': 'ErrorResponse', 'error': {'code': 'INVENTED', 'detail': 'invented detail'}}))
+    events = []
+    token = trace.set(events)
+    try:
+        assert await search.search_checked(QUERY) == ([], True)
+        assert events[-1]['error_type'] == 'ProviderError'
+        assert search.state == 'rejected' and search._pacing.refusals == 1
+        assert 'invented detail' not in json.dumps(events)
+    finally:
         trace.reset(token)
 
 
@@ -746,12 +788,14 @@ async def test_gzip_body_is_decoded_within_the_cap():
     ('gzip', 'trailing'),    # a valid stream followed by data past the wire cap
     ('gzip', 'junk'),        # a valid stream followed by a little junk
     ('', 'oversized'),
-    ('br', b'{}'),
+    ('br', b'{"results": []}'),
 ])
 async def test_unsafe_or_broken_encodings_are_rejected(encoding, body):
+    # Apart from the plainly broken body, each carries a valid empty answer: only the
+    # guard it names can refuse it.
     import gzip
     if body == 'bomb':
-        body = gzip.compress(b' ' * 100_000)
+        body = gzip.compress(b'{"results": []}' + b' ' * 100_000)
     elif body == 'truncated':
         body = gzip.compress(b'{"results": []}')[:-8]
     elif body == 'trailing':

@@ -1024,7 +1024,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
 
         Failed reads share a bounded cooldown per ref/URL. Normal readers keep the saved
         article on failure; refresh callers receive None so stale text cannot be submitted.
-        read_attempt reports reaching the archive client after the locked cooldown check.
+        read_attempt reports reaching the archive client and completing without exception.
         """
         client = archive_client()
         if (ref.startswith("ka-") and (refresh or not result["content"])
@@ -1050,6 +1050,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                             expected_archive_id=result["archive_id"], refresh=refresh)
                         current = app.state.store.article_for_polling(ref) if stored else None
                         readable = current is not None and bool(current["content"].strip())
+                    if read_attempt is not None:
+                        read_attempt["completed"] = True
                 except Exception:
                     # Keep saved metadata without exposing upstream content/errors.
                     pass

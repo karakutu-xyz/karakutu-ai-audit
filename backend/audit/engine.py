@@ -72,6 +72,20 @@ def model_gave_nothing(state):
     return bool(usable) and not any(usable)
 
 
+def flag_sentences(state):
+    """What the source and related-removals steps confirmed; empty without a flag."""
+    text, flags = '', state['flags']
+    if AuditFlag.SOURCE_DEAD in flags:
+        src = state['source']
+        who = f' ({src.source_name})' if src.source_name else ''
+        text += f" RED FLAG (SOURCE_DEAD): the source this article itself credits{who}, {src.dead_source.url}, answers {src.dead_source.reason.replace('cited source — ', '')} — the origin copy of the story is gone too. This is a pointer for a human reviewer, not a finding of censorship."
+    if AuditFlag.RELATED_REMOVALS in flags:
+        text += ' ' + related_removals.describe(state['related'])
+        if state['related'].kept_in_scope:
+            text += f" On its own the public-interest screen judged this article out of scope ({state['relevance'].reasoning}); the pattern of related removals kept it in the audit."
+    return text
+
+
 def safe_endpoint(value):
     """Expose endpoint identity without credentials, query parameters or fragments."""
     if not value:
@@ -428,22 +442,24 @@ class AuditEngine:
             if verdict == Verdict.INCONCLUSIVE and not flags and model_gave_nothing(state):
                 failure = (web_search.search_failure_note(web)
                            + 'The analysis model gave no usable answer')
-            if AuditFlag.SOURCE_DEAD in flags:
-                who = f' ({src.source_name})' if src.source_name else ''
-                findings += f" RED FLAG (SOURCE_DEAD): the source this article itself credits{who}, {src.dead_source.url}, answers {src.dead_source.reason.replace('cited source — ', '')} — the origin copy of the story is gone too. This is a pointer for a human reviewer, not a finding of censorship."
-            if AuditFlag.RELATED_REMOVALS in flags:
-                findings += ' ' + related_removals.describe(state['related'])
-                if state['related'].kept_in_scope:
-                    findings += f" On its own the public-interest screen judged this article out of scope ({state['relevance'].reasoning}); the pattern of related removals kept it in the audit."
-            if state.get('related') and state['related'].kept_unchecked:
+            findings += flag_sentences(state)
+            related = state.get('related')
+            if related and related.kept_unchecked:
                 findings += (
                     " On its own the public-interest screen judged this article out of scope "
                     f"({state['relevance'].reasoning}); the related-removals check could not run "
-                    f"({state['related'].reason}), so the article stayed in the audit."
+                    f"({related.reason}), so the article stayed in the audit."
                 )
+            elif (related and self.archive.enabled and not related.flag
+                    and (not related.available or related.model_failed)):
+                findings += f" Related removals: not checked ({related.reason})."
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
         if failure:
             response = pipeline._audit_failed(failure, stages=stages, classification=cls)
+            confirmed = flag_sentences(state)
+            if confirmed:
+                response.findings += (
+                    " Steps that finished before the failure found the following." + confirmed)
             if state.get('related') and state['related'].kept_unchecked:
                 response.findings += (
                     " The public-interest screen had judged this article out of scope, but the "

@@ -99,7 +99,7 @@ export interface Run extends RunSummary {
   output: AuditOutput | null;
   steps: Step[];
   error: {
-    code: "interrupted" | "audit_failed" | "cancelled";
+    code: "interrupted" | "audit_failed" | "cancelled" | "archive_text_missing";
     message: string;
   } | null;
   expected_verdict: string | null;
@@ -448,7 +448,7 @@ export interface AuditResult {
     summary: string }[];
   evidence: ResultEvidence | null;
   error: {
-    code: "audit_failed" | "interrupted" | "cancelled";
+    code: "audit_failed" | "interrupted" | "cancelled" | "archive_text_missing";
     message: string;
   } | null;
   notice: string;

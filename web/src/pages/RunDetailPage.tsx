@@ -186,7 +186,7 @@ export function RunDetailPage({ id }: { id: string }) {
               </p>
             ) : typeof run.output?.findings === "string" ? (
               retryOpen ? (
-                // The stored text of a failed audit says that it must be re-run.
+                // The stored text of a failed audit says that it still needs an audit.
                 <details>
                   <summary>Saved findings</summary>
                   <p className="findings">{run.output.findings}</p>

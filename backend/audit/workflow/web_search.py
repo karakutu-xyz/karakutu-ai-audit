@@ -10,7 +10,7 @@ below: models → agent builder → run orchestration → prompt/grounding helpe
 """
 
 from typing import List, Optional
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 import re
 from urllib.parse import unquote, urlsplit
 
@@ -312,6 +312,17 @@ _HITS_PER_PASS = 5
 _MAX_HITS = 10
 
 
+def _search_since(published_at: datetime | None) -> date | None:
+    """Publication date minus two days, or no hint when the date cannot bound a search."""
+    # A future date is wrong, and a range built on it would hide older pages.
+    if published_at is None or published_at.date() > datetime.now(timezone.utc).date():
+        return None
+    try:
+        return published_at.date() - timedelta(days=2)
+    except OverflowError:  # The zero date 0001-01-01 of a missing value.
+        return None
+
+
 async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
                        leads: List[SearchResult]) -> tuple[List[SearchResult], int, int, bool]:
     """Up to three exact-phrase passes: removed-address, headline, key sentence.
@@ -320,7 +331,8 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
     (or headline when fewer than three words), quoted headline, quoted prose.
     Empty/duplicate strings are skipped before dropping front passes to fit the
     audit's remaining query budget. Publication date minus two days is a
-    provider hint; candidate merging and evidence selection are unchanged.
+    provider hint, left out for an impossible or future date; candidate merging and
+    evidence selection are unchanged.
     Return merged candidates, queries attempted, queries failed, and whether search is disabled.
     """
     passes: List[List[SearchResult]] = []
@@ -340,7 +352,7 @@ async def _gather_hits(removed: Article, search_provider: BaseSearchProvider,
 
     web_passes: List[List[SearchResult]] = []
     queries = failed = 0
-    since = removed.published_at.date() - timedelta(days=2) if removed.published_at else None
+    since = _search_since(removed.published_at)
 
     async def query(text):
         nonlocal queries, failed

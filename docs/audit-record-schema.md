@@ -37,7 +37,7 @@ fields are required; nullable fields explicitly carry JSON null when unavailable
 | `classification` | Stored `subject_tags` (notation and label), `genre`, `geographic_scope`, and `gist` capped at 300 UTF-8 bytes; null when absent. |
 | `stages` | Stored output steps in their recorded order: plain-string `stage` and `outcome`, and `summary`. Missing steps are absent; the count is bounded by the 32 KiB record limit. Each summary is the stored explanation with whitespace collapsed, capped at 300 UTF-8 bytes. Empty without output. |
 | `evidence` | Typed facts from stored output stage `details`, described below; null without output. |
-| `error` | Always null in records. API results retain the stored fixed `audit_failed`, `interrupted` or `cancelled` code and message. |
+| `error` | Always null in records. API results retain the stored fixed `audit_failed`, `interrupted`, `cancelled` or `archive_text_missing` code and message. |
 | `notice` | The fixed machine-triage notice, unchanged. No verdict, including `POSSIBLE_CENSORSHIP`, is a finding of censorship; a person decides on independent evidence. |
 
 ### Experimental results and alerts

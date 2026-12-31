@@ -34,10 +34,10 @@ def own_read_outcome():
         read_outcome.reset(token)
 
 
-# Only a direct article read can name one missing article; nested routes such as
-# /articles/{id}/similar are endpoints whose absence is a failure.
 # The end of the year 9999: a later date is a wrong unit or damaged.
 LAST_CHECK_DATE = 253402300799
+# Only a direct article read can name one missing article; nested routes such as
+# /articles/{id}/similar are endpoints whose absence is a failure.
 ARTICLE_PATH = re.compile(r'/articles/[^/]+')
 
 AUDIT_STATUSES = (

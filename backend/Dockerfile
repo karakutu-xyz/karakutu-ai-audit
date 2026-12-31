@@ -28,4 +28,5 @@ RUN groupadd --gid 10001 audit \
     && mkdir /data && chown audit:audit /data
 USER audit
 EXPOSE 2200
-CMD ["uvicorn", "audit.api:app", "--host", "0.0.0.0", "--port", "2200", "--no-access-log"]
+# Open requests get 5 seconds at a stop; the rest of stop_grace_period is for the audits.
+CMD ["uvicorn", "audit.api:app", "--host", "0.0.0.0", "--port", "2200", "--no-access-log", "--timeout-graceful-shutdown", "5"]

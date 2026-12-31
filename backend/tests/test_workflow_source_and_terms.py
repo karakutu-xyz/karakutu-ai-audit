@@ -56,6 +56,52 @@ async def test_a_cited_page_carrying_the_story_is_the_same_story_and_a_lead(monk
     assert "LIVE and the same story" in ev.reasoning
 
 
+NOT_LOCATED = "The text credits agency Fictional Wire; no URL was cited and "
+
+
+@pytest.mark.parametrize("enabled, budget, failed, host, expected", [
+    (True, None, False, "wire.example", "a search of wire.example returned no results."),
+    (True, None, True, "wire.example", "the search of wire.example failed."),
+    (False, None, False, "wire.example", "the outlet was not searched."),
+    (True, 0, False, "wire.example", "the outlet was not searched."),
+    (True, None, False, None, "the outlet could not be searched."),
+    (True, None, False, "news.example", "the outlet could not be searched."),
+], ids=["empty", "failed", "search-off", "limit-used", "unknown-site", "publisher-itself"])
+async def test_outlet_without_a_url_says_what_the_search_did(
+        monkeypatch, enabled, budget, failed, host, expected):
+    from audit.search.pacing import run_search_budget
+    calls = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, *args, **kwargs):
+            pytest.fail("Cited lookup must use search_checked")
+
+        async def search_checked(self, query, **kwargs):
+            calls.append(query)
+            return [], failed
+
+    async def no_self(*args):
+        return None
+
+    async def claim(*args, **kwargs):
+        return SimpleNamespace(data=source.SourceResult(source_kind="agency",
+                                                       source_name="Fictional Wire"))
+
+    monkeypatch.setattr(source, "probe_removed_url", no_self)
+    monkeypatch.setattr(source, "host_for", lambda name: host)
+    search = Provider()
+    search.enabled = enabled
+    token = run_search_budget.set(None if budget is None else [budget])
+    try:
+        ev = await source.run(removed().model_copy(
+            update={"content": "Credit: Fictional Wire."}), SimpleNamespace(run=claim), search)
+    finally:
+        run_search_budget.reset(token)
+    assert ev.source_status == "not_located"
+    assert ev.reasoning.endswith(NOT_LOCATED + expected)
+    assert len(calls) == ("search of" in expected)
+
+
 async def test_failed_cited_outlet_lookup_counts_query_and_failure(monkeypatch):
     calls = []
 

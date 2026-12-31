@@ -333,6 +333,17 @@ def build_prompt(removed: Article, prose: str, links: List[str], phrases: List[s
     )
 
 
+def _outlet_search(ev: SourceEvidence) -> str:
+    """What happened to the site search for a named outlet that yielded no lead."""
+    if not ev.source_host:  # No known site, or the publisher's own.
+        return "the outlet could not be searched"
+    if not ev.search_queries:  # Search is off, or this audit's query limit is used up.
+        return "the outlet was not searched"
+    if ev.search_queries_failed:
+        return f"the search of {ev.source_host} failed"
+    return f"a search of {ev.source_host} returned no results"
+
+
 def describe(ev: SourceEvidence) -> str:
     itself = {
         "live_intact": f"The article itself is LIVE at its original URL with "
@@ -361,7 +372,7 @@ def describe(ev: SourceEvidence) -> str:
             "dead": f"its copy at {ev.source_url} is GONE ({ev.dead_source.reason if ev.dead_source else 'dead'}) — RED FLAG",
             "unreadable": f"its copy at {ev.source_url} could not be read (blocked or non-article) — not evidence",
             "leads_only": f"no URL was cited; {len(ev.extra_hits)} lead(s) from site:{ev.source_host} were passed to the web-search step",
-            "not_located": "no URL was cited and the outlet could not be searched",
+            "not_located": f"no URL was cited and {_outlet_search(ev)}",
         }.get(ev.source_status, "")
         cited = f"The text credits {who}; {status}."
     return f"{itself} {cited}"

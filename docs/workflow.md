@@ -20,6 +20,8 @@ compare. An answer is usable when it had the requested form and at least one req
 field, and for the plain-text related-removals call when that step could read it. Verdicts measured without the model
 (`MOVED`, `NOT_REMOVED`) stand, one usable answer keeps the ordinary rules, and a run
 with a confirmed flag keeps its result so that a person still sees the flag.
+An audit that fails for another reason, such as web-search model failure, stays failed
+without flags or alert, but its findings repeat what finished steps had confirmed.
 The pipeline also assembles the low-interest exit. First, the best live, measured same-publisher
 partial copy from step 2 gives `LIKELY_MOVED` when it holds at least 50% of the
 removed article's text (`old_in_new`). This starting floor is to be set from the
@@ -146,7 +148,8 @@ in that order. Disabled providers consume no slots; each query issued to an
 enabled provider consumes one, including failures and requests skipped by its
 failure memory, breaker or cap. Existing leads stay first; merge order, hit budgets, source
 upgrades and verdict rules are unchanged. Language comes from the existing URL
-hint. A known publication date supplies `since = publication date - 2 days`.
+hint. A known publication date supplies `since = publication date - 2 days`; an
+impossible or future date supplies none.
 Brave uses a date range through today in UTC, Turkish country routing and a
 supported language hint (default Turkish, unsupported hints omitted). Mojeek
 uses language boost/restriction (default Turkish) and `since=YYYYMMDD`; it receives
@@ -162,8 +165,9 @@ gzip or unencoded answers are accepted and gzip is inflated in bounded steps, so
 cap holds for the decoded body too. A non-empty hit list without any usable HTTP(S)
 URL (with a host, a valid port and no whitespace or control characters) is malformed;
 SearXNG treats it the same way unless it reports unresponsive engines (then `degraded`).
-Three consecutive 4xx or Mojeek application-status refusals open a 900-second
-breaker; numeric 429 `Retry-After` can extend it up to 24 hours. A Mojeek status other than
+Three consecutive 4xx or application refusals (a Mojeek error status, a Brave
+error body) open a 900-second breaker. Each audit counts once per streak, so one
+article with several refused queries cannot open it alone; numeric 429 `Retry-After` can extend it up to 24 hours. A Mojeek status other than
 `OK` (ignoring surrounding whitespace and case) is a refusal; a missing status
 with a valid results list is accepted. There are no retries. Transport, server,
 malformed-response, quota-store and 401/403/429 failures, as well as application
@@ -174,7 +178,7 @@ the breaker.
 Transport failures and overall timeouts are `unreachable`; other failures are
 `rejected`, or `capped` at the monthly limit.
 Replaying an audit's remembered failure never overwrites newer provider state. Only refusals count toward the
-breaker; a successful answer resets it. Status reads only
+breaker; a successful answer or another kind of failure ends the streak. Status reads only
 remembered API state and never spends a paid query. SearXNG retains its health probe.
 
 Web-search query and failure totals include the earlier cited-outlet lookup.
@@ -247,9 +251,11 @@ queueing anything. Metadata imports commit in batches of at most 100 listing row
 releasing the writer lock and connection between batches for foreground requests;
 URL deduplication spans all batches. It
 refreshes the latest archive text even when cached, then uses the same article lock
-and submission path as Run audit. Failed text reads create no run, increment the
+and submission path as Run audit. Failed text reads increment the
 cycle's `unreadable` count and become retryable after a ten-minute cooldown,
-including reads with empty text. Each cycle makes at most
+including reads with empty text. They create no run, with one exception: a due retry
+that the archive answered without usable text is saved as failed with `archive_text_missing`
+and uses one attempt, so its schedule ends. Each cycle makes at most
 `AUTO_AUDIT_MAX_PER_POLL` text reads and twice that many candidate attempts outside
 cooldown. Cooling candidates cost no read or attempt. Untried due retries take
 priority in due order, then one least-recently-tried queue combines fresh articles
@@ -289,7 +295,7 @@ the current workflow models are unavailable, probing before it takes a slot,
 and re-queues up to three times per process when a failure coincides with the
 run's own captured models being unavailable. Three distinct articles failing in
 a row (retries count, each article once per streak) attempt to persistently turn
-auto-audit off; failed
+auto-audit off when at least one of them failed on its first automatic attempt; failed
 writes retry on later failures and set no pause reason until successful. Already-off controls
 are left alone. Enabling clears the pause reason and count under the same lock as
 the threshold check and disable write. The consecutive count and candidate read order
@@ -418,7 +424,8 @@ with only the safe `prompt_codes` stored).
 A close is also not final until the related-removals check (step 4) has run. When that check
 could not run and found no pattern, the article stays in the audit and goes through the full audit
 instead of ending as low interest; the findings say so, and the related-removals step records
-`kept_unchecked`.
+`kept_unchecked`. For an article in scope the findings add "Related removals: not checked"
+with the reason, except when archive reads are switched off.
 The check could not run when:
 
 - there is no archive client, or the archive list could not be read;

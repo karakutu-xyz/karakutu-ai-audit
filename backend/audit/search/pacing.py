@@ -62,6 +62,8 @@ class Pacing:
         self.sleep = sleep
         self.last_start: float | None = None
         self.refusals = 0
+        # Failure memories (one per audit) already counted in this streak.
+        self.refused_runs: list[dict] = []
         self.open_until = 0.0
         self.retry_until = 0.0
 
@@ -71,8 +73,14 @@ class Pacing:
             if delay > 0:
                 await self.sleep(delay)
 
-    def refused(self, retry_after: str | None):
-        self.refusals += 1
+    def refused(self, retry_after: str | None, run: dict | None = None):
+        """Count one refusal, or one per audit when its failure memory is given."""
+        # By identity: the memories of different audits are often equal (empty).
+        if run is None or not any(run is counted for counted in self.refused_runs):
+            self.refusals += 1
+            # An open breaker needs no more names, so the list never outgrows the threshold.
+            if run is not None and self.refusals <= self.threshold:
+                self.refused_runs.append(run)
         if retry_after:
             try:
                 seconds = float(retry_after)
@@ -85,6 +93,10 @@ class Pacing:
         if self.refusals >= self.threshold:
             self.open_until = max(self.clock() + self.cooldown, self.retry_until)
 
-    def reset(self):
+    def end_streak(self):
         self.refusals = 0
+        self.refused_runs.clear()
+
+    def reset(self):
+        self.end_streak()
         self.retry_until = self.open_until = 0.0

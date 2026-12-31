@@ -317,7 +317,7 @@ class RunStep(BaseModel):
 
 
 class RunError(BaseModel):
-    code: Literal["interrupted", "audit_failed", "cancelled"]
+    code: Literal["interrupted", "audit_failed", "cancelled", "archive_text_missing"]
     message: str
 
 

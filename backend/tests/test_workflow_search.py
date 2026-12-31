@@ -1,4 +1,5 @@
 """Query failures change descriptions, never evidence verdicts or lead standing."""
+from datetime import date, datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 
@@ -433,3 +434,29 @@ async def test_budget_trims_after_deduplication_and_preserves_merge_order(monkey
     finally:
         run_search_budget.reset(token)
     assert all(consume_search_query() for _ in range(10))  # no audit, no limit
+
+
+@pytest.mark.parametrize('published, since', [
+    ('2026-06-03T00:00:00Z', date(2026, 6, 1)),
+    ('0001-01-01T00:00:00Z', None),  # the zero date: two days earlier does not exist
+    ('9999-01-01T00:00:00Z', None),  # a range that starts in the future matches nothing
+    # Wrong by days only: the range would start today and hide every older page.
+    ((datetime.now(timezone.utc) + timedelta(days=2)).isoformat(), None),
+    (None, None),
+])
+async def test_unusable_publication_date_sends_no_date_hint(monkeypatch, published, since):
+    seen = []
+
+    class Provider(BaseSearchProvider):
+        async def search(self, query, max_results=5, *, language=None, since=None):
+            seen.append(since)
+            return []
+
+    async def judge(*_args, **_kwargs):
+        return SimpleNamespace(data=web_search.WebSearchResult(reasoning='No match.'))
+
+    removed = Article(url='https://paper.example/fictional', title='Imagined report',
+                      content='Invented prose about a library.', published_at=published)
+    evidence = await web_search.run(removed, Provider(), SimpleNamespace(run=judge))
+    assert evidence.search_queries_failed == 0
+    assert seen and set(seen) == {since}

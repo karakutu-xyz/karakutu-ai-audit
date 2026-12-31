@@ -20,6 +20,19 @@ def test_live_services_restart_unless_stopped(filename):
         assert service.get("restart") == "unless-stopped", name
 
 
+def test_api_stop_leaves_time_to_requeue_running_audits():
+    # Docker kills after 10 seconds by default, and the server waits for open requests
+    # without a limit; a killed API records its running automatic audits as failed.
+    import yaml
+
+    api = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["karakutu-audit-api"]
+    command = json.loads(re.search(
+        r"^CMD (\[.*\])$", (ROOT / "backend/Dockerfile").read_text(), re.M).group(1))
+    requests = int(command[command.index("--timeout-graceful-shutdown") + 1])
+    grace = int(api["stop_grace_period"].removesuffix("s"))
+    assert 0 < requests < 10 and grace >= requests + 20
+
+
 def load_fake_model():
     spec = importlib.util.spec_from_file_location("fake_model", ROOT / "scripts/smoke/fake_model.py")
     module = importlib.util.module_from_spec(spec)

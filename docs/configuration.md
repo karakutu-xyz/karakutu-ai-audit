@@ -59,7 +59,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `STAAN_API_KEY` | Staan account credential; UNCONFIRMED trial contract. | empty | test: ignored; live/production: only when staan | yes | Set in protected runtime configuration |
 | `STAAN_API_URL` | Staan HTTPS endpoint without credentials/query; UNCONFIRMED trial contract. | empty | test: ignored; live/production: required when staan | no | Set in protected runtime configuration |
 | `SEARCH_MIN_INTERVAL_SECONDS` | Minimum seconds between API request starts; sequential, finite and at least 0. | 1.1 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
-| `SEARCH_BREAKER_THRESHOLD` | Consecutive API refusals (any HTTP 4xx or a Mojeek error status) before cooldown; at least 1. | 3 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
+| `SEARCH_BREAKER_THRESHOLD` | Consecutive audits with an API refusal (any HTTP 4xx, a Mojeek error status or a Brave error body) before cooldown; at least 1. | 3 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARCH_BREAKER_COOLDOWN_SECONDS` | API breaker cooldown seconds; finite, at least 0; Retry-After can extend to 24 h. | 900 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARCH_MONTHLY_CAP` | Requests per provider per UTC month; persisted; at least 0, with 0 forbidding searches. | 1000 | test: ignored; live/production: default sufficient | no | Set in protected runtime configuration |
 | `SEARXNG_URL` | Local/Tilt search endpoint; Compose overrides to internal service. | http://127.0.0.1:2202 | test: ignored; live/production: required when searxng | no | Bundled search; local runner derives an empty URL from KARAKUTU_SEARCH_PORT and rejects loopback port mismatches |
@@ -345,7 +345,9 @@ upstream text, endpoints, queries or credentials.
 API requests are serialized per provider instance, starting at least
 `SEARCH_MIN_INTERVAL_SECONDS` apart. Three consecutive refusals by default open
 the breaker for 900 seconds, extended by numeric 429 `Retry-After` up to 24 hours.
-Any HTTP 4xx or a Mojeek error status is a refusal. No refused request is retried.
+Each audit counts once per streak, however many of its queries are refused.
+Any HTTP 4xx, a Mojeek error status or a Brave error body is a refusal. No refused
+request is retried.
 A 4xx other than 401, 403 or 429 rejects only that query, but still counts toward
 the breaker. Every other failure, including an open breaker or a reached cap, stops
 all later queries in that audit; the cited-outlet lookup shares this memory. Monthly quota

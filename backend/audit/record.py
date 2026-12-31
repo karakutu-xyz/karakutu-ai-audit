@@ -129,7 +129,7 @@ class Evidence(FixedObject):
 
 
 class Error(FixedObject):
-    code: Literal["audit_failed", "interrupted", "cancelled"]
+    code: Literal["audit_failed", "interrupted", "cancelled", "archive_text_missing"]
     message: str
 
 

@@ -180,7 +180,8 @@
           "enum": [
             "audit_failed",
             "interrupted",
-            "cancelled"
+            "cancelled",
+            "archive_text_missing"
           ],
           "title": "Code",
           "type": "string"
