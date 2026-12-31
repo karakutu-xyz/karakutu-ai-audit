@@ -84,7 +84,12 @@ export function ArticleDetailPage({ articleRef }: { articleRef: string }) {
       };
       setData({
         ...article, retry: null, needs_human_check: result.needs_human_check,
-        needs_human_check_reasons: [], latest_run_id: accepted.id,
+        needs_human_check_reasons: [],
+        earlier_alert: latest && article.needs_human_check
+          ? { run_id: latest.id, created_at: latest.created_at,
+              reasons: article.needs_human_check_reasons }
+          : article.earlier_alert,
+        latest_run_id: accepted.id,
         latest_run_status: history.status,
         latest_verdict: history.verdict, latest_run_at: history.created_at,
         status: pending(accepted.status) ? "in_progress"

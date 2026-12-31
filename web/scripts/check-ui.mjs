@@ -2910,6 +2910,26 @@ test("the article page names an earlier audit that still needs a person", () => 
   assert.ok(!page({ runs: latest("succeeded", "MOVED"), earlier_alert }).includes(line));
 });
 
+test("starting a new audit keeps the open alert of the audit before it", async () => {
+  const flagged = { id: "run_flagged", status: "succeeded", verdict: "INCONCLUSIVE",
+    created_at: "2026-01-02T10:01:00Z", finished_at: null, origin: "article",
+    category: "live", workflow_id: "wf_fictional", label: null, summary: fictionalStory() };
+  const harness = articleDetailHarness(fictionalArticle({ runs: [flagged], run_count: 1,
+    needs_human_check: true, needs_human_check_reasons: ["INCONCLUSIVE"],
+    earlier_alert: null }));
+  assert.ok(!harness.render().includes("An earlier audit"));
+  harness.start();
+  harness.requests[0].resolve({ verdict: null, needs_human_check: false, run: {
+    ...flagged, id: "run_next", status: "queued", verdict: null } });
+  await settle();
+  // The article itself has not been read again yet.
+  const html = harness.render();
+  assert.ok(html.includes("An earlier audit still needs a person."));
+  assert.ok(html.includes('href="/runs/run_flagged"'));
+  assert.ok(html.includes("No copy found and nothing ruled it out."));
+  harness.unmount();
+});
+
 test("only a step that ended the audit early is marked as deciding the verdict", () => {
   const { AuditSteps } = load(path.join(root, "features/steps/AuditSteps.tsx"));
   const steps = ["similarity", "photo_check", "source", "web_search"].map((name) => ({
