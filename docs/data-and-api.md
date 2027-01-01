@@ -786,7 +786,8 @@ names from its text) and only the count and ids of its answer, in both recording
 inputs stay lean. Exact model requests/messages, parsed output and usage are always
 retained. The review panel shows Step input beside exact system/user messages.
 Article text stays in the run request and exact model prompts, without extra copies
-in default step inputs, evidence or details, apart from those queries. No database migration or response
+in default step inputs, evidence or details, apart from those queries and the
+first 300 characters of a saved copy that starts with a block notice. No database migration or response
 schema change is needed; historical runs keep their saved shape. The portable audit
 record and computed run story continue reading output fields, not step input state.
 

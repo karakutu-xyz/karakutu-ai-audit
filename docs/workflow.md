@@ -553,7 +553,8 @@ the count and article ids.
 debugging; step inputs remain lean. The default is false. These private records exist for human review in the ignored local database. They are not log output. Network/SDK diagnostic logs are redacted; LangSmith tracing is explicitly disabled.
 
 The run's input stores the submitted audit request once. Article text is not repeated
-in step inputs, default evidence or details, apart from those queries. Exact model prompts remain in
+in step inputs, default evidence or details, apart from those queries and the
+first 300 characters of a saved copy that starts with a block notice. Exact model prompts remain in
 `model_calls`, making truncation and retry ladders visible. Neither recording mode
 changes computation or prompts. Historical cumulative inputs and full evidence
 remain readable without rewriting stored records or migrating the database. Error response bodies and secrets are deliberately excluded.

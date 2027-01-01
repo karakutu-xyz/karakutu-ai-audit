@@ -308,12 +308,12 @@ archive call; it is not a readiness gate or a periodic health probe.
 | --- | --- |
 | `disabled` | No archive base URL (also always in test mode). |
 | `unchecked` | Configured with no call outcome yet; offline wallet validation passed if configured. |
-| `ok` | The latest archive GET returned successful JSON. |
+| `ok` | The latest archive request returned successful JSON. |
 | `wallet_missing` | The configured wallet file does not exist. |
 | `wallet_unreadable` | Wallet cannot be opened or parsed into a private RSA key, including invalid inline JSON. |
 | `auth_unavailable` | Wallet loaded, but obtaining or refreshing the read token failed for another reason (for example an unexpected sign-in response). |
 | `unreachable` | Network failure, 5xx, invalid JSON or another unsuccessful HTTP response, including during sign-in. |
-| `rejected` | Archive GET returned 401/403 after the refresh/retry, refused it while refresh was cooling down, or sign-in returned 401/403 (for example a wallet that is not allowed). |
+| `rejected` | The archive returned 401/403 after the refresh/retry, refused a request while refresh was cooling down, refused one of the archive search step (which never refreshes the sign-in), or sign-in returned 401/403 (for example a wallet that is not allowed). |
 
 Wallet failures are checked offline at client creation and retried on calls.
 Valid keys and read tokens retain their existing process-local caches; restart to

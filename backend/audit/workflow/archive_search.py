@@ -210,7 +210,7 @@ async def find_reports(article, saved, client, ev, cache, body):
         return
     rows = await search(client, body, ev)
     ev.reports_search = 'failed' if rows is None else 'done'
-    headlines = [article.title, *(v.title for v in saved.versions)] if saved else [article.title]
+    headlines = [article.title, *([saved.title, *(v.title for v in saved.versions)] if saved else [])]
     # A report has its own headline; the article's own headline elsewhere is a republication.
     own_titles = {rules.normalize(title) for title in headlines}
     seen = set()

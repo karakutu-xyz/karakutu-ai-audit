@@ -166,10 +166,12 @@ def hit(id=2, host='other', outlet='Lantern', title='Invented report'):
 
 
 async def test_copy_fallback_filter_and_read_once():
-    client = Archive([[hit(2, 'original'), hit(3, outlet='Original')], [hit()], [hit()]],
-                     {2: WORDS})
+    same_host = hit(3, 'original').model_copy(
+        update={'link': 'https://www.original.example.invalid/another-page'})
+    client = Archive([[same_host, hit(4, outlet='Original')], [hit()], [hit()]],
+                     {2: WORDS, 3: WORDS, 4: WORDS})
     ev = await step.run(ARTICLE, client=client)
-    assert len(ev.copies) == 1 and ev.copies[0].shared_words == 1
+    assert [c.url for c in ev.copies] == [hit().link] and ev.copies[0].shared_words == 1
     assert [key for body in client.bodies for key in body if key in ('title', 'news_text')] == [
         'news_text', 'title']
     assert client.reads.count(2) == 1
@@ -181,6 +183,12 @@ async def test_a_republication_under_the_same_headline_is_a_copy_and_no_report()
     assert len(ev.copies) == 1 and not ev.reports and not ev.clear_signs
     report = await step.run(ARTICLE, client=Archive([[again], [hit()]], {2: f'{TITLE}. {WORDS}'}))
     assert len(report.reports) == 1
+
+    renamed = f'{TITLE} in spring'
+    client = Archive([[again], [hit(title=renamed)]], {2: f'{renamed}. {WORDS}'})
+    client.get_article_by_url = lambda url, **kwargs: answer(ArticleRecord(
+        id=1, url=url, title=renamed, news_text=WORDS))
+    assert not (await step.run(ARTICLE, client=client)).reports
 
 
 async def test_the_step_waits_once_at_the_archives_limit_and_keeps_the_sign_in(monkeypatch):
@@ -235,8 +243,8 @@ async def test_failed_first_search_never_becomes_nothing_found():
 
 async def test_quoted_old_headline_same_outlet_and_own_skipped():
     earlier = 'Council quietly opens an unusual reservoir'
-    client = Archive([[], [], [hit(1, title=earlier), hit(
-        2, outlet='Original', title=f'Access to "{earlier}" was blocked')]])
+    blocked = f'Access to "{earlier}" was blocked'
+    client = Archive([[], [], [hit(1, title=blocked), hit(2, outlet='Original', title=blocked)]])
 
     async def by_url(url, **kwargs):
         return ArticleRecord(id=1, url=url, versions=[
@@ -393,15 +401,18 @@ def test_text_notice_quote_reaches_past_long_punctuation():
     assert len(hit['quote']) <= 300
 
 
-def test_evidence_keeps_search_summary_even_in_full_recording():
+@pytest.mark.parametrize('full', [False, True])
+def test_evidence_keeps_only_a_summary_of_a_search_in_both_recording_modes(full):
     from audit.evidence import archive_output, record_full_evidence
-    token = record_full_evidence.set(True)
+    token = record_full_evidence.set(full)
     try:
-        output = archive_output('/search', {'hits': [{'_source': {'id': 7}}]})
+        output = archive_output('/search', {'hits': [{'_source': {
+            'id': 7, 'title': 'Private invented headline', 'news_text': 'Private invented text'}}]})
     finally:
         record_full_evidence.reset(token)
     assert output['summary']['answers'] == 1
     assert output['summary']['ids'] == [7]
+    assert 'rivate' not in str(output)
 
 
 @pytest.mark.parametrize('status', [200, 404, None])
