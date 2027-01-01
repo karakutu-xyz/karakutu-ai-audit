@@ -3,10 +3,11 @@ import asyncio
 import hashlib
 import json
 import time
+from datetime import date, timedelta
 
 from audit.db import normalized_url
 from audit.domain import (
-    AuditRequest, AuditResponse, Classification, GeographicScope,
+    Article, AuditRequest, AuditResponse, Classification, GeographicScope,
     StageName, StageOutcome, StageResult, Verdict,
 )
 from audit.engine import NAMES, dump
@@ -25,20 +26,25 @@ COPY_URL = "https://publisher.example.invalid/demo/copy"
 OTHER_URL = "https://other.example.invalid/demo/copy"
 
 
-def archive_evidence(*, signs: bool) -> archive_search.ArchiveSearchEvidence:
+def archive_evidence(*, signs: bool, published=None) -> archive_search.ArchiveSearchEvidence:
     """An invented archive answer: two clear signs and two copies, or nothing found."""
+    first = published.date() if published else date(2024, 5, 1)
+
+    def day(later):
+        return (first + timedelta(days=later)).isoformat()
+
     found = archive_search.ArchiveSearchEvidence(
         available=True, saved_copy_read=True, copies_search="done", reports_search="done")
     if signs:
         found.notice = archive_search.Notice(
-            where="text", check_date="2024-05-03",
+            where="text", check_date=day(3),
             quote="Access to this fictional article was blocked by an invented decision.")
         found.reports = [archive_search.Report(
             url="https://report.example.invalid/demo/block", newspaper="Fictional Lantern",
-            title="Access blocked to an invented report", publish_date="2024-05-04")]
+            title="Access blocked to an invented report", publish_date=day(4))]
         found.copies = [archive_search.Copy(
             url=f"https://{host}.example.invalid/demo/story", newspaper=outlet,
-            title="The same invented story, told elsewhere", publish_date="2024-05-02",
+            title="The same invented story, told elsewhere", publish_date=day(1),
             shared_words=share, online_at_last_check=online)
             for host, outlet, share, online in (
                 ("copy", "Fictional Harbour", 0.81, True),
@@ -102,7 +108,7 @@ class DemoEngine:
                    else {'article': dump(article_ref(request.removed_article))})
             result = (
                 _skipped(StageName(name), f"{DEMO_NOTE} The article was found at a simulated new address")
-                if stopped else self._result(name, verdict, classification)
+                if stopped else self._result(name, verdict, classification, request.removed_article)
             )
             if name == "relevance" and not stopped:
                 prompt = (prompts or {}).get("relevance", relevance.PLACEHOLDER_RELEVANCE_PROMPT)
@@ -152,7 +158,8 @@ class DemoEngine:
         findings = f"{DEMO_NOTE} {findings} These are simulated results, not real evidence."
         if verdict == Verdict.POSSIBLE_CENSORSHIP:
             article = request.removed_article
-            note = archive_search.findings(archive_evidence(signs=True), article.model_copy(
+            note = archive_search.findings(archive_evidence(
+                signs=True, published=article.published_at), article.model_copy(
                 update={'url': normalized_url(article.url)}))
             findings = f"{note} {findings}"
         response = AuditResponse(
@@ -171,7 +178,8 @@ class DemoEngine:
         }
 
     @staticmethod
-    def _result(name: str, verdict: Verdict, classification: Classification) -> StageResult:
+    def _result(name: str, verdict: Verdict, classification: Classification,
+                article: Article) -> StageResult:
         outcome = StageOutcome.INCONCLUSIVE
         details = {"demo": True}
         if name == "classification":
@@ -187,7 +195,8 @@ class DemoEngine:
                             "new_in_old": 1.0 if moved else None})
             outcome = StageOutcome.PASS if moved else StageOutcome.INCONCLUSIVE
         elif name == "archive_search":
-            ev = archive_evidence(signs=verdict == Verdict.POSSIBLE_CENSORSHIP)
+            ev = archive_evidence(signs=verdict == Verdict.POSSIBLE_CENSORSHIP,
+                                  published=article.published_at)
             return StageResult(stage=StageName.ARCHIVE_SEARCH,
                                outcome=(StageOutcome.PASS if ev.clear_signs
                                         else StageOutcome.INCONCLUSIVE),

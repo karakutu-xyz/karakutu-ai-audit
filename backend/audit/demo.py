@@ -473,7 +473,7 @@ def _execute(article: Article, mode: str, prompt_texts: dict[str, str]):
             hits_searched=len(sim.hits), archive_candidates=len(sim.hits),
             live_pages_read=len(sim.fetched.live), reasoning=sim.reason)
         return t, _response(t, web, short=StageName.SIMILARITY)
-    archive = archive_evidence(signs=mode == 'censorship')
+    archive = archive_evidence(signs=mode == 'censorship', published=t.article.published_at)
     t.add(StageResult(stage=StageName.ARCHIVE_SEARCH,
                       outcome=(StageOutcome.PASS if archive.clear_signs
                                else StageOutcome.INCONCLUSIVE),
