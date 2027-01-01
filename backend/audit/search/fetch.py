@@ -545,7 +545,7 @@ async def _fetch_one(client: httpx.AsyncClient, hit: SearchResult) -> object:
                                    reason="non-article URL (PDF/image/archive), not a news page")
 
     # SSRF guard. URLs reaching here can come straight from the caller (the step-4 premise
-    # probe fetches `removed_article.url`, and step 4 fetches links parsed out of the
+    # probe fetches `removed_article.url`, and the source step fetches links parsed out of the
     # caller's `content`), and the per-URL outcome is reported back — so an unguarded fetch
     # makes this endpoint an internal-network probe oracle. Unreadable, never `dead`: a
     # blocked URL is evidence of nothing, and must never reach the censorship flag.

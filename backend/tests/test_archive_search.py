@@ -181,7 +181,8 @@ async def test_a_republication_under_the_same_headline_is_a_copy_and_no_report()
     again = hit(title=TITLE)
     ev = await step.run(ARTICLE, client=Archive([[again], [again]], {2: f'{TITLE}. {WORDS}'}))
     assert len(ev.copies) == 1 and not ev.reports and not ev.clear_signs
-    report = await step.run(ARTICLE, client=Archive([[again], [hit()]], {2: f'{TITLE}. {WORDS}'}))
+    report = await step.run(ARTICLE, client=Archive(
+        [[again], [hit(5, 'third')]], {2: WORDS, 5: f'{TITLE}. It was blocked.'}))
     assert len(report.reports) == 1
 
     renamed = f'{TITLE} in spring'
@@ -189,6 +190,23 @@ async def test_a_republication_under_the_same_headline_is_a_copy_and_no_report()
     client.get_article_by_url = lambda url, **kwargs: answer(ArticleRecord(
         id=1, url=url, title=renamed, news_text=WORDS))
     assert not (await step.run(ARTICLE, client=client)).reports
+
+
+@pytest.mark.parametrize('listed_as_copy', [True, False])
+async def test_a_republication_is_no_report_when_the_saved_versions_cannot_be_read(listed_as_copy):
+    renamed = f'{TITLE} in spring'
+    page = hit(title=renamed)
+
+    class VersionsFail(Archive):
+        async def get_article_by_url(self, url, **kwargs):
+            return ArticleRecord(id=1, url=url, title='' if listed_as_copy else renamed)
+
+        async def get_article(self, id, **kwargs):
+            return None if id == 1 else await super().get_article(id)
+
+    answers = [[page], [page]] if listed_as_copy else [[], [], [page]]
+    ev = await step.run(ARTICLE, client=VersionsFail(answers, {2: f'{renamed}. {WORDS}'}))
+    assert len(ev.copies) == listed_as_copy and not ev.reports and not ev.saved_copy_read
 
 
 async def test_the_step_waits_once_at_the_archives_limit_and_keeps_the_sign_in(monkeypatch):

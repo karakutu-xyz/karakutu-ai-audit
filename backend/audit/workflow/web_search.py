@@ -1,9 +1,9 @@
-"""Step 5 — the web-evidence stage.
+"""The web-evidence stage.
 
 Search exact phrases (removed-address, headline, key sentence) within the audit's
 shared three-query budget, fetch
 the leads, and report what each fetched page is. Earlier steps hand over what they already found and fetched (archive similarity
-candidates from step 2, cited-source leads from step 4): those leads head the candidate
+candidates from the similarity step, cited-source leads from the source step): those leads head the candidate
 list and nothing already fetched is fetched again. This module NEVER decides a verdict —
 it reports evidence and `pipeline._decide` alone turns that into a verdict. Reading order
 below: models → agent builder → run orchestration → prompt/grounding helpers.
@@ -110,7 +110,7 @@ class WebSearchEvidence(BaseModel):
     ever authoring a censorship claim.
     """
     # The audit-premise probe: is the "removed" article simply live at its OWN URL, with
-    # its text measurably intact? Populated by the PIPELINE from step 4's probe (the source
+    # its text measurably intact? Populated by the PIPELINE from the source step's probe (the source
     # stage fetches and measures the removed URL); THIS STAGE NEVER SETS THEM. When the
     # premise fails the pipeline skips this stage altogether, so every other field stays
     # empty. A URL the archive reports as removed can still answer 200 with the article intact.

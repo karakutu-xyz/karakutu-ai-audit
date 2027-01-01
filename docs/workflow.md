@@ -233,7 +233,7 @@ Open a run from the Runs ledger (`/runs/<id>`). The page puts the saved predicti
 
 Each step writes one or two plain sentences about what it found (`backend/audit/workflow/sentences.py`); no rule, prompt or later step reads them, except that a step counts as failed when its text starts with `This step did not finish`. The exact facts and numbers are in the step's `details`. Runs saved before this change keep their older, more technical text.
 
-Each step row shows its recorded explanation. **Evidence** opens its pages, quotes and counts; **Prompts and raw data** opens the exact messages of each model call, the step's result and input, its fetch/search/archive requests and the full model calls. **Verdict decided here** marks a step that ended the audit early; after a full audit no step is marked, because the verdict weighs all of them. **Article and records** shows the submitted text, with the exact run input and output on demand. **Saved workflow** opens the run's preserved definition, not the currently configured workflow. These are presentation changes only; stored runs and verdict rules are unchanged.
+Each step row shows its recorded explanation. **Evidence** opens its pages, quotes and counts; **Prompts and raw data** opens the exact messages of each model call, the step's result and input, its fetch/search/archive requests and the full model calls. **Verdict decided here** marks a step that ended the audit early; after a full audit no step is marked, because the verdict follows from several steps together (never from the archive search). **Article and records** shows the submitted text, with the exact run input and output on demand. **Saved workflow** opens the run's preserved definition, not the currently configured workflow. These are presentation changes only; stored runs and verdict rules are unchanged.
 
 ## Run lifecycle and operator controls
 
@@ -607,7 +607,8 @@ The third step asks the archive, before any web search, three plain questions:
 1. Does a saved version of the article start with a block notice? News about somebody
    else's block does not count.
 2. Does a report of a block quote one of the article's headlines (at least five words)? A
-   text with the article's own headline is a republication, not a report.
+   text with the article's own headline, or one listed as a copy, is a republication, not a
+   report.
 3. Did another outlet publish the same story? A search with the first sentence comes first,
    then one with the headline when no copy was found. A copy must share at least 55% of the
    article's distinctive words; an article with fewer than 20 of them is not compared.

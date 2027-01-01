@@ -1,4 +1,4 @@
-"""Step 4 — related removals: did OTHER articles on the same subject vanish from the archive
+"""Related removals: did OTHER articles on the same subject vanish from the archive
 within ±WINDOW_DAYS of this one?
 
 Why (operator's rule): an article can be individually out of scope — a sports note, a routine
@@ -154,8 +154,8 @@ class RelatedRemovalsEvidence(BaseModel):
     model_confirmed: bool = False
     model_failed: bool = False
     flag: bool = False
-    kept_in_scope: bool = False              # set by the pipeline: step 3 said out of scope, the flag kept it
-    # Set by the pipeline: step 3 said out of scope, but this check could not run.
+    kept_in_scope: bool = False              # set by the pipeline: relevance said out of scope, the flag kept it
+    # Set by the pipeline: relevance said out of scope, but this check could not run.
     kept_unchecked: bool = False
 
 

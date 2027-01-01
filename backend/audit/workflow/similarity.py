@@ -17,7 +17,7 @@ the live text. Every rewrite must stay at the requested page or a same-article U
 Archive similarity scores never establish this signal, and an unknown date gap cannot qualify.
 In-scope audits leave
 partial fits and rewrites to web search's model and calibrated tiers. Everything fetched
-here is handed to step 6 (`fetched`, `hits`) so no URL is fetched twice and the archive-dead suppression rule still applies there
+here is handed to the web search (`fetched`, `hits`) so no URL is fetched twice and the archive-dead suppression rule still applies there
 (archive candidates keep `source="archive"`).
 
 Degrades: no wallet / unarchived URL / archive down => `available=False`, no candidates.
@@ -83,8 +83,8 @@ class SimilarityEvidence(BaseModel):
     relocation_old_in_new: Optional[float] = None
     relocation_new_in_old: Optional[float] = None
     rewrite: Optional[SimilarCandidate] = None
-    hits: List[SearchResult] = Field(default_factory=list)      # archive leads for step 5
-    fetched: FetchOutcome = Field(default_factory=FetchOutcome)  # handed to step 5, never re-fetched
+    hits: List[SearchResult] = Field(default_factory=list)      # archive leads for the web search
+    fetched: FetchOutcome = Field(default_factory=FetchOutcome)  # handed to the web search, never re-fetched
 
 
 async def run(removed: Article, *, client: Optional[KarakutuClient] = None) -> SimilarityEvidence:

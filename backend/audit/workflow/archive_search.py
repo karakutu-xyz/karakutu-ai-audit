@@ -78,8 +78,8 @@ async def run(removed: Article, *, client) -> ArchiveSearchEvidence:
         ev.reason = 'archive_off'
         return ev
     ev.available = True
-    saved = await saved_copy(removed, client)
-    texts = saved_texts(saved) if saved else []
+    saved, versions_read = await saved_copy(removed, client)
+    texts = saved_texts(saved) if versions_read else []
     ev.saved_copy_read = bool(texts)
     notice = rules.block_notice(texts)
     ev.notice = Notice(**notice) if notice else None
@@ -113,11 +113,12 @@ async def read_article(client, article_id):
 
 
 async def saved_copy(article, client):
-    """Read the original article and its saved versions."""
+    """The archive's record of the article, and whether its saved versions were read."""
     found = await read(client.get_article_by_url, article.url)
     if not found or not same_article_variant(article.url, found.url):
-        return None
-    return await read_article(client, found.id)
+        return None, False
+    full = await read_article(client, found.id)
+    return full or found, full is not None
 
 
 def saved_texts(record):
@@ -211,11 +212,12 @@ async def find_reports(article, saved, client, ev, cache, body):
     rows = await search(client, body, ev)
     ev.reports_search = 'failed' if rows is None else 'done'
     headlines = [article.title, *([saved.title, *(v.title for v in saved.versions)] if saved else [])]
-    # A report has its own headline; the article's own headline elsewhere is a republication.
+    # A republication is no report: it carries the article's own headline or is listed as a copy.
     own_titles = {rules.normalize(title) for title in headlines}
+    copied = {copy.url for copy in ev.copies}
     seen = set()
     for hit in [h for h in rows or [] if not own_article(h, article, saved)
-                and rules.normalize(h.title) not in own_titles][:5]:
+                and h.link not in copied and rules.normalize(h.title) not in own_titles][:5]:
         if hit.id in seen:
             continue
         seen.add(hit.id)
