@@ -747,7 +747,8 @@ dropped, and the next detail read fetches again.
 
 Both run detail/export and article run history compute `summary` on read, never
 persist it. `RunStory` contains verdict, fixed verdict label/headline, up to three
-short factual flag sentences, step lines, failed/skipped titles and a human-review
+short factual sentences (first a clear sign of a block from the archive search, then the
+flags), step lines, failed/skipped titles and a human-review
 note. Step names, titles and order come from the workflow saved with the run; a
 recorded step it does not name follows with a readable name, and a workflow without a
 step list leaves just the recorded steps. Long findings are available separately and
@@ -759,7 +760,7 @@ the audit-failed story. Every substantive verdict says: "This is not a finding o
 censorship; a person decides." Failed/in-progress stories have no review note.
 Cancelled runs have verdict label "Stopped by a person" and headline "A person
 stopped this audit before it finished. This is not a result." Their verdict and
-human-review note are null, with no flag sentences. Reached steps retain their
+human-review note are null, with no such sentences. Reached steps retain their
 recorded status, except a failed step with `output.details.error_type` equal to
 `CancelledError`: its story status is `stopped`, with neutral UI label "Stopped",
 and it is omitted from `failed_steps`. Exact stored step records remain unchanged.

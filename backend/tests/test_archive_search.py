@@ -570,3 +570,44 @@ def test_every_step_line_fits_the_record():
 async def test_same_unread_text_counts_once_in_each_part():
     ev = await step.run(ARTICLE, client=Archive([[hit()], [hit()], [hit()]]))
     assert ev.copies_unread == ev.reports_unread == 1
+
+
+@pytest.mark.parametrize('details,sentences_shown', [
+    ({}, []),
+    ({'copies': [{'url': 'https://copy.example.invalid/1'}]}, []),
+    ({'notice': {'quote': 'Private invented notice'}},
+     ['Clear sign of a block: a saved copy carries a block notice.']),
+    ({'notice': {'quote': 'Private invented notice'}, 'reports': [{}, {}]},
+     ['Clear signs of a block: a saved copy carries a block notice, '
+      'and a block report quotes the headline.']),
+])
+def test_a_clear_sign_is_one_line_at_the_top_of_the_result(details, sentences_shown):
+    from audit.provenance import STEPS
+    from audit.run_summary import summarize_run
+    run = {'status': 'succeeded', 'verdict': 'INCONCLUSIVE', 'steps': [
+        {'name': 'archive_search', 'status': 'completed', 'output': {'details': details}}]}
+    assert summarize_run(run, STEPS)['sentences'] == sentences_shown
+
+
+def test_the_run_and_the_article_both_show_the_line_for_a_clear_sign(tmp_path):
+    from audit.api import create_app
+    from audit.config import Settings
+    from audit.demo_engine import DemoEngine
+    from fastapi.testclient import TestClient
+    line = ('Clear signs of a block: a saved copy carries a block notice, '
+            'and a block report quotes the headline.')
+    with TestClient(create_app(Settings(mode='test', data_dir=tmp_path),
+                               DemoEngine(step_delay=0))) as client:
+        shown = {True: 0, False: 0}
+        for listed in client.get('/api/runs', params={'limit': 100}).json()['items']:
+            run = client.get(f"/api/runs/{listed['id']}/details").json()
+            found = next((s['output']['details'] or {} for s in run['steps']
+                          if s['name'] == 'archive_search'), {})
+            signs = bool(found.get('notice') or found.get('reports'))
+            shown[signs] += 1
+            assert (line in run['summary']['sentences']) == signs
+            if run['article_ref']:
+                history = client.get(f"/api/articles/{run['article_ref']}").json()['runs']
+                story = next(r for r in history if r['id'] == run['id'])
+                assert story['summary']['sentences'] == run['summary']['sentences']
+        assert shown[True] and shown[False]

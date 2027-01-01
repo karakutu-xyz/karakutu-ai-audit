@@ -17,6 +17,16 @@ FLAG_TEXT = {
 }
 
 
+def block_signs(run: dict) -> list[str]:
+    """One line for the clear signs of a block that the archive search found."""
+    step = next((s for s in run.get("steps") or [] if s["name"] == "archive_search"), {})
+    details = (step.get("output") or {}).get("details") or {}
+    signs = (["a saved copy carries a block notice"] if details.get("notice") else []) + (
+        ["a block report quotes the headline"] if details.get("reports") else [])
+    lead = "Clear signs" if len(signs) == 2 else "Clear sign"
+    return [f"{lead} of a block: {', and '.join(signs)}."] if signs else []
+
+
 def summarize_run(run: dict, workflow_steps: list[dict]) -> dict:
     """`workflow_steps` is the step list saved with the run's own workflow."""
     active = run["status"] in {"queued", "running"}
@@ -66,7 +76,8 @@ def summarize_run(run: dict, workflow_steps: list[dict]) -> dict:
                       "outcome": outcome, "line": line or None})
     flags = (run.get("output") or {}).get("flags", [])
     return {"verdict": verdict, "verdict_label": label, "headline": headline,
-            "sentences": [] if cancelled else [text for flag, text in FLAG_TEXT.items() if flag in flags],
+            "sentences": [] if cancelled else [
+                *block_signs(run), *(text for flag, text in FLAG_TEXT.items() if flag in flags)],
             "steps": steps, "failed_steps": [s["title"] for s in steps if s["status"] == "failed"],
             "skipped_steps": [s["title"] for s in steps if s["status"] == "skipped"],
             "human_review_note": None if active or cancelled or verdict == "AUDIT_FAILED" else

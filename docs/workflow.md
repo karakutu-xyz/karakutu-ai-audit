@@ -606,8 +606,9 @@ The third step asks the archive, before any web search, three plain questions:
    then one with the headline when no copy was found. A copy must share at least 55% of the
    article's distinctive words; an article with fewer than 20 of them is not compared.
 
-The first two are clear signs of a block. They lead the result text with their link; in a
-failed audit the failure stays first. Copies appear only in the step.
+The first two are clear signs of a block. One line at the top of the result names them, and
+they lead the written result with their link; in a failed audit the failure stays first there.
+Copies appear only in the step.
 
 This is evidence only. A copy never counts against censorship, no sign never means not
 blocked, and a failed search is never "nothing found": failed searches and unread texts are
