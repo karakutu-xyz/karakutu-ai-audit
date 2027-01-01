@@ -213,11 +213,15 @@ async def find_reports(article, saved, client, ev, cache, body):
     ev.reports_search = 'failed' if rows is None else 'done'
     headlines = [article.title, *([saved.title, *(v.title for v in saved.versions)] if saved else [])]
     # A republication is no report: it carries the article's own headline or is listed as a copy.
-    own_titles = {rules.normalize(title) for title in headlines}
-    copied = {copy.url for copy in ev.copies}
+    own_titles = {rules.normalize(title) for title in headlines} - {''}
+
+    def republished(row):
+        return (rules.normalize(row.title) in own_titles
+                or any(same_article_variant(copy.url, row.link) for copy in ev.copies))
+
     seen = set()
     for hit in [h for h in rows or [] if not own_article(h, article, saved)
-                and h.link not in copied and rules.normalize(h.title) not in own_titles][:5]:
+                and not republished(h)][:5]:
         if hit.id in seen:
             continue
         seen.add(hit.id)

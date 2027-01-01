@@ -447,7 +447,7 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             Verdict.INCONCLUSIVE,
             f"The candidate list contained {candidate_counts(web)}, but all {web.unreadable_count} "
             "were non-article files (PDFs, sitemaps), bot-blocked, or unreachable — no readable "
-            "news page came back, so the story was never actually searched for. This is a "
+            "news page came back, so the web search could not check the story. This is a "
             "SEARCH-QUALITY failure, not evidence about the removed article. "
             "No inference of censorship.",
         )

@@ -179,6 +179,7 @@ async def test_copy_fallback_filter_and_read_once():
 
 async def test_a_republication_under_the_same_headline_is_a_copy_and_no_report():
     again = hit(title=TITLE)
+    assert not (await step.run(ARTICLE, client=Archive([[], [], [again]], {2: f'{TITLE}. {WORDS}'}))).reports
     ev = await step.run(ARTICLE, client=Archive([[again], [again]], {2: f'{TITLE}. {WORDS}'}))
     assert len(ev.copies) == 1 and not ev.reports and not ev.clear_signs
     report = await step.run(ARTICLE, client=Archive(
@@ -204,7 +205,8 @@ async def test_a_republication_is_no_report_when_the_saved_versions_cannot_be_re
         async def get_article(self, id, **kwargs):
             return None if id == 1 else await super().get_article(id)
 
-    answers = [[page], [page]] if listed_as_copy else [[], [], [page]]
+    same_page = page.model_copy(update={'link': page.link + '?utm_source=feed'})
+    answers = [[page], [same_page]] if listed_as_copy else [[], [], [page]]
     ev = await step.run(ARTICLE, client=VersionsFail(answers, {2: f'{renamed}. {WORDS}'}))
     assert len(ev.copies) == listed_as_copy and not ev.reports and not ev.saved_copy_read
 
@@ -273,6 +275,12 @@ async def test_quoted_old_headline_same_outlet_and_own_skipped():
     assert [r.newspaper for r in ev.reports] == ['Original']
     assert 'Clear sign' in sentences.archive_search(ev)
     assert 'does not change the result' in step.findings(ev, ARTICLE)
+
+
+async def test_a_report_without_its_own_title_still_counts():
+    ev = await step.run(ARTICLE, client=Archive(
+        [[], [], [hit(title='')]], {2: f'Access to "{TITLE}" was blocked.'}))
+    assert len(ev.reports) == 1
 
 
 async def test_a_report_without_the_headline_is_no_sign():
