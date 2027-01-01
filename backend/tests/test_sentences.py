@@ -211,7 +211,7 @@ CASES = [
      "The web was not searched, because web search is switched off. 2 pages were read; none was "
      "confirmed as the same story."),
     (sentences.web_search, searched(search_queries_failed=3),
-     "The web search failed. There was no readable page, so it is not known whether the story "
+     "The web search failed. No web page could be read, so it is not known whether the story "
      "is still online."),
     (sentences.web_search, searched(matches=[HIT]),
      "The same story is still online on another page."),
@@ -219,7 +219,8 @@ CASES = [
      "The same story is still online on 2 other pages; 1 page that may have told the same story "
      "is gone."),
     (sentences.web_search, searched(live_pages_read=1, dead_same_story=[GONE, GONE]),
-     "No readable copy of the story found; 2 pages that may have told the same story are gone."),
+     "The web search found no readable copy of the story; 2 pages that may have told the same "
+     "story are gone."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.6,
                                     relocation_covers_key_facts=False),
      "The same publisher has this story at another address; that page holds 60% of the original "

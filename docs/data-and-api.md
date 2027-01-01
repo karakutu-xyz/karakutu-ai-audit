@@ -814,8 +814,8 @@ stay unchanged; absent new counts are not inferred as web hits in the UI.
 Demo counts describe simulated queries, never real network calls.
 
 When web search is disabled and the web-search step runs (it is skipped when the
-removed URL is live or the article is of low interest), the verdict's findings and the step's
-`details.reasoning` start with
+removed URL is live or the article is of low interest), the verdict's findings (after any
+clear sign from the archive search) and the step's `details.reasoning` start with
 "Web search is disabled, so the web was not searched. Only similar-article leads (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
