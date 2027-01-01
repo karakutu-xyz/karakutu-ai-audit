@@ -73,6 +73,9 @@ def test_notices_all_versions_and_bounds(where):
      'kararı nedeniyle erişim engeli getirilmiştir.', True),
     ('İçerik kaldırma Hakimlik/Mahkeme Adı: Örnekşehir', True),
     ('Mahkeme kararıyla iki internet sitesine erişim engeli getirildi.', False),
+    ('Mahkeme kararıyla 23 habere erişim engeli getirildi.', False),
+    ('Mahkeme tarafından 108 içeriğe erişim engeli getirildi.', False),
+    ('Mahkeme kararıyla haberlere erişim engeli getirildi.', False),
     ('Yirmi hesaba mahkeme kararıyla erişim engeli getirildi.', False),
     ('Uydurma gazetenin haberine Örnekşehir 3. Sulh Ceza Hakimliği kararıyla '
      'erişim engeli getirildi.', False),
@@ -172,6 +175,49 @@ async def test_copy_fallback_filter_and_read_once():
     assert client.reads.count(2) == 1
 
 
+async def test_a_republication_under_the_same_headline_is_a_copy_and_no_report():
+    again = hit(title=TITLE)
+    ev = await step.run(ARTICLE, client=Archive([[again], [again]], {2: f'{TITLE}. {WORDS}'}))
+    assert len(ev.copies) == 1 and not ev.reports and not ev.clear_signs
+    report = await step.run(ARTICLE, client=Archive([[again], [hit()]], {2: f'{TITLE}. {WORDS}'}))
+    assert len(report.reports) == 1
+
+
+async def test_the_step_waits_once_at_the_archives_limit_and_keeps_the_sign_in(monkeypatch):
+    calls, waits = [], []
+
+    def refuse(request):
+        calls.append(request.url.path)
+        return httpx.Response(429 if request.url.path != '/search' else 401,
+                              headers={'Retry-After': '7'})
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    class SignIn:
+        forced = 0
+
+        async def get_token(self, force=False, **kwargs):
+            self.forced += force
+            return 'invented'
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr('audit.clients.karakutu.asyncio.sleep', sleep)
+    client = KarakutuClient('https://archive.example.invalid')
+    await client.http.aclose()
+    client.http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    client.auth = SignIn()
+    try:
+        ev = await step.run(ARTICLE, client=client)
+    finally:
+        await client.close()
+    assert calls.count('/articles') == 2 and waits == [7]
+    assert client.auth.forced == 0
+    assert ev.searches == ev.searches_failed == calls.count('/search') > 0
+
+
 async def test_first_copy_skips_headline_and_under_bar_does_not_count():
     client = Archive([[hit()], []], {2: WORDS})
     ev = await step.run(ARTICLE, client=client)
@@ -189,7 +235,8 @@ async def test_failed_first_search_never_becomes_nothing_found():
 
 async def test_quoted_old_headline_same_outlet_and_own_skipped():
     earlier = 'Council quietly opens an unusual reservoir'
-    client = Archive([[], [], [hit(1, title=earlier), hit(2, outlet='Original', title=earlier)]])
+    client = Archive([[], [], [hit(1, title=earlier), hit(
+        2, outlet='Original', title=f'Access to "{earlier}" was blocked')]])
 
     async def by_url(url, **kwargs):
         return ArticleRecord(id=1, url=url, versions=[

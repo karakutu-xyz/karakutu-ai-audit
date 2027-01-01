@@ -13,13 +13,15 @@ FOLD = str.maketrans(dict(zip(
 STOP = set(('bir bu ve ile icin gibi daha cok de da ki ne nasil olan olarak '
             'oldu sonra ise ama veya her yeni son ilk dedi iste mi mu haber haberi').split())
 # A notice replaces the article, so it starts the text: the court, or "this article" and then
-# the court. Between the court and the block only the decision may stand. News about somebody
-# else's block names that first ("20 accounts were blocked by court order") and is no notice.
+# the court. Between the court and the block only the decision and "this article" may stand.
+# News about somebody else's block names it ("20 accounts", "23 articles") and is no notice.
+THIS_ARTICLE = r'(bu )?(habere|haberimize|icerige|icerigimize)'
 NOTICE = re.compile(
-    r'^(t c )?(bu )?((haber|iceri[gk])\w* )?(([^\W\d_]+ ){1,2}(\d+ (\w*inci |\w*uncu )?)?(sulh|asliye) ceza )?'
+    rf'^(t c )?({THIS_ARTICLE} )?'
+    r'(([^\W\d_]+ ){1,2}(\d+ (\w*inci |\w*uncu )?)?(sulh|asliye) ceza )?'
     r'(hakimli[gk]\w*|mahkeme\w*|erisim saglayicilari birligi\w*)'
-    r'( (n?in|tarafindan|karar\w*|ile|ve|neden\w*|uyarinca|geregi\w*|tarih\w*|nolu|sayili|d|is|\d+'
-    r'|bu|haber\w*|iceri[gk]\w*))*'
+    r'( (n?in|tarafindan|karar\w*|ile|ve|neden\w*|uyarinca|geregi\w*|tarih\w*|nolu|sayili|d|is|\d+))*'
+    rf'((?<!\d) {THIS_ARTICLE})?'
     r' erisim engeli getiril(di|mis|mistir|mesine karar verildi)\b(?! (mi|degil\w*|de degil\w*)\b)'
     r'|^icerik kaldirma hakimlik mahkeme adi')
 
