@@ -816,7 +816,7 @@ Demo counts describe simulated queries, never real network calls.
 When web search is disabled and the web-search step runs (it is skipped when the
 removed URL is live or the article is of low interest), the verdict's findings and the step's
 `details.reasoning` start with
-"Web search is disabled, so the web was not searched. Only archive candidates (2)
+"Web search is disabled, so the web was not searched. Only similar-article leads (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
 "With web search disabled, only archive and cited-source leads could be checked, so
@@ -827,12 +827,12 @@ search quality failed. The step's own sentence says in plain words that the web 
 searched, that the search failed, or that part of it failed.
 
 The same two texts prefix total failure with "Web search failed: all
-3 search queries failed, so the web was not searched. Only archive candidates (2)
+3 search queries failed, so the web was not searched. Only similar-article leads (2)
 and cited-source leads (0) were available." Partial failure says "Web search was
 degraded: 1 of 3 search queries failed, so part of the web was not searched." When
 any query failed, an INCONCLUSIVE verdict adds "With search degraded, this
 inconclusive result may only mean the story could not be fully checked, not that it
-is absent." The verdict itself does not change. Page counts distinguish archive candidates, cited-source leads
+is absent." The verdict itself does not change. Page counts distinguish similar-article leads, cited-source leads
 and search hits. When the web-search model then fails as well, the step stays failed
 and the audit `AUDIT_FAILED`, but the step keeps these counts, its sentence says the
 search failed and the findings still carry the search note. A search answer without a `results` list counts as a

@@ -204,7 +204,7 @@ CASES = [
            "the search of its website failed"))],
 
     (sentences.web_search, searched(live_pages_read=2),
-     "No copy of the story found. 2 pages were read; none was confirmed as the same story."),
+     "The web search found no copy of the story. 2 pages were read; none was confirmed as the same story."),
     (sentences.web_search, searched(live_pages_read=1, search_queries_failed=1),
      "Part of the web search failed. 1 page was read; it was not confirmed as the same story."),
     (sentences.web_search, searched(live_pages_read=2, search_disabled=True),

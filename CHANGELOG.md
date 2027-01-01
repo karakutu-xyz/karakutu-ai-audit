@@ -9,6 +9,8 @@
   top of the result and leads the written result with its link; quotes and headlines stay
   in the step's private details. Its archive reads wait and ask once more when the
   archive's limit is reached.
+- Sentences about missing copies or results now say that they speak for the web search only,
+  because the archive search can have found something. No result changes.
 
 - **Verdict change:** the related-removals check counts a removal with the same headline at
   another newspaper. Before, it took such a removal for a duplicate, so an article that

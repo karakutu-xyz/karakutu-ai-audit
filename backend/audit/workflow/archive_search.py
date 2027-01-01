@@ -215,19 +215,21 @@ async def find_reports(article, saved, client, ev, cache, body):
     # A republication is no report: it carries the article's own headline or is listed as a copy.
     own_titles = {rules.normalize(title) for title in headlines} - {''}
 
-    def republished(row):
-        return (rules.normalize(row.title) in own_titles
+    def republished(row, title):
+        return (rules.normalize(title) in own_titles
                 or any(same_article_variant(copy.url, row.link) for copy in ev.copies))
 
     seen = set()
     for hit in [h for h in rows or [] if not own_article(h, article, saved)
-                and not republished(h)][:5]:
+                and not republished(h, h.title)][:5]:
         if hit.id in seen:
             continue
         seen.add(hit.id)
         record, text = await candidate(hit, client, cache, ev, 'reports')
         parts = [hit.title, hit.description, text]
         if record:
+            if republished(hit, record.title):
+                continue
             parts += [record.title, record.description]
         if rules.quotes_headline(headlines, parts):
             ev.reports.append(Report(**item_fields(hit)))

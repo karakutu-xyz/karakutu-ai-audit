@@ -176,7 +176,7 @@ def candidate_counts(web: WebSearchEvidence) -> str:
     if not (web.web_hits or web.archive_candidates or web.cited_source_leads) and web.hits_searched:
         return f"{web.hits_searched} candidate link(s)"
     return (
-        f"{web.archive_candidates} archive candidate(s), "
+        f"{web.archive_candidates} similar-article lead(s), "
         f"{web.cited_source_leads} cited-source lead(s) and {web.web_hits} search hit(s)"
     )
 
@@ -186,7 +186,7 @@ def search_failure_note(web: WebSearchEvidence) -> str:
     if web.search_disabled:
         return (
             "Web search is disabled, so the web was not searched. "
-            f"Only archive candidates ({web.archive_candidates}) and cited-source "
+            f"Only similar-article leads ({web.archive_candidates}) and cited-source "
             f"leads ({web.cited_source_leads}) were available. "
         )
     if not web.search_queries_failed:
@@ -195,7 +195,7 @@ def search_failure_note(web: WebSearchEvidence) -> str:
         return (
             f"Web search failed: all {web.search_queries} search queries failed, "
             "so the web was not searched. "
-            f"Only archive candidates ({web.archive_candidates}) and cited-source "
+            f"Only similar-article leads ({web.archive_candidates}) and cited-source "
             f"leads ({web.cited_source_leads}) were available. "
         )
     return (f"Web search was degraded: {web.search_queries_failed} of {web.search_queries} "

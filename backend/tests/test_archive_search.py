@@ -186,6 +186,13 @@ async def test_a_republication_under_the_same_headline_is_a_copy_and_no_report()
         [[again], [hit(5, 'third')]], {2: WORDS, 5: f'{TITLE}. It was blocked.'}))
     assert len(report.reports) == 1
 
+    class Titled(Archive):
+        async def get_article(self, id, **kwargs):
+            record = await super().get_article(id)
+            return record if id == 1 else record.model_copy(update={'title': TITLE})
+    untitled = Titled([[], [], [hit(title='')]], {2: 'An invented short text.'})
+    assert not (await step.run(ARTICLE, client=untitled)).reports
+
     renamed = f'{TITLE} in spring'
     client = Archive([[again], [hit(title=renamed)]], {2: f'{renamed}. {WORDS}'})
     client.get_article_by_url = lambda url, **kwargs: answer(ArticleRecord(

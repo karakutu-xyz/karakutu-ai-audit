@@ -405,8 +405,8 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         )
         return (
             Verdict.POSSIBLE_CENSORSHIP,
-            f"FLAGGED FOR HUMAN REVIEW (not a finding of censorship). No live copy of this "
-            f"story could be found, and {len(web.dead_same_story)} copy/copies that appear to "
+            f"FLAGGED FOR HUMAN REVIEW (not a finding of censorship). The web search "
+            f"found no live copy of this story, and {len(web.dead_same_story)} copy/copies that appear to "
             f"be the same story are unreachable: {dead}. A dead link is not proof of anything "
             f"on its own — a human auditor must establish what happened.",
         )
@@ -453,6 +453,6 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         )
     return (
         Verdict.INCONCLUSIVE,
-        f"There were no usable results at all ({candidate_counts(web)}), so the "
+        f"The web search had no usable results at all ({candidate_counts(web)}), so the "
         "story could not be checked against readable pages. No inference of censorship.",
     )
