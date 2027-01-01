@@ -124,7 +124,7 @@ def test_a_dead_copy_never_claims_what_a_search_that_did_not_run_found():
         verdict, findings = _decide(evidence)
         assert verdict is Verdict.POSSIBLE_CENSORSHIP
         assert "was not searched" in findings and "web search found" not in findings.lower()
-        assert "None of the web pages checked is a live copy" in findings
+        assert "The web search step confirmed no live copy" in findings
 
 
 def test_pages_read_but_none_matched_is_inconclusive_not_a_flag():

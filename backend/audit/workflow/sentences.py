@@ -196,7 +196,7 @@ def web_search(ev) -> str:
         text = ("The same story is still online on "
                 + ("another page" if len(ev.matches) == 1 else f"{len(ev.matches)} other pages"))
     elif ev.dead_same_story:
-        text = "" if note else "The web search found no readable copy of the story"
+        text = "" if note else "The web search confirmed no live copy of the story"
     elif ev.live_pages_read:
         text = "" if note else "The web search found no copy of the story. "
         text += ("1 page was read; it was not" if ev.live_pages_read == 1

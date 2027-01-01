@@ -219,7 +219,7 @@ CASES = [
      "The same story is still online on 2 other pages; 1 page that may have told the same story "
      "is gone."),
     (sentences.web_search, searched(live_pages_read=1, dead_same_story=[GONE, GONE]),
-     "The web search found no readable copy of the story; 2 pages that may have told the same "
+     "The web search confirmed no live copy of the story; 2 pages that may have told the same "
      "story are gone."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.6,
                                     relocation_covers_key_facts=False),
