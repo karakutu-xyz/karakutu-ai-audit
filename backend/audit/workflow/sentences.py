@@ -223,6 +223,13 @@ def readable_date(value) -> str:
 
 def archive_search(ev) -> str:
     """At most two sentences: signs of a block, then copies at other outlets."""
+    line = _archive_search(ev, name_report=True)
+    # The audit record cuts a longer line, and the end says what could not be read.
+    # The written result names the report in any case.
+    return line if len(line.encode()) <= 300 else _archive_search(ev, name_report=False)
+
+
+def _archive_search(ev, *, name_report) -> str:
     if ev.reason == 'archive_off':
         return 'Not searched: access to the archive is switched off.'
     signs = []
@@ -230,8 +237,8 @@ def archive_search(ev) -> str:
         signs.append('a saved copy carries a block notice')
     if len(ev.reports) == 1:
         report = ev.reports[0]
-        signs.append("a block report quotes the headline "
-                     f'({report.newspaper}, {readable_date(report.publish_date)})')
+        signs.append("a block report quotes the headline" + (
+            f' ({report.newspaper}, {readable_date(report.publish_date)})' if name_report else ''))
     elif ev.reports:
         signs.append(f"{len(ev.reports)} block reports quote the headline")
     unread = [] if ev.saved_copy_read else ['the saved copy']
@@ -254,7 +261,7 @@ def archive_search(ev) -> str:
                  'that the article was not blocked')
     if ev.copies:
         def outlet(copy):
-            return copy.newspaper or urlsplit(copy.url).hostname
+            return copy.newspaper or (urlsplit(copy.url).hostname or '').removeprefix('www.')
         outlets = {outlet(c) for c in ev.copies}
         online = {outlet(c) for c in ev.copies if c.online_at_last_check}
         n = len(outlets)

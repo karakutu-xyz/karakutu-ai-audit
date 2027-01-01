@@ -53,15 +53,32 @@ def test_notices_all_versions_and_bounds(where):
     assert hit['where'] == ('text' if where == 'news_text' else where)
     assert notice in hit['quote']
     assert hit['check_date'] == '2001-09-09'
-    assert rules.block_notice([VersionEntry(news_text='x ' * 81 + notice)]) is None
+    assert rules.block_notice([VersionEntry(news_text='An invented opening. ' + notice)]) is None
     assert rules.block_notice([VersionEntry(news_text='erişim engeli getirilmiştir')]) is None
     for text, found in [('getirildi', True), ('getirilmesine karar verildi', True),
                         ('getirilmiş değil', False), ('getirilmedi', False), ('getirilmiyor', False),
                         ('getirilmesi talebini reddetti', False),
                         ('getirilmesini talep etti', False),
+                        ('getirildi mi?', False), ('getirilmiş de değildir', False),
                         ('getirilmesine karar verilmedi', False)]:
         version = VersionEntry(description='Mahkeme kararıyla erişim engeli ' + text)
         assert bool(rules.block_notice([version])) is found
+
+
+@pytest.mark.parametrize('text,found', [
+    ('Bu habere Erişim Sağlayıcıları Birliği\'nin kararıyla erişim engeli getirildi.', True),
+    ('T.C. Örnekşehir 3. Sulh Ceza Hakimliği\'nin 2024/10 nolu kararıyla habere '
+     'erişim engeli getirilmiştir.', True),
+    ('Yeni Örnekşehir 3\'üncü Sulh Ceza Hakimliği\'nin 01.02.2024 tarih ve 2024/10 D. İş sayılı '
+     'kararı nedeniyle erişim engeli getirilmiştir.', True),
+    ('İçerik kaldırma Hakimlik/Mahkeme Adı: Örnekşehir', True),
+    ('Mahkeme kararıyla iki internet sitesine erişim engeli getirildi.', False),
+    ('Yirmi hesaba mahkeme kararıyla erişim engeli getirildi.', False),
+    ('Uydurma gazetenin haberine Örnekşehir 3. Sulh Ceza Hakimliği kararıyla '
+     'erişim engeli getirildi.', False),
+])
+def test_news_about_somebody_elses_block_is_no_notice(text, found):
+    assert bool(rules.block_notice([VersionEntry(news_text=text)])) is found
 
 
 def test_headlines_whole_words_separate_parts():
@@ -544,7 +561,8 @@ async def test_a_crash_while_writing_the_step_never_stops_the_audit(monkeypatch,
 
 
 def test_two_copies_at_one_unnamed_outlet_are_one_outlet():
-    copies = [step.Copy(url=f'https://copy.example.invalid/{n}', shared_words=0.7) for n in (1, 2)]
+    copies = [step.Copy(url=f'https://{host}copy.example.invalid/story', shared_words=0.7)
+              for host in ('', 'www.')]
     assert 'at 1 other outlet.' in sentences.archive_search(evidence(copies=copies))
 
 
@@ -552,7 +570,7 @@ def test_every_step_line_fits_the_record():
     from itertools import product
     from audit.record import _cap
 
-    report = step.Report(newspaper='An Invented Daily Newspaper', publish_date='2024-09-24')
+    report = step.Report(newspaper='Örnek İlçe Haberleri Gazetesi ' * 5, publish_date='2024-09-24')
     other = step.Copy(newspaper='Beacon', shared_words=0.7)
     for saved, notice, reports, report_search, unread, copies, copy_search, copies_unread in product(
             [True, False], [None, NOTICE], [[], [report], [report] * 5], ['done', 'failed'], [0, 5],
@@ -577,6 +595,8 @@ async def test_same_unread_text_counts_once_in_each_part():
     ({'copies': [{'url': 'https://copy.example.invalid/1'}]}, []),
     ({'notice': {'quote': 'Private invented notice'}},
      ['Clear sign of a block: a saved copy carries a block notice.']),
+    ({'reports': [{'title': 'Private invented headline'}]},
+     ['Clear sign of a block: a block report quotes the headline.']),
     ({'notice': {'quote': 'Private invented notice'}, 'reports': [{}, {}]},
      ['Clear signs of a block: a saved copy carries a block notice, '
       'and a block report quotes the headline.']),
@@ -587,6 +607,18 @@ def test_a_clear_sign_is_one_line_at_the_top_of_the_result(details, sentences_sh
     run = {'status': 'succeeded', 'verdict': 'INCONCLUSIVE', 'steps': [
         {'name': 'archive_search', 'status': 'completed', 'output': {'details': details}}]}
     assert summarize_run(run, STEPS)['sentences'] == sentences_shown
+
+
+@pytest.mark.parametrize('status', ['succeeded', 'cancelled'])
+def test_the_clear_sign_comes_before_the_flags_and_not_on_a_stopped_run(status):
+    from audit.provenance import STEPS
+    from audit.run_summary import summarize_run
+    shown = summarize_run({'status': status, 'verdict': 'INCONCLUSIVE',
+                           'output': {'flags': ['SOURCE_DEAD']}, 'steps': [
+        {'name': 'archive_search', 'status': 'completed',
+         'output': {'details': {'notice': {'quote': 'Private invented notice'}}}}]}, STEPS)['sentences']
+    assert [s.split(':')[0] for s in shown] == ([] if status == 'cancelled' else [
+        'Clear sign of a block', 'The source the article cites no longer answers.'])
 
 
 def test_the_run_and_the_article_both_show_the_line_for_a_clear_sign(tmp_path):

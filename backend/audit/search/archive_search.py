@@ -12,13 +12,16 @@ FOLD = str.maketrans(dict(zip(
 )))
 STOP = set(('bir bu ve ile icin gibi daha cok de da ki ne nasil olan olarak '
             'oldu sonra ise ama veya her yeni son ilk dedi iste mi mu haber haberi').split())
+# A notice replaces the article, so it starts the text: the court, or "this article" and then
+# the court. Between the court and the block only the decision may stand. News about somebody
+# else's block names that first ("20 accounts were blocked by court order") and is no notice.
 NOTICE = re.compile(
+    r'^(t c )?(bu )?((haber|iceri[gk])\w* )?(([^\W\d_]+ ){1,2}(\d+ (\w*inci |\w*uncu )?)?(sulh|asliye) ceza )?'
     r'(hakimli[gk]\w*|mahkeme\w*|erisim saglayicilari birligi\w*)'
-    r'.{0,80}erisim engeli getiril(di|mis(?! degil)|mistir|mesine karar verildi)\b'
-    r'|icerik kaldirma hakimlik mahkeme adi')
-
-# A notice replaces the article, so in a saved text it stands at the very start.
-NOTICE_OPENING = 175
+    r'( (n?in|tarafindan|karar\w*|ile|ve|neden\w*|uyarinca|geregi\w*|tarih\w*|nolu|sayili|d|is|\d+'
+    r'|bu|haber\w*|iceri[gk]\w*))*'
+    r' erisim engeli getiril(di|mis|mistir|mesine karar verildi)\b(?! (mi|degil\w*|de degil\w*)\b)'
+    r'|^icerik kaldirma hakimlik mahkeme adi')
 
 
 def plain(text):
@@ -122,25 +125,16 @@ def check_day(value):
 
 
 def block_notice(versions):
-    """Find a block notice in saved descriptions or text openings."""
+    """Find a saved description or text that starts with a block notice."""
     # Only "was imposed": a block asked for, refused or lifted is no notice.
-    # Keep the court or union: the bare phrase also hits somebody else's block.
     for version in sorted(versions, key=lambda v: (v.check_date is None, v.check_date or 0)):
         for where, text in [('description', version.description), ('text', version.news_text)]:
-            normalized = normalize(text)
-            hit = NOTICE.search(normalized)
-            if hit and (where == 'description' or hit.end() <= NOTICE_OPENING):
-                words_before = len(normalized[:hit.start()].split())
+            if NOTICE.search(normalize(text)):
+                original = unicodedata.normalize('NFKC', plain(text))
+                first_word = re.search(r'[^\W_]', original).start()
                 return {'where': where, 'check_date': check_day(version.check_date),
-                        'quote': notice_quote(text, words_before)}
+                        'quote': original[first_word:][:300]}
     return None
-
-
-def notice_quote(text, words_before):
-    """The notice in its own wording, from up to six words before the match."""
-    original = unicodedata.normalize('NFKC', plain(text))
-    starts = [word.start() for word in re.finditer(r'[^\W_]+', original)]
-    return original[starts[max(0, words_before - 6)]:][:300]
 
 
 def quotes_headline(headlines, report_parts):

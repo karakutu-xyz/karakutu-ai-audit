@@ -546,11 +546,13 @@ and SHA-256, audit-list item counts or article identity and text length/hash whe
 available. Hashes of text use UTF-8; JSON byte counts/hashes use compact, sorted,
 non-ASCII-preserving UTF-8 JSON with non-finite numbers normalized to null.
 Prefiltered related headlines remain in stage details and prompts only.
-`RECORD_FULL_EVIDENCE=true` restores full archive/fetch bodies for explicit local
+An archive search (`POST /search`) retains its query, which can be the article's first
+sentence (up to 30 words), and of the answer only the count and article ids.
+`RECORD_FULL_EVIDENCE=true` restores full archive/fetch bodies, except for archive searches, for explicit local
 debugging; step inputs remain lean. The default is false. These private records exist for human review in the ignored local database. They are not log output. Network/SDK diagnostic logs are redacted; LangSmith tracing is explicitly disabled.
 
 The run's input stores the submitted audit request once. Article text is not repeated
-in step inputs, default evidence or details. Exact model prompts remain in
+in step inputs, default evidence or details, apart from that first sentence. Exact model prompts remain in
 `model_calls`, making truncation and retry ladders visible. Neither recording mode
 changes computation or prompts. Historical cumulative inputs and full evidence
 remain readable without rewriting stored records or migrating the database. Error response bodies and secrets are deliberately excluded.
@@ -600,7 +602,8 @@ LangGraph replaces the sequential orchestrator; a small OpenAI-compatible struct
 
 The third step asks the archive, before any web search, three plain questions:
 
-1. Does a saved version of the article carry a block notice?
+1. Does a saved version of the article start with a block notice? News about somebody
+   else's block does not count.
 2. Does a report of a block quote one of the article's headlines (at least five words)?
 3. Did another outlet publish the same story? A search with the first sentence comes first,
    then one with the headline when no copy was found. A copy must share at least 55% of the

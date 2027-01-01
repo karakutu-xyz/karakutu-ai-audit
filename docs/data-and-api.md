@@ -780,11 +780,13 @@ Skipped inputs carry the reason. See [the step contract](workflow.md#exact-revie
 By default archive outputs are byte/hash summaries plus item counts or article
 identity and text length/hash. Fetch events retain requested URLs and page metadata,
 text lengths/hashes and dead/unreadable reasons. Search events remain unchanged.
-`RECORD_FULL_EVIDENCE=true` restores full private archive/fetch evidence bodies;
+An archive search keeps its query (a headline, or the article's first sentence) and only
+the count and ids of its answer, in both recording modes.
+`RECORD_FULL_EVIDENCE=true` restores the other private archive/fetch evidence bodies;
 inputs stay lean. Exact model requests/messages, parsed output and usage are always
 retained. The review panel shows Step input beside exact system/user messages.
 Article text stays in the run request and exact model prompts, without extra copies
-in default step inputs, evidence or details. No database migration or response
+in default step inputs, evidence or details, apart from that first sentence. No database migration or response
 schema change is needed; historical runs keep their saved shape. The portable audit
 record and computed run story continue reading output fields, not step input state.
 
