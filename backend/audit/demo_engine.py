@@ -3,7 +3,6 @@ import asyncio
 import hashlib
 import json
 import time
-from datetime import date, timedelta
 
 from audit.db import normalized_url
 from audit.domain import (
@@ -27,24 +26,22 @@ OTHER_URL = "https://other.example.invalid/demo/copy"
 
 
 def archive_evidence(*, signs: bool, published=None) -> archive_search.ArchiveSearchEvidence:
-    """An invented archive answer: two clear signs and two copies, or nothing found."""
-    first = published.date() if published else date(2024, 5, 1)
+    """An invented archive answer: two clear signs and two copies, or nothing found.
 
-    def day(later):
-        return (first + timedelta(days=later)).isoformat()
-
+    All of it is dated on the article's publication day."""
+    day = published.date().isoformat() if published else None
     found = archive_search.ArchiveSearchEvidence(
         available=True, saved_copy_read=True, copies_search="done", reports_search="done")
     if signs:
         found.notice = archive_search.Notice(
-            where="text", check_date=day(3),
+            where="text", check_date=day,
             quote="Access to this fictional article was blocked by an invented decision.")
         found.reports = [archive_search.Report(
             url="https://report.example.invalid/demo/block", newspaper="Fictional Lantern",
-            title="Access blocked to an invented report", publish_date=day(4))]
+            title="Access blocked to an invented report", publish_date=day)]
         found.copies = [archive_search.Copy(
             url=f"https://{host}.example.invalid/demo/story", newspaper=outlet,
-            title="The same invented story, told elsewhere", publish_date=day(1),
+            title="The same invented story, told elsewhere", publish_date=day,
             shared_words=share, online_at_last_check=online)
             for host, outlet, share, online in (
                 ("copy", "Fictional Harbour", 0.81, True),

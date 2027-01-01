@@ -308,7 +308,7 @@ archive call; it is not a readiness gate or a periodic health probe.
 | --- | --- |
 | `disabled` | No archive base URL (also always in test mode). |
 | `unchecked` | Configured with no call outcome yet; offline wallet validation passed if configured. |
-| `ok` | The latest archive request returned successful JSON. |
+| `ok` | The latest archive request returned successful JSON, or 404/410 for a single article. |
 | `wallet_missing` | The configured wallet file does not exist. |
 | `wallet_unreadable` | Wallet cannot be opened or parsed into a private RSA key, including invalid inline JSON. |
 | `auth_unavailable` | Wallet loaded, but obtaining or refreshing the read token failed for another reason (for example an unexpected sign-in response). |

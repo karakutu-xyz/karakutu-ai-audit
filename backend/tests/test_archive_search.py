@@ -728,9 +728,10 @@ def test_the_run_and_the_article_both_show_the_line_for_a_clear_sign(tmp_path):
                           if s['name'] == 'archive_search'), {})
             signs = bool(found.get('notice') or found.get('reports'))
             shown[signs] += 1
-            published = (run['input']['removed_article'].get('published_at') or '')[:10]
-            dates = [d['publish_date'] for d in [*found.get('reports', []), *found.get('copies', [])]]
-            assert all(day >= published for day in dates)
+            if signs:
+                published = run['input']['removed_article']['published_at'][:10]
+                assert {found['notice']['check_date'], *(
+                    d['publish_date'] for d in [*found['reports'], *found['copies']])} == {published}
             assert (line in run['summary']['sentences']) == signs
             if run['article_ref']:
                 history = client.get(f"/api/articles/{run['article_ref']}").json()['runs']
