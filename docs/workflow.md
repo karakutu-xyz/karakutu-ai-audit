@@ -609,8 +609,9 @@ The third step asks the archive, before any web search, three plain questions:
 2. Does a report of a block quote one of the article's headlines (at least five words)? A
    text with the article's own headline, or one listed as a copy, is a republication, not a
    report.
-3. Did another outlet publish the same story? A search with the first sentence comes first,
-   then one with the headline when no copy was found. A copy must share at least 55% of the
+3. Did another outlet publish the same story? The first search uses the first sentence of at
+   least nine words near the start of the text; the second uses the headline, when the first
+   found no copy or no such sentence exists. A copy must share at least 55% of the
    article's distinctive words; an article with fewer than 20 of them is not compared.
 
 The first two are clear signs of a block. One line at the top of the result names them, and
@@ -622,7 +623,8 @@ blocked, and a failed search is never "nothing found": failed searches and unrea
 said plainly. Nothing here changes a verdict, flag, alert or later step. No model is asked.
 
 The step line has at most two sentences: signs, then copies. The result text carries the
-kind of sign, outlet, date and link; the step line leaves the link out. Quotes and headlines
+kind of sign, outlet, date and link; the step line leaves the link out and, when it would not fit
+the audit record, the outlet and date too. Quotes and headlines
 stay in the step's private details. "Online at the archive's last check" means the archive's last check of that
 page answered 200.
 
