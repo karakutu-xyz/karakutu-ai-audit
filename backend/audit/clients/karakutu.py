@@ -314,7 +314,10 @@ class KarakutuClient:
                 item['newspaper'] = newspaper_name(item.get('newspaper'))
             try:
                 hit = SimilarArticle.model_validate(item)
-                if move is None or hit.id != move.id:
+                if move is not None and hit.id == move.id:
+                    # The list also holds the day gap and the scores: keep them.
+                    articles[0] = hit.model_copy(update={'known_move': True})
+                else:
                     articles.append(hit)
             except ValueError:
                 continue

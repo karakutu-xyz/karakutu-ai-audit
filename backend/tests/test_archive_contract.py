@@ -1158,6 +1158,25 @@ async def test_redirect_is_first_and_survives_similar_failure(
         assert requests.count(('/articles/7', {'expand': 'redirect'})) == 1
 
 
+async def test_a_move_keeps_what_the_similar_list_says_about_it(archive_client):
+    def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(200, json=current_read(
+                article=current_article(availability='redirected')))
+        if request.url.path == '/articles/7':
+            return httpx.Response(200, json={'redirect': current_article(9)})
+        return httpx.Response(200, json={'items': [
+            {'article': current_article(8)},
+            {'article': current_article(9), 'similarity_score': .8, 'date_proximity_days': 1}]})
+
+    client = await archive_client(handle)
+    move, other = await client.find_similar_by_url('https://news.example/invented-7')
+    assert (move.id, move.known_move, move.similarity_score) == (9, True, .8)
+    # The rewrite rule uses the day gap only when the archive sent one.
+    assert move.date_proximity_days == 1 and 'date_proximity_days' in move.model_fields_set
+    assert (other.id, other.known_move) == (8, False)
+
+
 @pytest.mark.parametrize('content_status', ['soft_404', 'replaced', 'unchanged', None])
 def test_content_removal_date(content_status):
     from audit.clients.karakutu import first_dead_check_date
