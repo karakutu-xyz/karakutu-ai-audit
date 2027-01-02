@@ -12,7 +12,7 @@ from datetime import date
 from urllib.parse import urlsplit
 
 from audit.domain import Classification, GeographicScope
-from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX
+from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX, percent_down
 from audit.workflow import related_removals as related_step, similarity as similarity_step
 
 NO_ANSWER = "The AI model gave no usable answer"
@@ -51,7 +51,7 @@ def similarity(ev) -> str:
     text = _similarity(ev)
     if move:
         if move.old_in_new is not None:
-            state = f"holds {move.old_in_new:.0%} of the text"
+            state = f"holds {percent_down(move.old_in_new)} of the text"
         else:
             state = {"dead": "is gone", "unreadable": "could not be read"}.get(
                 move.status, "could not be compared")
@@ -157,7 +157,7 @@ def _outlet_search(ev) -> str:
 def source(ev) -> str:
     itself = {
         "forwarded": "The original address forwards to a new address of the same newspaper, "
-                     f"which holds {(ev.self_containment or 0):.0%} of the article's text.",
+                     f"which holds {percent_down(ev.self_containment or 0)} of the article's text.",
         "live_intact": "The original page is still online with "
                        f"{(ev.self_containment or 0):.0%} of the article's text.",
         "live_other": "The original address still opens a page, but the article's text was not "

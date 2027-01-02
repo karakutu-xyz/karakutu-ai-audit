@@ -46,7 +46,7 @@ from audit.search.fetch import (
     DeadCandidate, LivePage, fetch_candidates, guess_language, host_of, looks_like_an_article_url,
     is_same_url, normalize_url, probe_removed_url, prose_of, same_publisher,
 )
-from audit.search.textmatch import SIBLING_MAX, directional_containments
+from audit.search.textmatch import SIBLING_MAX, directional_containments, percent_down
 from audit.workflow import prompts
 
 
@@ -359,7 +359,7 @@ def describe(ev: SourceEvidence) -> str:
     itself = {
         "forwarded": "The original URL forwards to "
                      f"{ev.forwards_to.url if ev.forwards_to else ''}, "
-                     f"which carries {(ev.self_containment or 0):.0%} of the archived text.",
+                     f"which carries {percent_down(ev.self_containment or 0)} of the archived text.",
         "live_intact": f"The article itself is LIVE at its original URL with "
                        f"{(ev.self_containment or 0):.0%} of the archived text present.",
         "live_other": "The original URL answers 200 but does not carry the archived text "

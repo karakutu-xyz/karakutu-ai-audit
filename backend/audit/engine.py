@@ -383,7 +383,7 @@ class AuditEngine:
             updates = {'source':out, 'flags':flags}
             if out.forwards_to:
                 updates.update({
-                    'stopped': 'the original address forwards to the article at a new address',
+                    'stopped': 'the original address forwards to a new address of the same newspaper',
                     'short_circuit': stage,
                     'web': web_search.WebSearchEvidence(
                         relocated_to=out.forwards_to,

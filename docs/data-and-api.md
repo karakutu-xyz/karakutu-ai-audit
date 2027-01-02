@@ -982,8 +982,8 @@ doubling on repeated failures up to 24 hours. Readable results clear the failure
 count; a restart clears both counts and deadlines. A changed URL permits a fresh
 attempt during the same service lifetime. It stores the latest version's `news_text` (or
 top-level text when no versions exist), language, version title/check date/hash
-metadata and the first dead-check date after the last 200, using the shared archive
-check logic. The archive's timestamp representation is retained as a string for
+metadata and the first dead-check date after the last time the article was online, using
+the shared archive check logic (a 200 marked `soft_404` or `replaced` is a dead check). The archive's timestamp representation is retained as a string for
 `removed_at`. Failed reads return the saved article with empty content and no upstream
 error text. Concurrent detail reads share a lock and the attempt cache. Manual Run
 audit keeps its missing-text behavior with the same retry cooldown; only automatic

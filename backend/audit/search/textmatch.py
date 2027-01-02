@@ -28,6 +28,7 @@ The shapes the thresholds separate:
                              phrases overlap
 """
 
+import math
 import re
 import unicodedata
 from typing import FrozenSet, List, Optional, Tuple
@@ -61,6 +62,11 @@ SIBLING_MAX = 0.20
 Shingles = FrozenSet[Tuple[str, ...]]
 
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
+
+
+def percent_down(share: float) -> str:
+    """Whole percent rounded down, so a share below a floor never reads as the floor."""
+    return f"{math.floor(share * 100)}%"
 
 
 def tokens(text: str) -> List[str]:

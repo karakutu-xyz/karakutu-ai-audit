@@ -197,6 +197,8 @@ def test_bigrams_match_on_word_boundaries(ctext, expected):
     ('https://news.example/new-story', 1.0, 'forwarded'),
     ('https://news.example/new-story', 0.8, 'forwarded'),
     ('https://news.example/new-story', 0.98, 'forwarded'),
+    ('https://news.example/new-story', 0.55, 'forwarded'),
+    ('https://news.example/new-story', 0.45, 'live_other'),
     ('https://news.example/', 0.1, 'live_other'),
     ('https://other.example/new-story', 1.0, 'live_intact'),
     ('http://www.news.example/old-story/', 1.0, 'live_intact'),
@@ -230,7 +232,7 @@ async def test_original_forwarding_requires_same_publisher_and_text(
         assert f'forwards to {destination}' in source.describe(ev)
         assert sentences.source(ev) == (
             'The original address forwards to a new address of the same newspaper, '
-            f"which holds {ev.self_containment:.0%} of the article's text. "
+            f"which holds {int(ev.self_containment * 100)}% of the article's text. "
             'The article credits no other outlet or agency.')
     else:
         assert details['relocated_to'] is details['old_in_new'] is details['new_in_old'] is None

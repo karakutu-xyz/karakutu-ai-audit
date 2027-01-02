@@ -676,7 +676,7 @@ async def test_overlapping_runs_keep_private_agents_and_startup_defaults(monkeyp
 
 
 @pytest.mark.parametrize('share,verdict', [(1.0, 'MOVED'), (.99, 'MOVED'),
-                                         (.98, 'LIKELY_MOVED'), (.5, 'LIKELY_MOVED')])
+                                         (.9875, 'LIKELY_MOVED'), (.5, 'LIKELY_MOVED')])
 async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch, share, verdict):
     from types import SimpleNamespace
     from audit.search.base import SearchResult
@@ -723,6 +723,11 @@ async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch
     assert 'SOURCE_DEAD' in response['flags']
     assert response['findings'].startswith(
         'The original address forwards to a new address of the same newspaper. ')
+    partial = verdict == 'LIKELY_MOVED'
+    assert ('Nobody has compared the key facts' in response['findings']) == partial
+    if share == .9875:
+        line = result['steps'][-2]['output']['explanation']
+        assert '98% of' in line and "98% of the original's text" in response['findings']
     assert result['steps'][-1]['status'] == 'skipped'
     assert result['steps'][-2]['output']['outcome'] == 'pass'
     assert result['steps'][-2]['output']['details']['relocated_to'] == 'https://paper.example/new'

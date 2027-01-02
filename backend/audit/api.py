@@ -1059,9 +1059,12 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                     pass
                 finally:
                     # Cancellation is retryable too, rather than poisoning this identity.
-                    if readable or (read_attempt or {}).get("removal_pending"):
+                    if readable:
                         attempts[identity] = None
                         app.state.article_fill_failures.pop(identity, None)
+                    elif (read_attempt or {}).get("removal_pending"):
+                        # No failure: the next reader asks the archive again at once.
+                        attempts.pop(identity, None)
                     else:
                         archive_text_failed(app.state, identity)
                 if refresh and not stored:

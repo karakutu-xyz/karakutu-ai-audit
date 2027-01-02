@@ -418,7 +418,7 @@ async def test_known_move_is_measured_like_every_candidate(monkeypatch, share):
                         'of the same publisher. That page holds 100% of its text.')
     else:
         assert line.endswith('The archive recorded a move to another address; '
-                             f'that page holds {measured:.0%} of the text.')
+                             f'that page holds {int(measured * 100)}% of the text.')
 
 
 @pytest.mark.parametrize('status,state', [('dead', 'is gone'), ('unreadable', 'could not be read'),

@@ -2842,7 +2842,9 @@ async def test_pending_removal_waits_then_queues_without_cooldown(
         assert 'unreadable=0 waiting=1' in caplog.text
         assert 'waiting' not in cycle
         identity = ('ka-1', 'https://paper.example/fiction-1')
-        assert app.state.article_fill_attempts[identity] is None
+        # Without text nothing is remembered, so a person's audit reads the archive again.
+        remembered = {} if empty and not due_retry else {identity: None}
+        assert app.state.article_fill_attempts == remembered
         assert identity not in app.state.article_fill_failures
         availability = 'removed'
         archive.empty = False

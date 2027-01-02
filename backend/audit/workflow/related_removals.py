@@ -17,7 +17,7 @@ How (deterministic first, one bounded model judgement last, everything grounded 
      (`KarakutuClient.audits_created_between`, all statuses), minus this article's own URL
      variants and same-title duplicates at the same newspaper. The same title at another
      newspaper is another removal. The anchor is the article's own DETECTION moment (first
-     dead check after the last 200) when the archive knows it, else now. Failed
+     dead check after it was last online) when the archive knows it, else now. Failed
      anchor reads and incomplete listings leave the check incomplete.
   3. PREFILTER: a candidate's title + slug must share a multi-word name or an acronym, or a single
      entity PLUS a content stem, or ≥ 3 stems, or two RARE stems. A term that hits more than
