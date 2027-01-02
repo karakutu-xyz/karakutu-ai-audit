@@ -1293,8 +1293,8 @@ async def test_listing_failure_uses_own_page_outcome(
     archive.http = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     get = archive._get
 
-    async def get_then_interleave(path, params=None, outcome=None):
-        result = await get(path, params, outcome)
+    async def get_then_interleave(path, params=None, outcome=None, **options):
+        result = await get(path, params, outcome, **options)
         if path == "/audits":
             await asyncio.create_task(archive.get_article(99))
         return result
@@ -2043,8 +2043,10 @@ async def test_trial_pattern_empty_cycle_is_the_read_bound_and_is_logged(tmp_pat
         assert third["queued"] == 5 and poller.queue_stop == "batch_queued"
         assert [r.article_ref for r in runs(app)][-5:] == [f"ka-{i}" for i in range(11, 16)]
         lines = [r.message for r in caplog.records]
-        assert any("queued=0 unreadable=5 queue_stop=read_limit" in line for line in lines)
-        assert any("queued=0 unreadable=0 queue_stop=batch_running" in line for line in lines)
+        assert any("queued=0 unreadable=5 waiting=0 queue_stop=read_limit" in line
+                   for line in lines)
+        assert any("queued=0 unreadable=0 waiting=0 queue_stop=batch_running" in line
+                   for line in lines)
         assert "Invented" not in caplog.text and "https://" not in caplog.text
 
 
@@ -2796,3 +2798,63 @@ async def test_first_import_adopts_archive_with_polling_paused(tmp_path):
         with Session(app.state.store.engine) as session:
             assert session.get(ArchiveIdentity, 1).address_key == archive_address_key(
                 'https://archive.example/api')
+
+
+@pytest.mark.parametrize('empty', [False, True])
+@pytest.mark.parametrize('due_retry', [False, True])
+async def test_pending_removal_waits_then_queues_without_cooldown(
+    tmp_path, empty, due_retry, caplog, monkeypatch,
+):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        archive.items = archive.items[:1]
+        original = archive.get_article
+        availability = 'removal_pending'
+        if due_retry:
+            store = app.state.store
+            store.import_articles(archive.items)
+            await app.state.poller.fill_archive_text(
+                'ka-1', store.article('ka-1'), refresh=True)
+            archive.reads.clear()
+            stamp = datetime(2026, 12, 1, tzinfo=timezone.utc)
+            monkeypatch.setattr(db, 'now', lambda: stamp.isoformat())
+            run = store.create_run(workflow_id=app.state.workflow['id'], category='live',
+                                   origin='poll', input={}, article_ref='ka-1')
+            store.fail_run(run['id'], 'audit_failed')
+            stamp += timedelta(hours=2)
+            monkeypatch.setattr(db, 'now', lambda: stamp.isoformat())
+            before = store.article('ka-1')['retry']
+
+        async def read(article_id):
+            record = await original(article_id)
+            return record.model_copy(update={'availability': availability})
+
+        archive.get_article = read
+        archive.empty = empty
+        poller = app.state.poller
+        with caplog.at_level('INFO'):
+            cycle = await poller.run_cycle()
+        assert cycle['queued'] == cycle['unreadable'] == 0
+        assert poller.waiting == 1
+        assert len(runs(app)) == int(due_retry)
+        if due_retry:
+            assert store.article('ka-1')['retry'] == before
+        assert 'unreadable=0 waiting=1' in caplog.text
+        assert 'waiting' not in cycle
+        identity = ('ka-1', 'https://paper.example/fiction-1')
+        # Without text nothing is remembered, so a person's audit reads the archive again.
+        remembered = {} if empty and not due_retry else {identity: None}
+        assert app.state.article_fill_attempts == remembered
+        assert identity not in app.state.article_fill_failures
+        availability = 'removed'
+        archive.empty = False
+        assert (await poller.run_cycle())['queued'] == 1
+        assert poller.waiting == 0
+        assert archive.reads == ['1', '1']
+
+
+async def test_missing_availability_queues_normally(tmp_path):
+    async with service(tmp_path, auto_audit_enabled=True,
+                       auto_audit_max_per_poll=1) as (app, archive, _):
+        archive.items = archive.items[:1]
+        assert (await app.state.poller.run_cycle())['queued'] == 1

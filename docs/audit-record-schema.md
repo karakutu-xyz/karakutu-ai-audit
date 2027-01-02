@@ -58,11 +58,11 @@ wrong; the findings and evidence name the pages to compare.
 
 | Verdict | In plain words | What it does not mean |
 | --- | --- | --- |
-| `POSSIBLE_CENSORSHIP` | Either pages that appear to be copies of the story can no longer be reached, and no live copy was found; or the publisher has a new version that seems to leave out key facts. This is the strongest signal the audit gives. | Not a finding of censorship. A dead link alone proves nothing, and a missing fact needs a comparison of the two pages. |
-| `INCONCLUSIVE` | The audit finished but could not tell what happened. It found no copy of the story, live or gone, or it could not read enough pages to look properly. | **Not "all fine".** The question is still open: nothing was ruled out. |
+| `POSSIBLE_CENSORSHIP` | Either pages that appear to be copies of the story can no longer be reached, and the web search step confirmed no live copy; or the publisher has a new version that seems to leave out key facts. This is the strongest signal the audit gives. | Not a finding of censorship. A dead link alone proves nothing, and a missing fact needs a comparison of the two pages. |
+| `INCONCLUSIVE` | The audit finished but could not tell what happened. The web search step confirmed no copy of the story, live or gone, or it could not read enough pages to look properly. | **Not "all fine".** The question is still open: nothing was ruled out. |
 | `LIKELY_MOVED` | The same publisher has a live page that looks like this story, but the text matches only in part, was rewritten, or could not be measured. | Not proof that it is the same article. The differences may matter, and sometimes nobody compared the key facts; the findings say so. |
 | `MOVED` | The same publisher has a live page with practically all of the original text (at least 99%). | Does not say why the original address stopped working. |
-| `NOT_REMOVED` | The original address answered with the article's text when the audit looked. | Not proof that it was never removed. It may have been restored, or be missing only at times or in some places. |
+| `NOT_REMOVED` | The original address supplied the article's text when the audit looked, without a confirmed move within the same newspaper. | Not proof that it was never removed. It may have been restored, or be missing only at times or in some places. |
 | `FOUND_ONLINE` | Another outlet appears to have the same story online. | Does not say why this publisher's copy went away. |
 | `LIKELY_LOW_PUBLIC_INTEREST` | The model judged that the story matters little to the public, and no pattern of related removals was found. The audit stopped there: it did not check the source or search the web. | Not a check of what happened to the article. The model can misjudge a story. |
 
@@ -105,9 +105,9 @@ Missing `details` and missing keys in older rows become null or empty lists.
 
 | Evidence field | Source |
 | --- | --- |
-| `relocated_to`, `old_in_new`, `new_in_old` | Web-search relocation details, falling back to similarity details when web search has no relocation. |
+| `relocated_to`, `old_in_new`, `new_in_old` | Relocation details from web search, then source, then similarity; the first with a relocation wins. |
 | `covers_key_facts` | Web-search `covers_key_facts`, or null if no comparison was stored. |
-| `original_url_status` | Source `self_status`: `live_intact`, `live_other`, `dead_or_unreachable`, `not_probed`, or null. |
+| `original_url_status` | Source `self_status`: `live_intact`, `forwarded`, `live_other`, `dead_or_unreachable`, `not_probed`, or null. |
 | `live_copies` | Web-search `matches`. |
 | `dead_copies` | Web-search `dead_same_story`, reduced to `url` and `reason`. |
 | `related_same_publisher` | Web-search `related_same_publisher`. |

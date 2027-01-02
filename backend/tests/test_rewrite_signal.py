@@ -148,7 +148,7 @@ def live_page(**changes):
 
 
 async def run_similarity(monkeypatch, candidates, fetched, *, article=None):
-    async def lookup(url, limit):
+    async def lookup(url, limit, outcome):
         return candidates
 
     async def fetch(hits, exclude_url):
@@ -401,3 +401,34 @@ async def test_measured_republication_takes_precedence_over_rewrite(monkeypatch)
     assert result.candidates[0].rewrite is True
     assert result.rewrite is None
     assert result.relocated_to.url == candidates[1].link
+
+
+@pytest.mark.parametrize('share', [1.0, 0.8])
+async def test_known_move_is_measured_like_every_candidate(monkeypatch, share):
+    from audit.search.textmatch import percent_down
+    from audit.workflow import sentences
+    text = ' '.join(WORDS[:int(len(WORDS) * share)])
+    ev = await run_similarity(monkeypatch, [archive_candidate(known_move=True)],
+                              FetchOutcome(live=[live_page(text=text)]))
+    assert ev.candidates[0].known_move
+    assert bool(ev.relocated_to) == (share == 1.0)
+    measured = ev.candidates[0].old_in_new
+    line = sentences.similarity(ev)
+    if ev.relocated_to:
+        assert line == ('The archive knows that this article moved to another address '
+                        'of the same publisher. That page holds 100% of its text.')
+    else:
+        assert line == ('No complete copy found. The closest page of the same publisher, the new '
+                        'address that the archive recorded, '
+                        f'holds {percent_down(measured)} of the text; '
+                        'one page of the same publisher may be a rewritten version.')
+
+
+@pytest.mark.parametrize('status,state', [('dead', 'is gone'), ('unreadable', 'could not be read'),
+                                         ('excluded_self', 'could not be compared')])
+def test_known_move_unread_sentence(status, state):
+    from audit.workflow import sentences
+    ev = similarity.SimilarityEvidence(available=True, candidates=[
+        similarity.SimilarCandidate(url=NEW_URL, known_move=True, status=status)])
+    assert sentences.similarity(ev).endswith(
+        f'The archive recorded a move to another address; that page {state}.')

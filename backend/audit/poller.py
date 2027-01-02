@@ -100,7 +100,7 @@ class ArchivePoller:
         self.next_wait = self.controls.effective.interval_minutes * 60
         self.archive_skips = 0
         self.window_days = 0
-        self.decisions_checked = self.decisions_changed = 0
+        self.decisions_checked = self.decisions_changed = self.waiting = 0
         self.queue_stop = None
         # Arrival and actual archive reads share one monotonic ordering.
         self.read_turn = 0
@@ -331,7 +331,7 @@ class ArchivePoller:
                          "updated": 0, "queued": 0, "unreadable": 0,
                          "history_error": False, "gap": None}
                 self.window_days = 0
-                self.decisions_checked = self.decisions_changed = 0
+                self.decisions_checked = self.decisions_changed = self.waiting = 0
                 # Why the queue step queued what it did (a fixed label for the cycle log).
                 self.queue_stop = None
                 try:
@@ -375,10 +375,10 @@ class ArchivePoller:
                     self.next_wait = base
                 logger.info(
                     "poll outcome=%s reason=%s found=%d new=%d updated=%d queued=%d "
-                    "unreadable=%d queue_stop=%s window_days=%.3f "
+                    "unreadable=%d waiting=%d queue_stop=%s window_days=%.3f "
                     "decisions_checked=%d decisions_changed=%d",
                     cycle["outcome"], cycle["reason"], cycle["found"], cycle["new"],
-                    cycle["updated"], cycle["queued"], cycle["unreadable"],
+                    cycle["updated"], cycle["queued"], cycle["unreadable"], self.waiting,
                     # A skip reason wins over a queue label set before the cycle stopped.
                     cycle["reason"] or self.queue_stop, self.window_days,
                     self.decisions_checked, self.decisions_changed)
@@ -548,6 +548,9 @@ class ArchivePoller:
                     self.read_turn += 1
                     self.candidate_turns[ref] = self.read_turn
                     self.tried_refs.add(ref)
+            if read_attempt.get("removal_pending"):
+                self.waiting += 1
+                continue
             if not read_attempt.get("attempted"):
                 # A foreground fill can establish cooldown while we wait
                 # for its lock. This skip spends neither budget nor turn.

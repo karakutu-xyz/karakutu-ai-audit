@@ -349,6 +349,15 @@ async def test_evidence_uses_output_details_and_defaults_old_rows(finished_run, 
     by_stage["web_search"].pop("details")
     assert build_result(run)["evidence"]["relocated_to"] == "https://news.example/sim"
     assert build_result(run)["evidence"]["old_in_new"] == .7
+    by_stage["source"]["details"] = {
+        "self_status": "forwarded", "relocated_to": "https://news.example/forwarded",
+        "old_in_new": .98, "new_in_old": 1.0}
+    evidence = build_result(run)["evidence"]
+    assert evidence["relocated_to"] == "https://news.example/forwarded"
+    assert evidence["old_in_new"] == .98 and evidence["new_in_old"] == 1.0
+    assert evidence["original_url_status"] == "forwarded"
+    by_stage["web_search"]["details"] = web
+    assert build_result(run)["evidence"]["relocated_to"] == web["relocated_to"]
     for stage in by_stage.values():
         stage["details"] = None
     evidence = build_result(run)["evidence"]
@@ -679,3 +688,25 @@ async def test_empty_succeeded_response_has_no_record(finished_run):
     assert result["record_id"] is result["lineage"] is None
     with pytest.raises(RecordError, match="^invalid_verdict$"):
         build_record(run, workflow)
+
+
+async def test_archive_record_findings_hold_sign_and_link_without_private_text(tmp_path, monkeypatch):
+    from audit.workflow import archive_search
+
+    quote = 'Private invented notice quotation'
+    headline = 'Invented report headline stays in private details'
+    link = 'https://report.example.invalid/blocked'
+    async def signs(*args, **kwargs):
+        return archive_search.ArchiveSearchEvidence(
+            available=True, saved_copy_read=True,
+            notice=archive_search.Notice(where='text', quote=quote, check_date='2024-05-03'),
+            reports=[archive_search.Report(url=link, title=headline, newspaper='Lantern',
+                                           publish_date='2024-05-04')])
+    monkeypatch.setattr(archive_search, 'run', signs)
+    run, workflow = await stored_audit(tmp_path, AuditEngine(
+        {'model_enabled': True, 'model_name': 'fabricated'}, client=FakeClient()))
+    record = build_record(run, workflow)
+    assert record['findings'].startswith('Clear signs of a block')
+    assert link in record['findings'] and 'block notice' in record['findings']
+    assert quote not in record['findings'] and headline not in record['findings']
+    assert quote not in json.dumps(record) and headline not in json.dumps(record)

@@ -91,7 +91,7 @@ async def test_no_usable_model_answer_is_a_failed_audit(reply):
     assert FAILURE in result["response"]["findings"]
     assert "PRIVATE" not in result["response"]["findings"]
     assert result["response"]["flags"] == []
-    assert len(result["steps"]) == len(result["response"]["stages"]) == 6
+    assert len(result["steps"]) == len(result["response"]["stages"]) == 7
 
 
 @pytest.mark.parametrize("answer", [

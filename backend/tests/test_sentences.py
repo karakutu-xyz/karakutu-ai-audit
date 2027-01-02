@@ -95,6 +95,23 @@ CASES = [
      similar(dict(status="live", same_publisher=True, old_in_new=0.6), rewrite=REWRITE),
      "No complete copy found. The closest page of the same publisher holds 60% of the text; "
      "one page of the same publisher may be a rewritten version."),
+    (sentences.similarity,
+     similar(dict(status="live", same_publisher=True, old_in_new=0.988, known_move=True),
+             dict(status="unreadable")),
+     "No complete copy found. The closest page of the same publisher, the new address that the "
+     "archive recorded, holds 98% of the text; 1 similar page could not be read."),
+    (sentences.similarity,
+     similar(dict(status="live", same_publisher=True, old_in_new=0.12), move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "The closest page of the same publisher holds 12% of the text."),
+    (sentences.similarity,
+     similar(relocated_to=HIT, relocation_old_in_new=1.0, move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "The same publisher has this article at another address, which holds 100% of its text."),
+    (sentences.similarity,
+     similarity.SimilarityEvidence(reason=similarity.NOTHING_RETURNED, move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "No similar pages could be obtained from the archive, so there was nothing to compare."),
     (sentences.similarity, similar(dict(status="live", same_publisher=True)),
      "No moved copy could be confirmed. The text of the publisher's similar page could not be "
      "compared."),
@@ -204,14 +221,14 @@ CASES = [
            "the search of its website failed"))],
 
     (sentences.web_search, searched(live_pages_read=2),
-     "No copy of the story found. 2 pages were read; none was confirmed as the same story."),
+     "The web search found no copy of the story. 2 pages were read; none was confirmed as the same story."),
     (sentences.web_search, searched(live_pages_read=1, search_queries_failed=1),
      "Part of the web search failed. 1 page was read; it was not confirmed as the same story."),
     (sentences.web_search, searched(live_pages_read=2, search_disabled=True),
      "The web was not searched, because web search is switched off. 2 pages were read; none was "
      "confirmed as the same story."),
     (sentences.web_search, searched(search_queries_failed=3),
-     "The web search failed. There was no readable page, so it is not known whether the story "
+     "The web search failed. No web page could be read, so it is not known whether the story "
      "is still online."),
     (sentences.web_search, searched(matches=[HIT]),
      "The same story is still online on another page."),
@@ -219,7 +236,8 @@ CASES = [
      "The same story is still online on 2 other pages; 1 page that may have told the same story "
      "is gone."),
     (sentences.web_search, searched(live_pages_read=1, dead_same_story=[GONE, GONE]),
-     "No readable copy of the story found; 2 pages that may have told the same story are gone."),
+     "The web search confirmed no live copy of the story; 2 pages that may have told the same "
+     "story are gone."),
     (sentences.web_search, searched(matches=[HIT], relocated_to=HIT, relocation_old_in_new=0.6,
                                     relocation_covers_key_facts=False),
      "The same publisher has this story at another address; that page holds 60% of the original "

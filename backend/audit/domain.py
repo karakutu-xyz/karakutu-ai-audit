@@ -41,9 +41,10 @@ class Verdict(str, Enum):
 
 
 class StageName(str, Enum):
-    """The six steps executed by the current audit pipeline, in order."""
+    """The seven steps executed by the current audit pipeline, in order."""
     CLASSIFICATION = "classification"   # IPTC media topics + genre + geographic scope
     SIMILARITY = "similarity"           # find similar link (archive similarity index)
+    ARCHIVE_SEARCH = "archive_search"   # evidence only
     RELEVANCE = "relevance"             # out of scope?
     RELATED_REMOVALS = "related_removals"  # did other articles on the same subject vanish too?
     SOURCE = "source"                   # find the source of the article; is it live?

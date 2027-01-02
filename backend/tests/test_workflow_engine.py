@@ -19,7 +19,7 @@ async def test_disabled_model_never_fabricates_findings():
     assert result['synthetic'] is True
     assert result['response']['verdict'] == 'AUDIT_FAILED'
     assert [s['name'] for s in seen] == NAMES
-    assert [s['status'] for s in seen] == ['failed'] + ['skipped'] * 5
+    assert [s['status'] for s in seen] == ['failed'] + ['skipped'] * 6
 
 @pytest.mark.asyncio
 async def test_low_interest_short_circuits_after_related_check(monkeypatch):
@@ -43,11 +43,13 @@ async def test_low_interest_short_circuits_after_related_check(monkeypatch):
     finally:
         await engine.close()
     assert result['response']['verdict'] == 'LIKELY_LOW_PUBLIC_INTEREST'
-    assert [s['status'] for s in result['steps']] == ['skipped','completed','completed','completed','skipped','skipped']
+    assert [s['status'] for s in result['steps']] == (
+        ['skipped'] + ['completed'] * 4 + ['skipped'] * 2)
     assert result['response']['short_circuited_at'] == 'relevance'
-    assert result['steps'][3]['output']['details']['kept_unchecked'] is False
+    assert result['steps'][4]['output']['details']['kept_unchecked'] is False
     # The relevance call succeeded; the later steps must not read as a failure.
-    assert [s['output']['explanation'] for s in result['steps'][4:]] == ['Skipped: the article was judged of low public interest.'] * 2
+    skipped = 'Skipped: the article was judged of low public interest.'
+    assert [s['output']['explanation'] for s in result['steps'][5:]] == [skipped] * 2
 
 
 @pytest.mark.parametrize('mode', ['unavailable', 'model_failed', 'exception'])
@@ -100,10 +102,10 @@ async def test_unchecked_related_removals_keep_low_interest_article_in_full_pipe
     assert result['response']['short_circuited_at'] is None
     assert result['response']['flags'] == []
     assert reached == ['source', 'web_search']
-    details = result['steps'][3]['output']['details']
+    details = result['steps'][4]['output']['details']
     assert details['kept_unchecked'] is True
     assert details['kept_in_scope'] is False
-    assert result['steps'][3]['output']['outcome'] == 'inconclusive'
+    assert result['steps'][4]['output']['outcome'] == 'inconclusive'
     findings = result['response']['findings']
     assert ('the related-removals check could not run '
             f"({details['reason']}), so the article stayed in the audit.") in findings
@@ -148,13 +150,13 @@ async def test_unchecked_related_removals_sentence_survives_a_later_audit_failur
         await engine.close()
     response = result['response']
     assert response['verdict'] == 'AUDIT_FAILED'
-    assert result['steps'][3]['output']['details']['kept_unchecked'] is True
+    assert result['steps'][4]['output']['details']['kept_unchecked'] is True
     assert ('the related-removals check could not run (archive client disabled), so the '
             'article had stayed in the audit.') in response['findings']
 
 async def audit_with(monkeypatch, *, related, dead_source=False, web_fails=False,
                      relevant=True, archive=True):
-    """Run the six steps over invented step results."""
+    """Run the seven steps over invented step results."""
     from types import SimpleNamespace
     from audit.search.fetch import DeadCandidate
     from audit.workflow import source, web_search
@@ -304,7 +306,8 @@ async def test_measured_relocation_stops_graph(monkeypatch):
         await engine.close()
     assert result['response']['verdict'] == 'MOVED'
     assert result['response']['short_circuited_at'] == 'similarity'
-    assert [s['status'] for s in result['steps']] == ['skipped','completed','skipped','skipped','skipped','skipped']
+    assert [s['status'] for s in result['steps']] == (
+        ['skipped', 'completed'] + ['skipped'] * 5)
 
 @pytest.mark.asyncio
 async def test_invalid_model_output_keeps_raw_completion():
@@ -374,7 +377,7 @@ async def test_remaining_graph_paths(monkeypatch, mode, verdict, statuses):
     finally:
         await engine.close()
     assert result['response']['verdict'] == verdict
-    assert [s['status'] for s in result['steps']] == statuses
+    assert [s['status'] for s in result['steps']] == statuses[:2] + ['completed'] + statuses[2:]
     assert 'sensitive payload' not in str(result)
     # A failed model step still says whether web search ran, in the step and the verdict.
     down = 'Web search failed: all 3 search queries failed'
@@ -433,7 +436,7 @@ async def test_related_removals_keep_low_interest_article_in_scope(monkeypatch):
         await engine.close()
     assert result['response']['verdict'] == 'NOT_REMOVED'
     assert result['response']['flags'] == ['RELATED_REMOVALS']
-    assert result['steps'][3]['output']['details']['kept_in_scope'] is True
+    assert result['steps'][4]['output']['details']['kept_in_scope'] is True
 
 @pytest.mark.asyncio
 async def test_auto_model_resolution_skips_embeddings(monkeypatch):
@@ -527,7 +530,7 @@ async def test_unexpected_stage_failure_saves_trace_and_returns_failed_audit(mon
     assert seen[0]['output']['explanation'] == 'This step did not finish: an unexpected error stopped it.'
     assert seen[0]['model_calls'][0]['raw_completion'] == {'message':'actual raw text','score':None}
     assert seen[0]['evidence'][0]['output']['score'] is None
-    assert [step['status'] for step in seen] == ['failed'] + ['skipped'] * 5
+    assert [step['status'] for step in seen] == ['failed'] + ['skipped'] * 6
     assert 'secret exception text' not in str(result)
     json.dumps(result, allow_nan=False)
 
@@ -670,3 +673,76 @@ async def test_overlapping_runs_keep_private_agents_and_startup_defaults(monkeyp
     finally:
         release.set()
         await engine.close()
+
+
+@pytest.mark.parametrize('share,verdict', [(1.0, 'MOVED'), (.996, 'MOVED'), (.99, 'MOVED'),
+                                         (.9875, 'LIKELY_MOVED'), (.5, 'LIKELY_MOVED')])
+async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch, share, verdict):
+    from types import SimpleNamespace
+    from audit.search.base import SearchResult
+    from audit.search.fetch import DeadCandidate
+    from audit.workflow import source, web_search
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='No catalog')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence()
+
+    async def rel(*args, **kwargs):
+        return decided(True)
+
+    async def related(*args, **kwargs):
+        return related_removals.RelatedRemovalsEvidence()
+
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(
+            self_status='forwarded', self_containment=share, self_new_in_old=1.0,
+            forwards_to=SearchResult(url='https://paper.example/new', title='New', snippet=''),
+            dead_source=DeadCandidate(url='https://agency.example/story', title='Invented',
+                                      snippet='', status=404, reason='HTTP 404'),
+            source_status='dead')
+
+    async def web(*args, **kwargs):
+        pytest.fail('Web search must be skipped')
+
+    for module, fn in ((classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, related), (source, src), (web_search, web)):
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                   source=None, web_search=None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=Article(
+            url='https://paper.example/old', title='Invented', content='Invented prose')))
+    finally:
+        await engine.close()
+    response = result['response']
+    assert response['verdict'] == verdict
+    assert response['short_circuited_at'] == 'source'
+    assert 'SOURCE_DEAD' in response['flags']
+    assert response['findings'].startswith(
+        'The original address forwards to a new address of the same newspaper. ')
+    partial = verdict == 'LIKELY_MOVED'
+    assert ('Nobody has compared the key facts' in response['findings']) == partial
+    # The step and the result name the same share, rounded down.
+    shown = f'{int(share * 100)}% of the '
+    assert shown in result['steps'][-2]['output']['explanation']
+    assert shown + "original's text" in response['findings']
+    assert result['steps'][-1]['status'] == 'skipped'
+    assert result['steps'][-2]['output']['outcome'] == 'pass'
+    assert result['steps'][-2]['output']['details']['relocated_to'] == 'https://paper.example/new'
+
+
+def test_every_moved_copy_says_its_share_rounded_down():
+    from audit.search.base import SearchResult
+    from audit.workflow import pipeline, web_search
+    copy = SearchResult(url='https://paper.example/new', title='New', snippet='')
+    _, findings = pipeline._decide(web_search.WebSearchEvidence(
+        relocated_to=copy, relocation_old_in_new=.6375, relocation_new_in_old=.6375))
+    assert "63% of the original's text" in findings and 'forwards' not in findings
+
+
+def test_rounding_down_keeps_a_whole_percent():
+    from audit.search.textmatch import percent_down
+    assert [percent_down(share) for share in (.29, .57, .988, 1.0)] == ['29%', '57%', '98%', '100%']

@@ -233,7 +233,7 @@ async def test_large_step_records_are_bounded(offline_recording, record_property
     assert classification['input']['catalog']['topics'] == 1000
     assert classification['input']['catalog']['bytes'] > 400_000
     assert classification['model_calls'][0]['request']['messages'][1]['content']
-    related = result['steps'][3]
+    related = result['steps'][4]
     assert related['model_calls']
     assert len(related['output']['details']['prefiltered']) == 1
     assert related['input']['publish_date_in_prompt'] == '2030-03-11'
@@ -253,7 +253,7 @@ async def test_large_step_records_are_bounded(offline_recording, record_property
 
 async def test_debug_restores_full_bodies_but_inputs_stay_lean(offline_recording):
     result, request = await offline_recording(full=True)
-    related = result['steps'][3]
+    related = result['steps'][4]
     article_read = next(event for event in related['evidence'] if event.get('path') == '/articles')
     assert article_read['output']['news_text'] == request['removed_article']['content']
     fetched = result['steps'][1]['evidence'][-1]

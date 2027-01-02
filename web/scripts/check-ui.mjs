@@ -2585,6 +2585,11 @@ test("story evidence uses stored measurements and never treats a failed probe as
   let lines = evidenceSummary(step);
   assert.ok(lines.some((line) => line.text === "Original article · holds 99% of the text"));
   assert.ok(lines.some((line) => line.text === "Cited source · source.invalid · gone (HTTP 404)"));
+  // A forwarded original: the share belongs to the new address.
+  const moved = evidenceSummary({ name: "source", output: { details: {
+    self_containment: 0.5, relocated_to: "https://paper.invalid/new" } } });
+  assert.deepEqual([...moved].map(({ text, url }) => [text, url]),
+    [["New address · holds 50% of the text", "https://paper.invalid/new"]]);
   assert.ok(lines.some((line) => line.quote === "Fictional credited passage."));
   for (const status of [403, 404, 410, 500]) {
     step.evidence[0].output = { url: original, status };
@@ -4139,4 +4144,24 @@ test("a failed read stays marked while the next read runs", async () => {
   state = harness.render();
   assert.equal(state.failed, false);
   harness.unmount();
+});
+
+test("archive signs and copies stay in linked evidence lines", () => {
+  const { evidenceSummary } = load(path.join(root, "features/steps/evidenceSummary.ts"));
+  const lines = evidenceSummary({ name: "archive_search", output: { details: {
+    notice: { quote: "Invented court notice", check_date: "2024-05-03" },
+    reports: [{ url: "https://report.example.invalid/story", title: "Invented report",
+      newspaper: "Lantern", publish_date: "2024-05-03" }],
+    copies: [{ url: "https://copy.example.invalid/story", title: "Invented copy",
+      newspaper: "Beacon", publish_date: "2024-05-03", shared_words: 0.638,
+      online_at_last_check: true }],
+    searches_failed: 1, copies_unread: 2,
+  } } });
+  assert.equal(lines[0].quote, "Invented court notice");
+  assert.match(lines[1].text, /^Quotes the headline/);
+  assert.equal(lines[1].url, "https://report.example.invalid/story");
+  assert.match(lines[2].text, /63% of the article's distinctive words/);
+  assert.match(lines[2].text, /online at the archive's last check/);
+  assert.match(lines[3].text, /Failed searches: 1/);
+  assert.match(lines[4].text, /Copy texts could not be read: 2/);
 });

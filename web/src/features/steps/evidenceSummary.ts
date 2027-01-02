@@ -1,5 +1,5 @@
 import type { Step } from "../../types";
-import { containment, humanize } from "../../format";
+import { containment, humanize, percentDown } from "../../format";
 
 function pageState(status: number) {
   return status === 200 ? "opens" : [404, 410].includes(status)
@@ -87,12 +87,42 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
   }
   if (step.name === "similarity") {
     for (const candidate of items(details.candidates)) page(candidate);
+  } else if (step.name === "archive_search") {
+    const notice = record(details.notice);
+    if (typeof notice.quote === "string") {
+      lines.push({ text: `Saved block notice · ${notice.check_date ?? "date unknown"}`,
+        quote: notice.quote });
+    }
+    for (const [kind, label] of [["reports", "Quotes the headline"],
+      ["copies", "Copy at another outlet"]]) {
+      for (const value of items(details[kind])) {
+        const item = record(value);
+        const parts = [label, item.title, item.newspaper, item.publish_date];
+        if (kind === "copies" && typeof item.shared_words === "number") {
+          parts.push(`${percentDown(item.shared_words)} of the article's distinctive words`);
+        }
+        if (kind === "copies" && item.online_at_last_check === true) {
+          parts.push("online at the archive's last check");
+        }
+        lines.push({ text: parts.filter(Boolean).join(" · "), url: externalUrl(item.url) });
+      }
+    }
+    for (const [key, label] of [["searches_failed", "Failed searches"],
+      ["copies_unread", "Copy texts could not be read"],
+      ["reports_unread", "Report texts could not be read"]]) {
+      if (typeof details[key] === "number" && details[key] > 0) {
+        lines.push({ text: `${label}: ${details[key]}` });
+      }
+    }
   } else if (step.name === "source") {
     if (typeof details.attribution_quote === "string" && details.attribution_quote) {
       lines.push({ text: "Attribution quote", quote: details.attribution_quote });
     }
     const measured = containment(details.self_containment);
-    if (measured) lines.push({ text: `Original article · ${measured}` });
+    // After forwarding, the measured page is the new address, not the original.
+    const forwarded = externalUrl(details.relocated_to);
+    if (measured) lines.push(forwarded ? { text: `New address · ${measured}`, url: forwarded }
+      : { text: `Original article · ${measured}` });
     const sourceMeasured = containment(details.source_containment);
     if (sourceMeasured) lines.push({ text: `Cited source · ${sourceMeasured}` });
     page(details.dead_source, "Cited source · ");

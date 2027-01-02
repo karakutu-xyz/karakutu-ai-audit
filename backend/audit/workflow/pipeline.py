@@ -3,21 +3,22 @@
     1. classification     IPTC media topics (≤5, ranked) + genre + geographic scope — metadata,
                           never fails the audit
     2. similarity         find similar link: the archive's similarity index, fetched and measured —
-                          a measured republication ends the audit as MOVED (steps 3–6 skipped)
-    3. relevance          out of scope? — may exit as LIKELY_LOW_PUBLIC_INTEREST or,
+                          a measured republication ends the audit as MOVED (steps 3–7 skipped)
+    3. archive_search     a block notice, block reports and copies elsewhere, from the archive's own
+                          search — shown to the reviewer only, never used for the verdict
+    4. relevance          out of scope? — may exit as LIKELY_LOW_PUBLIC_INTEREST or,
                           with a measured same-publisher partial copy holding ≥50% or a
                           qualifying rewrite, LIKELY_MOVED; uncertainty or model failure keeps scope …
-    4. related_removals   … unless other articles on the SAME subject vanished from the archive
+    5. related_removals   … unless other articles on the SAME subject vanished from the archive
                           within ±14 days: the RELATED_REMOVALS flag keeps the audit in scope
                           (operator's rule). Never fails the audit.
-    5. source             the article itself (premise probe) + the outlet/agency it credits; a
+    6. source             the article itself (premise probe) + the outlet/agency it credits; a
                           dead cited source is the SOURCE_DEAD red flag
-    6. web_search         is the story reachable elsewhere or on the publisher's site? Skipped
-                          when step 5 found the article live at its own URL.
+    7. web_search         is the story reachable elsewhere or on the publisher's site? Skipped
+                          when step 6 found the article live at its own URL.
 
 `_decide` chooses evidence verdicts in plain code, including measured low-interest relocations.
 """
-import math
 from typing import List, Optional
 
 from audit.domain import (
@@ -25,7 +26,7 @@ from audit.domain import (
     Verdict,
 )
 from audit.search.rewrite import STUB_MAX_WORDS, RewriteSignal
-from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN
+from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN, percent_down
 from audit.search.base import SearchResult
 from audit.search.urls import same_publisher
 from audit.workflow import related_removals, web_search
@@ -53,11 +54,6 @@ def _best_partial_relocation(sim: SimilarityEvidence) -> Optional[SimilarCandida
         key=lambda c: c.old_in_new,
         default=None,
     )
-
-
-def _percent_down(share: float) -> str:
-    """Whole percent rounded down, so a share below the floor never reads as the floor."""
-    return f"{math.floor(share * 100)}%"
 
 
 def _low_interest_response(
@@ -102,7 +98,7 @@ def _low_interest_response(
         o, n = candidate.old_in_new, candidate.new_in_old
         findings += (
             f"Relocation note: a same-publisher page at {candidate.url} holds "
-            f"{_percent_down(o)} of the original's text (and {n:.0%} of that page comes from "
+            f"{percent_down(o)} of the original's text (and {percent_down(n)} of that page comes from "
             f"the original), below the {LOW_INTEREST_RELOCATION_FLOOR:.0%} floor "
             "for a likely move; a person may want to compare the two. "
         )
@@ -182,7 +178,7 @@ def _with_classification(findings: str, classification: Optional[Classification]
 
 def _similarity_details(sim) -> dict:
     return {
-        "available": sim.available, "reason": sim.reason,
+        "available": sim.available, "reason": sim.reason, "move_unread": sim.move_unread,
         "candidates": [c.model_dump() for c in sim.candidates],
         "rewrite": sim.rewrite.model_dump() if sim.rewrite else None,
         "relocated_to": sim.relocated_to.url if sim.relocated_to else None,
@@ -198,7 +194,10 @@ def _related_details(rr) -> dict:
 
 
 def _source_details(src) -> dict:
-    d = src.model_dump(exclude={"live_source", "dead_source", "extra_hits"})
+    d = src.model_dump(exclude={"live_source", "dead_source", "extra_hits", "forwards_to"})
+    d["relocated_to"] = src.forwards_to.url if src.forwards_to else None
+    d["old_in_new"] = src.self_containment if src.forwards_to else None
+    d["new_in_old"] = src.self_new_in_old if src.forwards_to else None
     d["live_source"] = src.live_source.url if src.live_source else None
     d["dead_source"] = src.dead_source.model_dump() if src.dead_source else None
     d["extra_hits"] = [h.url for h in src.extra_hits]
@@ -243,6 +242,11 @@ def _decide(web) -> tuple[Verdict, str]:
     demoted (`related_same_publisher`) are surfaced as reviewer context on every verdict.
     """
     verdict, findings = _decide_verdict(web)
+    if web.original_forwards:
+        findings = ("The original address forwards to a new address of the same newspaper. "
+                    + findings)
+        if verdict == Verdict.LIKELY_MOVED:
+            findings += " Nobody has compared the key facts of the two pages yet."
     if web.related_same_publisher:
         urls = ", ".join(r.url for r in web.related_same_publisher)
         findings += (
@@ -270,7 +274,7 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
     if web.live_at_original_url:
         at = f" ({web.original_url})" if web.original_url else ""
         measured = (
-            f" (measured: {web.original_url_containment:.0%} of the archived text "
+            f" (measured: {percent_down(web.original_url_containment)} of the archived text "
             f"appears on the live page)"
             if web.original_url_containment is not None else ""
         )
@@ -296,7 +300,7 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             # text cannot have been gutted, whatever the model claims — the
             # truncation-is-not-omission lesson, enforced by arithmetic.
             findings = (
-                f"Measured republication: {o:.0%} of the original's text is contained in "
+                f"Measured republication: {percent_down(o)} of the original's text is contained in "
                 f"the same-publisher copy at {web.relocated_to.url}; added or reworded "
                 f"details in the copy do not change this."
             )
@@ -315,20 +319,20 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             )
             findings = (
                 f"Same-publisher rewrite at {web.relocated_to.url}: its headline shares "
-                f"{_percent_down(signal.title_overlap)} of the original's headline words"
+                f"{percent_down(signal.title_overlap)} of the original's headline words"
             )
             if signal.own_words < STUB_MAX_WORDS:
                 findings += "; the original's text was too short to compare"
             else:
                 findings += (
-                    f", and {_percent_down(signal.word_overlap)} of the original's "
+                    f", and {percent_down(signal.word_overlap)} of the original's "
                     "distinctive words appear in it"
                 )
             findings += f". The two pages were published {published}. "
             if signal.own_words >= STUB_MAX_WORDS and o is not None and n is not None:
                 findings += (
-                    f"The wording differs: {_percent_down(o)} of the original's text "
-                    f"appears in the copy, and {_percent_down(n)} of the copy's text "
+                    f"The wording differs: {percent_down(o)} of the original's text "
+                    f"appears in the copy, and {percent_down(n)} of the copy's text "
                     "comes from the original. "
                 )
             return (Verdict.LIKELY_MOVED,
@@ -356,8 +360,8 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         # stays available in this band ONLY — with a measured-contained copy it is
         # arithmetically impossible, and a measured sibling never reaches here.
         pcts = (
-            f"{o:.0%} of the original's text appears in the copy, and {n:.0%} of the "
-            f"copy's text comes from the original"
+            f"{percent_down(o)} of the original's text appears in the copy, and "
+            f"{percent_down(n)} of the copy's text comes from the original"
         )
         if not web.relocation_covers_key_facts:
             missing = "; ".join(web.omissions) or "key facts of the original"
@@ -403,8 +407,8 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         )
         return (
             Verdict.POSSIBLE_CENSORSHIP,
-            f"FLAGGED FOR HUMAN REVIEW (not a finding of censorship). No live copy of this "
-            f"story could be found, and {len(web.dead_same_story)} copy/copies that appear to "
+            f"FLAGGED FOR HUMAN REVIEW (not a finding of censorship). The web search step "
+            f"confirmed no live copy of this story, and {len(web.dead_same_story)} copy/copies that appear to "
             f"be the same story are unreachable: {dead}. A dead link is not proof of anything "
             f"on its own — a human auditor must establish what happened.",
         )
@@ -445,12 +449,12 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             Verdict.INCONCLUSIVE,
             f"The candidate list contained {candidate_counts(web)}, but all {web.unreadable_count} "
             "were non-article files (PDFs, sitemaps), bot-blocked, or unreachable — no readable "
-            "news page came back, so the story was never actually searched for. This is a "
+            "news page came back, so the web search could not check the story. This is a "
             "SEARCH-QUALITY failure, not evidence about the removed article. "
             "No inference of censorship.",
         )
     return (
         Verdict.INCONCLUSIVE,
-        f"There were no usable results at all ({candidate_counts(web)}), so the "
+        f"There were no usable results for the web check ({candidate_counts(web)}), so the "
         "story could not be checked against readable pages. No inference of censorship.",
     )

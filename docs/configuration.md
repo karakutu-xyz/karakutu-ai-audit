@@ -36,7 +36,7 @@ assignments are not project configuration. `MODEL_MAX_TOKENS` is an output count
 | `POSTGRES_PASSWORD` | Optional local PostgreSQL service password; tooling only. | empty (service refuses to start) | test/live: only with optional PostgreSQL Compose file; production: provider credentials | yes | Generate with openssl rand -hex 16 |
 | `TEST_POSTGRES_URL` | Test-only admin URL to a throwaway PostgreSQL server; creates/drops one database per test. | empty (temporary SQLite) | manual PostgreSQL pytest: admin URL; make test-postgres: generated | yes | Isolated test server; never production |
 | `MAX_CONCURRENT_RUNS` | Concurrent audits inside the single API process (1 to 8). | 1 | test/live/production: default sufficient | no | Operator capacity choice |
-| `RECORD_FULL_EVIDENCE` | Keep full archive and fetched page bodies in private step evidence for debugging; inputs remain lean and exact model calls are always retained. | false | test: ignored; live/production: optional | no | Enable only when full local evidence is needed |
+| `RECORD_FULL_EVIDENCE` | Keep full archive and fetched page bodies in private step evidence for debugging (archive searches keep a summary only); inputs remain lean and exact model calls are always retained. | false | test: ignored; live/production: optional | no | Enable only when full local evidence is needed |
 | `MODEL_ENABLED` | Enable model calls; test mode always ignores integrations. | false (example enables it) | test: ignored; live/production: true for useful audits | no | Choose true for live |
 | `MODEL_BASE_URL` | Local/Tilt OpenAI-compatible inference endpoint. | http://127.0.0.1:1234/v1 | test: ignored; live/production: reachable endpoint | no | LM Studio server; Scaleway console inference endpoint |
 | `MODEL_PROVIDER` | Provider profile: lmstudio or openai_compatible. | lmstudio | test: ignored; live/production: choose provider | no | LM Studio or provider profile |
@@ -308,12 +308,12 @@ archive call; it is not a readiness gate or a periodic health probe.
 | --- | --- |
 | `disabled` | No archive base URL (also always in test mode). |
 | `unchecked` | Configured with no call outcome yet; offline wallet validation passed if configured. |
-| `ok` | The latest archive GET returned successful JSON. |
+| `ok` | The latest archive request returned successful JSON, or 404/410 for a single article. |
 | `wallet_missing` | The configured wallet file does not exist. |
 | `wallet_unreadable` | Wallet cannot be opened or parsed into a private RSA key, including invalid inline JSON. |
 | `auth_unavailable` | Wallet loaded, but obtaining or refreshing the read token failed for another reason (for example an unexpected sign-in response). |
 | `unreachable` | Network failure, 5xx, invalid JSON or another unsuccessful HTTP response, including during sign-in. |
-| `rejected` | Archive GET returned 401/403 after the refresh/retry, refused it while refresh was cooling down, or sign-in returned 401/403 (for example a wallet that is not allowed). |
+| `rejected` | The archive returned 401/403 after the refresh/retry, refused a request while refresh was cooling down, refused one of the archive search step (which never refreshes the sign-in), or sign-in returned 401/403 (for example a wallet that is not allowed). |
 
 Wallet failures are checked offline at client creation and retried on calls.
 Valid keys and read tokens retain their existing process-local caches; restart to

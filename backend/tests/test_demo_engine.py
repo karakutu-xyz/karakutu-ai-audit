@@ -100,12 +100,12 @@ async def test_demo_contract_and_deterministic_verdict(number, verdict):
     assert observed[1]["evidence"][0]["demo"] is True
     if verdict == Verdict.MOVED:
         assert response.short_circuited_at == StageName.SIMILARITY
-        assert [step["status"] for step in observed] == ["completed"] * 2 + ["skipped"] * 4
+        assert [step["status"] for step in observed] == ["completed"] * 2 + ["skipped"] * 5
         assert all(not step["model_calls"] and not step["evidence"] for step in observed[2:])
     else:
         assert response.short_circuited_at is None
         assert all(step["status"] == "completed" for step in observed)
-        for step in observed[4:]:
+        for step in observed[5:]:
             assert step["evidence"][0]["type"] == "search"
             assert ".example.invalid/" in step["evidence"][0]["results"][0]["url"]
 
@@ -174,7 +174,7 @@ async def test_delay_per_step_and_cancellation_propagates(monkeypatch):
 
     monkeypatch.setattr("audit.demo_engine.asyncio.sleep", record_sleep)
     await engine.run(request_for(2))
-    assert delays == [0.4] * 6  # Skipped steps also yield for the running timeline.
+    assert delays == [0.4] * 7  # Skipped steps also yield for the running timeline.
 
     async def cancel_sleep(delay):
         raise asyncio.CancelledError
@@ -231,7 +231,7 @@ def test_test_mode_cancels_demo_during_step_delay_and_keeps_progress(tmp_path):
         assert stopped["status"] == "cancelled"
         assert stopped["verdict"] is None and stopped["output"] is None
         assert stopped["steps"][:len(before["steps"])] == before["steps"]
-        assert 1 <= len(stopped["steps"]) < 6
+        assert 1 <= len(stopped["steps"]) < 7
         assert stopped["summary"]["verdict_label"] == "Stopped by a person"
         assert stopped["summary"]["failed_steps"] == []
         assert client.get(f"/api/runs/{run_id}/details").json() == stopped

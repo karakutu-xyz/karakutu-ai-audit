@@ -6,8 +6,9 @@ reads to these fields. Only fields this service uses are declared;
 `model_config = ConfigDict(extra="ignore")` tolerates added server fields.
 """
 from typing import List, Optional
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class NewspaperRef(BaseModel):
@@ -62,6 +63,7 @@ class ArticleRecord(BaseModel):
     title: str = ""
     description: str = ""
     news_text: str = ""
+    availability: Optional[str] = None
     status: Optional[int] = None
     publish_date: Optional[str] = None
     language_code: Optional[str] = None
@@ -69,6 +71,11 @@ class ArticleRecord(BaseModel):
     authors: List[Author] = Field(default_factory=list)
     versions: List[VersionEntry] = Field(default_factory=list)
     checks: dict = Field(default_factory=dict)
+
+    @field_validator("availability", mode="before")
+    @classmethod
+    def readable_availability(cls, value):
+        return value if isinstance(value, str) else None
 
 
 class SimilarArticle(BaseModel):
@@ -86,6 +93,7 @@ class SimilarArticle(BaseModel):
     publish_date: Optional[str] = None
     newspaper: Optional[str] = None
     status: Optional[int] = None
+    known_move: bool = False
     similarity_score: float = 0.0
     url_similarity: float = 0.0
     title_similarity: float = 0.0
@@ -99,3 +107,31 @@ class SimilarArticlesResult(BaseModel):
 
     total: int = 0
     articles: List[SimilarArticle] = Field(default_factory=list)
+
+
+class FoundArticle(BaseModel):
+    """A search lead; its saved text requires a separate article read."""
+
+    model_config = ConfigDict(extra="ignore")
+    id: int
+    link: str
+    title: str | None = None
+    description: str | None = None
+    publish_date: str | None = None
+    newspaper: str = ""
+    availability: Optional[str] = None
+    status: int | None = None
+
+    @field_validator("availability", mode="before")
+    @classmethod
+    def readable_availability(cls, value):
+        return value if isinstance(value, str) else None
+
+    @field_validator("link")
+    @classmethod
+    def web_link(cls, value):
+        """Only a plain web address: anything after a space could be article text."""
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or value.split() != [value]:
+            raise ValueError("not a web address")
+        return value

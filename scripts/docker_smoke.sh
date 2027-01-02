@@ -328,7 +328,10 @@ log "      live run $status, verdict $(json 'd["verdict"]'), error $(json '(d.ge
 # The fake model's answers and the unreachable .example article make this deterministic.
 check "live benchmark succeeded with the expected verdict ($status, $(json 'd["verdict"]'))" \
   test "$status/$(json 'd["verdict"]')" = succeeded/INCONCLUSIVE
-check "all six steps recorded" test "$(json '[s["name"] for s in d["steps"]]')" = "['classification', 'similarity', 'relevance', 'related_removals', 'source', 'web_search']"
+expected_steps="['classification', 'similarity', 'archive_search', 'relevance', "
+expected_steps+="'related_removals', 'source', 'web_search']"
+check "all seven steps recorded" test \
+  "$(json '[s["name"] for s in d["steps"]]')" = "$expected_steps"
 check "relevance step completed on its assigned model" \
   test "$(json 'next(s["status"] + "/" + str(s["model"]) for s in d["steps"] if s["name"] == "relevance")')" = completed/fake-relevance
 check "json_schema was rejected, then json_object parsed" \

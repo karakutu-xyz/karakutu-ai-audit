@@ -33,6 +33,10 @@ def similarity(state, engine):
             'archive_enabled': engine.archive.enabled}
 
 
+def archive_search(state, engine):
+    return similarity(state, engine)
+
+
 def relevance(state, engine):
     article = state['request'].removed_article
     prose = prose_of(article.content or '') or article.content or ''
@@ -87,7 +91,8 @@ def web_search(state, engine):
 
 
 BUILDERS = {fn.__name__: fn for fn in
-            (classification, similarity, relevance, related_removals, source, web_search)}
+            (classification, similarity, archive_search, relevance,
+             related_removals, source, web_search)}
 
 
 def build(name, state, engine):

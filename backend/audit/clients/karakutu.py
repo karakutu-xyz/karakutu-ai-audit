@@ -1,4 +1,5 @@
-"""Optional, GET-only archive integration; never writes to the archive."""
+"""Optional, read-only archive integration; never writes to the archive."""
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from audit.clients.models import ArticleRecord, SimilarArticle
+from audit.clients.models import ArticleRecord, FoundArticle, SimilarArticle
 from audit.clients.concepts import Concept
 from audit.model import trace
 from audit.evidence import archive_output, bounded, record_full_evidence
@@ -100,7 +101,7 @@ def normalize_article(body) -> dict | None:
         })
     return {
         **{key: article.get(key) for key in (
-            'id', 'status', 'publish_date', 'language_code', 'newspaper',
+            'id', 'status', 'availability', 'publish_date', 'language_code', 'newspaper',
         )},
         'url': article.get('link'),
         'title': article.get('title') or latest.get('title') or '',
@@ -110,6 +111,29 @@ def normalize_article(body) -> dict | None:
         'versions': versions,
         'checks': body['checks'] if isinstance(body.get('checks'), dict) else {},
     }
+
+
+def found_articles(body):
+    """Answers of `/search`: `items` on the current archive, `hits` on the older one."""
+    if not isinstance(body, dict):
+        return None
+    current = 'items' in body
+    rows = body.get('items' if current else 'hits')
+    if not isinstance(rows, list):
+        return None
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item = row.get('article' if current else '_source')
+        if not isinstance(item, dict):
+            continue
+        item = {**item, 'newspaper': newspaper_name(item.get('newspaper'))}
+        try:
+            found.append(FoundArticle.model_validate(item))
+        except ValueError:
+            continue
+    return found if found or not rows else None
 
 
 class KarakutuClient:
@@ -163,13 +187,26 @@ class KarakutuClient:
     async def close(self):
         await self.http.aclose()
 
-    async def _get(self, path, params=None, outcome=None):
-        """`outcome`, when given, receives this request's final status and state."""
+    async def _get(self, path, params=None, outcome=None, *, evidence_only=False):
+        return await self._request('GET', path, params, outcome, evidence_only=evidence_only)
+
+    async def _request(self, method, path, params=None, outcome=None, *,
+                       evidence_only=False):
+        """`outcome`, when given, receives this request's final status and state.
+
+        An `evidence_only` request waits once when the archive's limit is reached. It never
+        renews the shared sign-in, so a refusal cannot cost a later step its own reads.
+        """
         if not self.enabled:
             return None
         # A recorded copy only: the request itself always sends the real parameters.
-        recorded = params if record_full_evidence.get() else bounded(params)
-        event = {'type':'archive_get', 'path':path, 'params':recorded, 'output':None, 'status':None, 'error_type':None}
+        recorded = (params if record_full_evidence.get() and path != '/search'
+                    else bounded(params))
+        event = {
+            'type': 'archive_search' if path == '/search' else 'archive_get',
+            'path': path, 'params': recorded, 'output': None,
+            'status': None, 'error_type': None,
+        }
         events = trace.get()
         if events is not None:
             events.append(event)
@@ -182,11 +219,13 @@ class KarakutuClient:
         completed = True
         try:
             headers = {'Authorization': f'Bearer {token}'} if token else {}
-            result = await self.http.get(self.base_url + path, params=params, headers=headers)
+            send = self.http.post if method == 'POST' else self.http.get
+            arguments = {'json': params} if method == 'POST' else {'params': params}
+            result = await send(self.base_url + path, headers=headers, **arguments)
             event['status'] = result.status_code
             if outcome is not None:
                 outcome['status'] = result.status_code
-            if result.status_code in (401, 403) and self.auth:
+            if result.status_code in (401, 403) and self.auth and not evidence_only:
                 token = await self.auth.get_token(force=True, rejected_token=token)
                 if not token:
                     event['error_type'] = (
@@ -194,7 +233,22 @@ class KarakutuClient:
                         else 'AuthenticationUnavailable'
                     )
                     return None
-                result = await self.http.get(self.base_url + path, params=params, headers={'Authorization': f'Bearer {token}'})
+                headers = {'Authorization': f'Bearer {token}'}
+                result = await send(
+                    self.base_url + path, headers=headers,
+                    **arguments)
+                event['retry_status'] = result.status_code
+                if outcome is not None:
+                    outcome['status'] = result.status_code
+            if result.status_code == 429 and evidence_only:
+                try:
+                    delay = float(result.headers.get('Retry-After', '60'))
+                    if not math.isfinite(delay) or delay < 0:
+                        delay = 60
+                except ValueError:
+                    delay = 60
+                await asyncio.sleep(min(delay, 60))
+                result = await send(self.base_url + path, headers=headers, **arguments)
                 event['retry_status'] = result.status_code
                 if outcome is not None:
                     outcome['status'] = result.status_code
@@ -204,6 +258,8 @@ class KarakutuClient:
                 event['output'] = archive_output(path, body)
             except Exception as exc:  # noqa: BLE001 — recording never changes the read
                 event['output'] = {'summary': {'record_error': type(exc).__name__}}
+            if path == '/search' and found_articles(body) is None:
+                raise ValueError('Malformed archive search response')
             return body
         except (httpx.HTTPError, ValueError) as exc:
             event['error_type'] = type(exc).__name__
@@ -216,25 +272,37 @@ class KarakutuClient:
             if completed:
                 self._record_state(event, outcome)
 
-    async def get_article_by_url(self, url):
-        body = await self._get('/articles', {'url': url})
+    async def search_articles(
+        self, body: dict, *, evidence_only=False,
+    ) -> list[FoundArticle] | None:
+        """Search the archive. None: the search failed or was refused; []: nothing found."""
+        try:
+            body = await self._request('POST', '/search', body, evidence_only=evidence_only)
+        except Exception:
+            return None
+        return found_articles(body)
+
+    async def get_article_by_url(self, url, *, evidence_only=False):
+        body = await self._get('/articles', {'url': url}, evidence_only=evidence_only)
         try:
             return ArticleRecord.model_validate(normalize_article(body))
         except Exception:
             return None
 
-    async def find_similar_by_url(self, url, limit=5):
+    async def find_similar_by_url(self, url, limit=5, outcome=None):
+        """`outcome` receives `move_unread` when a recorded move has no readable address."""
         article = await self.get_article_by_url(url)
         if not article:
             return []
+        move = await self.known_move(article, outcome)
         body = await self._get(f'/articles/{article.id}/similar', {'limit': limit, 'date_range_days': 30})
         if not isinstance(body, dict):
-            return []
+            return [move] if move else []
         current = 'items' in body
         items = body.get('items' if current else 'articles')
         if not isinstance(items, list):
-            return []
-        articles = []
+            return [move] if move else []
+        articles = [move] if move else []
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -246,10 +314,38 @@ class KarakutuClient:
                 }}
                 item['newspaper'] = newspaper_name(item.get('newspaper'))
             try:
-                articles.append(SimilarArticle.model_validate(item))
+                hit = SimilarArticle.model_validate(item)
+                if move is not None and hit.id == move.id:
+                    # The list also holds the day gap and the scores: keep them.
+                    articles[0] = hit.model_copy(update={'known_move': True})
+                else:
+                    articles.append(hit)
             except ValueError:
                 continue
         return articles
+
+    async def known_move(self, article, outcome=None):
+        """Read the destination only when the archive records a redirect."""
+        if article.availability != 'redirected':
+            return None
+        body = await self._get(f'/articles/{article.id}', {'expand': ['redirect']})
+        redirect = body.get('redirect') if isinstance(body, dict) else None
+        if isinstance(body, dict) and redirect is None:
+            return None  # The archive answered, and knows no new address.
+        if isinstance(redirect, dict):
+            try:
+                move = SimilarArticle.model_validate({
+                    **redirect, 'newspaper': newspaper_name(redirect.get('newspaper')),
+                    'known_move': True,
+                })
+                address = urlsplit(move.link)
+                if address.scheme in ('http', 'https') and address.hostname:
+                    return move
+            except ValueError:
+                pass
+        if outcome is not None:
+            outcome['move_unread'] = True
+        return None
 
     async def list_concepts(self, scheme, locale='en-GB'):
         body = await self._get('/concepts', {'scheme': scheme, 'locale': locale}) or {}
@@ -282,8 +378,9 @@ class KarakutuClient:
                     and (total is None or (type(total) is int and total <= len(entries))))
         return first, len(readable) == len(entries) and complete
 
-    async def get_article(self, article_id):
-        body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
+    async def get_article(self, article_id, *, evidence_only=False):
+        body = await self._get(f'/articles/{article_id}',
+                               {'expand': ['checks', 'versions']}, evidence_only=evidence_only)
         try:
             return ArticleRecord.model_validate(normalize_article(body))
         except Exception:
@@ -582,9 +679,12 @@ def first_dead_check_date(checks):
                      key=lambda e: e['check_date'])
     first = None
     for entry in entries:
-        if entry.get('status') == 200:
+        gone = (entry.get('status') in (404, 410, 451)
+                or (entry.get('status') == 200
+                    and entry.get('content_status') in ('soft_404', 'replaced')))
+        if entry.get('status') == 200 and not gone:
             first = None
-        elif entry.get('status') in (404, 410, 451) and first is None:
+        elif gone and first is None:
             first = entry['check_date']
     return first
 

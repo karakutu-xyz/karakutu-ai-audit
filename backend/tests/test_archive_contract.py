@@ -1108,3 +1108,113 @@ async def test_first_dead_check_requires_complete_metadata(archive_client, metad
     body = {'checks': {'entries': [{'check_date': 102, 'status': 404}], **metadata}}
     client = await archive_client(lambda request: httpx.Response(200, json=body))
     assert await client.first_dead_check(7) == (102, complete)
+
+
+@pytest.mark.parametrize('availability', [None, 'available', 'removed', 123, {}])
+def test_availability_is_optional_and_malformed_is_ignored(availability):
+    from audit.clients.models import FoundArticle
+    expected = availability if isinstance(availability, str) else None
+    record = ArticleRecord.model_validate(normalize_article(current_read(
+        article=current_article(availability=availability))))
+    assert record.availability == expected
+    found = FoundArticle(**current_article(availability=availability, newspaper=''))
+    assert found.availability == expected
+
+
+@pytest.mark.parametrize('similar_failed', [False, True])
+@pytest.mark.parametrize('redirect', ['good', 'failed', 'malformed', 'absent'])
+async def test_redirect_is_first_and_survives_similar_failure(
+    archive_client, similar_failed, redirect,
+):
+    requests = []
+
+    def handle(request):
+        requests.append((request.url.path, dict(request.url.params)))
+        if request.url.path == '/articles':
+            article = current_article()
+            if redirect != 'absent':
+                article['availability'] = 'redirected'
+            else:
+                article.pop('availability')
+            return httpx.Response(200, json=current_read(article=article))
+        if request.url.path == '/articles/7':
+            assert request.url.params.get_list('expand') == ['redirect']
+            return httpx.Response(503 if redirect == 'failed' else 200, json={
+                'redirect': current_article(9) if redirect == 'good' else {'id': 9}})
+        assert request.url.path == '/articles/7/similar'
+        return httpx.Response(503 if similar_failed else 200, json={
+            'items': [{'article': current_article(i)} for i in (8, 9)]})
+
+    client = await archive_client(handle)
+    hits = await client.find_similar_by_url('https://news.example/invented-7')
+    expected = ([9] if similar_failed else [9, 8]) if redirect == 'good' else (
+        [] if similar_failed else [8, 9])
+    assert [h.id for h in hits] == expected
+    assert [h.id for h in hits if h.known_move] == ([9] if redirect == 'good' else [])
+    if redirect == 'absent':
+        assert requests == [('/articles', {'url': 'https://news.example/invented-7'}),
+                            ('/articles/7/similar', {'limit': '5', 'date_range_days': '30'})]
+    else:
+        assert requests.count(('/articles/7', {'expand': 'redirect'})) == 1
+
+
+async def test_a_move_keeps_what_the_similar_list_says_about_it(archive_client):
+    def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(200, json=current_read(
+                article=current_article(availability='redirected')))
+        if request.url.path == '/articles/7':
+            return httpx.Response(200, json={'redirect': current_article(9)})
+        return httpx.Response(200, json={'items': [
+            {'article': current_article(8)},
+            {'article': current_article(9), 'similarity_score': .8, 'date_proximity_days': 1}]})
+
+    client = await archive_client(handle)
+    move, other = await client.find_similar_by_url('https://news.example/invented-7')
+    assert (move.id, move.known_move, move.similarity_score) == (9, True, .8)
+    # The rewrite rule uses the day gap only when the archive sent one.
+    assert move.date_proximity_days == 1 and 'date_proximity_days' in move.model_fields_set
+    assert (other.id, other.known_move) == (8, False)
+
+
+@pytest.mark.parametrize('similar', [[], [8]])
+@pytest.mark.parametrize('status,redirect,unread', [
+    (429, None, True), (503, None, True), (200, {'id': 9}, True),
+    (200, {'id': 9, 'link': ' '}, True), (200, {'id': 9, 'link': 'http://[invalid'}, True),
+    (200, {'id': 9, 'link': 'https:///invented'}, True), (200, None, False)])
+async def test_a_recorded_move_that_cannot_be_read_is_said(
+    archive_client, monkeypatch, status, redirect, unread, similar,
+):
+    from audit.domain import Article
+    from audit.search.fetch import FetchOutcome
+    from audit.workflow import sentences, similarity
+
+    def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(200, json=current_read(
+                article=current_article(availability='redirected')))
+        if request.url.path == '/articles/7':
+            return httpx.Response(status, json={'redirect': redirect})
+        return httpx.Response(200, json={'items': [{'article': current_article(i)} for i in similar]})
+
+    async def fetch(*args, **kwargs):
+        return FetchOutcome()
+
+    monkeypatch.setattr(similarity, 'fetch_candidates', fetch)
+    article = Article(url='https://news.example/invented-7', title='Invented', content='Invented')
+    ev = await similarity.run(article, client=await archive_client(handle))
+    assert ev.move_unread is unread and ev.available is bool(similar)
+    said = 'recorded a move to another address, but that address could not be read.'
+    assert (said in sentences.similarity(ev)) is unread
+
+
+@pytest.mark.parametrize('content_status', ['soft_404', 'replaced', 'unchanged', None])
+def test_content_removal_date(content_status):
+    from audit.clients.karakutu import first_dead_check_date
+    checks = {'entries': [{'status': 404, 'check_date': 100},
+                          {'status': 200, 'content_status': content_status, 'check_date': 200}]}
+    assert first_dead_check_date(checks) == (
+        100 if content_status in ('soft_404', 'replaced') else None)
+    checks['entries'].pop(0)
+    assert first_dead_check_date(checks) == (
+        200 if content_status in ('soft_404', 'replaced') else None)

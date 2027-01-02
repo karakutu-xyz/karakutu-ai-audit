@@ -415,7 +415,8 @@ def _build_result(run, *, lineage, revision, secret_values) -> dict:
         return value if isinstance(value, dict) else {}
 
     web, sim, source = (details(s) for s in ("web_search", "similarity", "source"))
-    relocation = web if web.get("relocated_to") else sim
+    relocation = (web if web.get("relocated_to") else
+                  source if source.get("relocated_to") else sim)
     classification = _classification(output.get("classification"))
     eligible = _recordable(run)
     result = {

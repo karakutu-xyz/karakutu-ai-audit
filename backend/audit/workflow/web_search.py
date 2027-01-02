@@ -1,9 +1,9 @@
-"""Step 5 — the web-evidence stage.
+"""The web-evidence stage.
 
 Search exact phrases (removed-address, headline, key sentence) within the audit's
 shared three-query budget, fetch
 the leads, and report what each fetched page is. Earlier steps hand over what they already found and fetched (archive similarity
-candidates from step 2, cited-source leads from step 4): those leads head the candidate
+candidates from the similarity step, cited-source leads from the source step): those leads head the candidate
 list and nothing already fetched is fetched again. This module NEVER decides a verdict —
 it reports evidence and `pipeline._decide` alone turns that into a verdict. Reading order
 below: models → agent builder → run orchestration → prompt/grounding helpers.
@@ -110,13 +110,15 @@ class WebSearchEvidence(BaseModel):
     ever authoring a censorship claim.
     """
     # The audit-premise probe: is the "removed" article simply live at its OWN URL, with
-    # its text measurably intact? Populated by the PIPELINE from step 4's probe (the source
+    # its text measurably intact? Populated by the PIPELINE from the source step's probe (the source
     # stage fetches and measures the removed URL); THIS STAGE NEVER SETS THEM. When the
     # premise fails the pipeline skips this stage altogether, so every other field stays
     # empty. A URL the archive reports as removed can still answer 200 with the article intact.
     live_at_original_url: bool = False
     original_url: Optional[str] = None                 # the URL probed; set only with the flag
     original_url_containment: Optional[float] = None   # measured old_in_new vs the live page
+    # The source step found that the original URL forwards to `relocated_to`.
+    original_forwards: bool = False
     # A live copy at the SAME publisher under a different URL — i.e. a relocation.
     relocated_to: Optional[SearchResult] = None
     relocation_covers_key_facts: bool = True
@@ -176,7 +178,7 @@ def candidate_counts(web: WebSearchEvidence) -> str:
     if not (web.web_hits or web.archive_candidates or web.cited_source_leads) and web.hits_searched:
         return f"{web.hits_searched} candidate link(s)"
     return (
-        f"{web.archive_candidates} archive candidate(s), "
+        f"{web.archive_candidates} similar-article lead(s), "
         f"{web.cited_source_leads} cited-source lead(s) and {web.web_hits} search hit(s)"
     )
 
@@ -186,7 +188,7 @@ def search_failure_note(web: WebSearchEvidence) -> str:
     if web.search_disabled:
         return (
             "Web search is disabled, so the web was not searched. "
-            f"Only archive candidates ({web.archive_candidates}) and cited-source "
+            f"Only similar-article leads ({web.archive_candidates}) and cited-source "
             f"leads ({web.cited_source_leads}) were available. "
         )
     if not web.search_queries_failed:
@@ -195,7 +197,7 @@ def search_failure_note(web: WebSearchEvidence) -> str:
         return (
             f"Web search failed: all {web.search_queries} search queries failed, "
             "so the web was not searched. "
-            f"Only archive candidates ({web.archive_candidates}) and cited-source "
+            f"Only similar-article leads ({web.archive_candidates}) and cited-source "
             f"leads ({web.cited_source_leads}) were available. "
         )
     return (f"Web search was degraded: {web.search_queries_failed} of {web.search_queries} "

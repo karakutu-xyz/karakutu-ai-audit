@@ -1,4 +1,4 @@
-"""Six-node LangGraph audit, with explicit evidence and model-call provenance."""
+"""Seven-node LangGraph audit, with explicit evidence and model-call provenance."""
 import time
 import asyncio
 import json
@@ -25,11 +25,17 @@ from audit.search.searxng import Search  # noqa: F401 — compatibility export
 from audit.search.factory import create_search
 from audit.search.pacing import run_failures, run_search_budget
 from audit import network_logging  # noqa: F401 — install safe client diagnostics
-from audit.workflow import classification, similarity, relevance, related_removals, sentences, source, web_search, pipeline
+from audit.workflow import (
+    archive_search, classification, similarity, relevance,
+    related_removals, sentences, source, web_search, pipeline,
+)
 from audit.workflow.agents import build_stage_agents
 from audit.search.fetch import normalize_url
 
-NAMES = ['classification', 'similarity', 'relevance', 'related_removals', 'source', 'web_search']
+NAMES = [
+    'classification', 'similarity', 'archive_search', 'relevance',
+    'related_removals', 'source', 'web_search',
+]
 
 class State(TypedDict, total=False):
     request: Any
@@ -39,6 +45,7 @@ class State(TypedDict, total=False):
     stage_results: list
     flags: list
     classification: Any
+    archive_note: str
     similarity: Any
     relevance: Any
     related: Any
@@ -318,6 +325,20 @@ class AuditEngine:
                     'short_circuit': stage,
                 })
             return result, updates
+        if name == 'archive_search':
+            # Evidence only: nothing in this step may stop the audit.
+            try:
+                out = await archive_search.run(article, client=self.archive, moved_to=[
+                    c.url for c in s['similarity'].candidates if c.known_move])
+                line = sentences.archive_search(out)
+                note = archive_search.findings(out, article)
+                outcome = StageOutcome.PASS if out.clear_signs else StageOutcome.INCONCLUSIVE
+                details = out.model_dump(mode='json')
+            except Exception:
+                outcome, line, note = StageOutcome.INCONCLUSIVE, 'The archive search failed.', ''
+                details = {'available': True, 'copies_search': 'failed', 'reports_search': 'failed'}
+            return StageResult(stage=stage, outcome=outcome, explanation=line,
+                               details=details), {'archive_note': note}
         if name == 'relevance':
             cutoff = self.public_config['relevance_close_cutoff']
             agent = s['agents'].relevance
@@ -355,9 +376,25 @@ class AuditEngine:
             flags = list(s['flags'])
             if out.dead_source:
                 flags.append(AuditFlag.SOURCE_DEAD)
-            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.live_at_original_url or out.source_status in ('live','dead') else StageOutcome.INCONCLUSIVE, explanation=sentences.source(out), details=pipeline._source_details(out))
+            passed = (out.live_at_original_url or out.forwards_to
+                      or out.source_status in ('live', 'dead'))
+            result = StageResult(
+                stage=stage, outcome=StageOutcome.PASS if passed else StageOutcome.INCONCLUSIVE,
+                explanation=sentences.source(out), details=pipeline._source_details(out))
             updates = {'source':out, 'flags':flags}
-            if out.live_at_original_url:
+            if out.forwards_to:
+                updates.update({
+                    'stopped': 'the original address forwards to a new address of the same newspaper',
+                    'short_circuit': stage,
+                    'web': web_search.WebSearchEvidence(
+                        relocated_to=out.forwards_to,
+                        relocation_old_in_new=out.self_containment,
+                        relocation_new_in_old=out.self_new_in_old,
+                        matches=[out.forwards_to], live_pages_read=1,
+                        original_url=article.url, original_forwards=True,
+                        reasoning=out.reasoning),
+                })
+            elif out.live_at_original_url:
                 updates.update({'stopped':'the article is still online at its original address', 'web':web_search.WebSearchEvidence(live_at_original_url=True, original_url=article.url, original_url_containment=out.self_containment, reasoning='Web search skipped: the removed URL answers with the article text.')})
             return result, updates
         sim, src = s['similarity'], s['source']
@@ -455,9 +492,12 @@ class AuditEngine:
                     and (not related.available or related.model_failed)):
                 findings += f" Related removals: not checked ({related.reason})."
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
+        note = state.get('archive_note')
         if failure:
             response = pipeline._audit_failed(failure, stages=stages, classification=cls)
             confirmed = flag_sentences(state)
+            if note:
+                confirmed = ' ' + note + confirmed
             if confirmed:
                 response.findings += (
                     " Steps that finished before the failure found the following." + confirmed)
@@ -466,4 +506,6 @@ class AuditEngine:
                     " The public-interest screen had judged this article out of scope, but the "
                     f"related-removals check could not run ({state['related'].reason}), so the "
                     "article had stayed in the audit.")
+        elif note:
+            response.findings = note + ' ' + response.findings
         return {'response':dump(response), 'steps':state['steps'], 'model':{'name':self.public_config['model_name'], 'enabled':not self.synthetic}, 'synthetic':self.synthetic}

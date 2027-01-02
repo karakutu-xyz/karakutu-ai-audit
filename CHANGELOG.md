@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- **Verdict change:** when the original address forwards to another address of the same
+  newspaper and that page holds at least half of the article's text, the result is `MOVED`
+  (from 99% of the text) or `LIKELY_MOVED`. Before, it was `NOT_REMOVED`, as if the article
+  were still at its original address. The source step names the new address.
+  Every share of text is rounded down in all steps and results, so 98.8% does not read as
+  99%.
+- **Verdict change:** a move that the archive has recorded is the first page to compare in
+  the step "Find a moved copy", in addition to the five similar pages. How much text a moved
+  article needs is unchanged. When the archive recorded a move but its address could not be
+  read, the step says so.
+- **Verdict change:** an archive check that got a normal answer but was marked as a missing or
+  replaced article now counts as the removal. Before, it counted as online, so the
+  related-removals check searched back from today instead of around the removal. A copy at
+  another outlet is called online only when the archive also says it is available.
+- Automatic audits wait while the archive says that a removal is not confirmed yet. A person
+  can still start one.
+- An archive that does not send these fields is read as before.
+- Add a third step, "Search karakutu's archive": a block notice in a saved copy, reports
+  of a block that quote the article's headline, and likely copies at other outlets (at
+  least 55% of the article's distinctive words). It is evidence for the reviewer only and
+  never changes a result, a later step or a web search. The article at its recorded new
+  address, or the same news about a block under a longer headline, is no sign. A clear sign is one line at the
+  top of the result and leads the written result with its link; quotes and headlines stay
+  in the step's private details. Its archive reads wait and ask once more when the
+  archive's limit is reached.
+- Sentences about missing copies or results now say that they speak for the web check only,
+  because the archive search can have found something. No result changes.
+
 - **Verdict change:** the related-removals check counts a removal with the same headline at
   another newspaper. Before, it took such a removal for a duplicate, so an article that
   several newspapers had removed under one headline could be closed as low public interest,
