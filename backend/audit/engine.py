@@ -375,9 +375,25 @@ class AuditEngine:
             flags = list(s['flags'])
             if out.dead_source:
                 flags.append(AuditFlag.SOURCE_DEAD)
-            result = StageResult(stage=stage, outcome=StageOutcome.PASS if out.live_at_original_url or out.source_status in ('live','dead') else StageOutcome.INCONCLUSIVE, explanation=sentences.source(out), details=pipeline._source_details(out))
+            passed = (out.live_at_original_url or out.forwards_to
+                      or out.source_status in ('live', 'dead'))
+            result = StageResult(
+                stage=stage, outcome=StageOutcome.PASS if passed else StageOutcome.INCONCLUSIVE,
+                explanation=sentences.source(out), details=pipeline._source_details(out))
             updates = {'source':out, 'flags':flags}
-            if out.live_at_original_url:
+            if out.forwards_to:
+                updates.update({
+                    'stopped': 'the original address forwards to the article at a new address',
+                    'short_circuit': stage,
+                    'web': web_search.WebSearchEvidence(
+                        relocated_to=out.forwards_to,
+                        relocation_old_in_new=out.self_containment,
+                        relocation_new_in_old=out.self_new_in_old,
+                        matches=[out.forwards_to], live_pages_read=1,
+                        original_url=article.url, original_forwards=True,
+                        reasoning=out.reasoning),
+                })
+            elif out.live_at_original_url:
                 updates.update({'stopped':'the article is still online at its original address', 'web':web_search.WebSearchEvidence(live_at_original_url=True, original_url=article.url, original_url_containment=out.self_containment, reasoning='Web search skipped: the removed URL answers with the article text.')})
             return result, updates
         sim, src = s['similarity'], s['source']

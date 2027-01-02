@@ -199,7 +199,9 @@ async def find_copies(article, saved, client, ev, cache, bodies, newspaper):
             share, _ = word_overlap(own, text)
             if share >= SAME_STORY_MIN:
                 ev.copies.append(Copy(**item_fields(hit), shared_words=share,
-                                      online_at_last_check=hit.status == 200))
+                                      online_at_last_check=(
+                                          hit.status == 200
+                                          and hit.availability in (None, "available"))))
         if ev.copies:
             break
     ev.copies_search = 'failed' if failed else 'done'

@@ -673,3 +673,56 @@ async def test_overlapping_runs_keep_private_agents_and_startup_defaults(monkeyp
     finally:
         release.set()
         await engine.close()
+
+
+@pytest.mark.parametrize('share,verdict', [(1.0, 'MOVED'), (.99, 'MOVED'),
+                                         (.98, 'LIKELY_MOVED'), (.5, 'LIKELY_MOVED')])
+async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch, share, verdict):
+    from types import SimpleNamespace
+    from audit.search.base import SearchResult
+    from audit.search.fetch import DeadCandidate
+    from audit.workflow import source, web_search
+
+    async def cls(*args, **kwargs):
+        return classification.ClassificationOutcome(explanation='No catalog')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence()
+
+    async def rel(*args, **kwargs):
+        return decided(True)
+
+    async def related(*args, **kwargs):
+        return related_removals.RelatedRemovalsEvidence()
+
+    async def src(*args, **kwargs):
+        return source.SourceEvidence(
+            self_status='forwarded', self_containment=share, self_new_in_old=1.0,
+            forwards_to=SearchResult(url='https://paper.example/new', title='New', snippet=''),
+            dead_source=DeadCandidate(url='https://agency.example/story', title='Invented',
+                                      snippet='', status=404, reason='HTTP 404'),
+            source_status='dead')
+
+    async def web(*args, **kwargs):
+        pytest.fail('Web search must be skipped')
+
+    for module, fn in ((classification, cls), (similarity, sim), (relevance, rel),
+                       (related_removals, related), (source, src), (web_search, web)):
+        monkeypatch.setattr(module, 'run', fn)
+    engine = AuditEngine({'model_enabled': True})
+    engine.agents = SimpleNamespace(classification=None, relevance=None, related_removals=None,
+                                   source=None, web_search=None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=Article(
+            url='https://paper.example/old', title='Invented', content='Invented prose')))
+    finally:
+        await engine.close()
+    response = result['response']
+    assert response['verdict'] == verdict
+    assert response['short_circuited_at'] == 'source'
+    assert 'SOURCE_DEAD' in response['flags']
+    assert response['findings'].startswith(
+        'The original address forwards to a new address of the same newspaper. ')
+    assert result['steps'][-1]['status'] == 'skipped'
+    assert result['steps'][-2]['output']['outcome'] == 'pass'
+    assert result['steps'][-2]['output']['details']['relocated_to'] == 'https://paper.example/new'

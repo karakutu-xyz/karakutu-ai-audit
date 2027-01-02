@@ -4,9 +4,10 @@ Two halves, always both:
 
 (a) ITSELF — the premise probe. Fetch the removed article's own URL and MEASURE the archived
     text against what answers (`old_in_new >= LIVE_SELF_MIN_CONTAINMENT`). Live and intact
-    means the audit premise — a removed article — does not presently hold (pipeline verdict
+    at the same address means the audit premise does not presently hold (pipeline verdict
     NOT_REMOVED: descriptive, never exculpatory). Moved here from stage 3 unchanged; a URL the
     archive reports as removed can still answer 200 with the article intact, so it is checked.
+    A same-publisher forward above the floor is a relocation, measured in both directions.
 
 (b) A CITED SOURCE. Turkish outlets routinely run agency copy ("(İHA)", "Anadolu Ajansı'na
     yaptığı açıklamada") or credit another outlet ("Sözcü'nün haberine göre"). The origin copy
@@ -43,7 +44,7 @@ from audit.search._common import bounded_phrase
 from audit.search.pacing import consume_search_query
 from audit.search.fetch import (
     DeadCandidate, LivePage, fetch_candidates, guess_language, host_of, looks_like_an_article_url,
-    normalize_url, probe_removed_url, prose_of, same_publisher,
+    is_same_url, normalize_url, probe_removed_url, prose_of, same_publisher,
 )
 from audit.search.textmatch import SIBLING_MAX, directional_containments
 from audit.workflow import prompts
@@ -114,8 +115,11 @@ class SourceResult(BaseModel):
 
 class SourceEvidence(BaseModel):
     # (a) itself
-    self_status: str = "not_probed"        # live_intact | live_other | dead_or_unreachable
+    # live_intact | forwarded | live_other | dead_or_unreachable
+    self_status: str = "not_probed"
     self_containment: Optional[float] = None
+    self_new_in_old: Optional[float] = None
+    forwards_to: Optional[SearchResult] = None
     live_at_original_url: bool = False
     # (b) cited source
     source_kind: str = "unknown"
@@ -156,10 +160,17 @@ async def run(removed: Article, agent, search_provider: BaseSearchProvider) -> S
     if page is None:
         ev.self_status = "dead_or_unreachable"
     else:
-        o, _ = directional_containments(prose, page.text)
+        o, n = directional_containments(prose, page.text)
         ev.self_containment = o
         if o is not None and o >= LIVE_SELF_MIN_CONTAINMENT:
-            ev.self_status, ev.live_at_original_url = "live_intact", True
+            if (page.final_url and not is_same_url(page.final_url, removed.url)
+                    and same_publisher(page.final_url, removed.url)):
+                ev.self_status = "forwarded"
+                ev.self_new_in_old = n
+                ev.forwards_to = SearchResult(url=page.final_url, title=page.title,
+                                             snippet=page.text[:200])
+            else:
+                ev.self_status, ev.live_at_original_url = "live_intact", True
         else:
             ev.self_status = "live_other"   # 200 but a soft-404 / parked page / unmeasurable
 
@@ -346,6 +357,9 @@ def _outlet_search(ev: SourceEvidence) -> str:
 
 def describe(ev: SourceEvidence) -> str:
     itself = {
+        "forwarded": "The original URL forwards to "
+                     f"{ev.forwards_to.url if ev.forwards_to else ''}, "
+                     f"which carries {(ev.self_containment or 0):.0%} of the archived text.",
         "live_intact": f"The article itself is LIVE at its original URL with "
                        f"{(ev.self_containment or 0):.0%} of the archived text present.",
         "live_other": "The original URL answers 200 but does not carry the archived text "

@@ -738,3 +738,13 @@ def test_the_run_and_the_article_both_show_the_line_for_a_clear_sign(tmp_path):
                 story = next(r for r in history if r['id'] == run['id'])
                 assert story['summary']['sentences'] == run['summary']['sentences']
         assert shown[True] and shown[False]
+
+
+@pytest.mark.parametrize('availability,online', [
+    (None, True), ('available', True), ('removed', False),
+])
+async def test_copy_online_requires_available_state(availability, online):
+    copy = hit().model_copy(update={'status': 200, 'availability': availability})
+    ev = await step.run(ARTICLE, client=Archive([[copy], []], {copy.id: WORDS}))
+    assert len(ev.copies) == 1
+    assert ev.copies[0].online_at_last_check is online

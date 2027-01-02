@@ -200,7 +200,10 @@ def _related_details(rr) -> dict:
 
 
 def _source_details(src) -> dict:
-    d = src.model_dump(exclude={"live_source", "dead_source", "extra_hits"})
+    d = src.model_dump(exclude={"live_source", "dead_source", "extra_hits", "forwards_to"})
+    d["relocated_to"] = src.forwards_to.url if src.forwards_to else None
+    d["old_in_new"] = src.self_containment if src.forwards_to else None
+    d["new_in_old"] = src.self_new_in_old if src.forwards_to else None
     d["live_source"] = src.live_source.url if src.live_source else None
     d["dead_source"] = src.dead_source.model_dump() if src.dead_source else None
     d["extra_hits"] = [h.url for h in src.extra_hits]
@@ -245,6 +248,9 @@ def _decide(web) -> tuple[Verdict, str]:
     demoted (`related_same_publisher`) are surfaced as reviewer context on every verdict.
     """
     verdict, findings = _decide_verdict(web)
+    if web.original_forwards:
+        findings = ("The original address forwards to a new address of the same newspaper. "
+                    + findings)
     if web.related_same_publisher:
         urls = ", ".join(r.url for r in web.related_same_publisher)
         findings += (

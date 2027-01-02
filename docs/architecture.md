@@ -105,11 +105,11 @@ flowchart LR
     A --> R[4. Relevance]
     R --> RR[5. Related removals]
     RR -->|in scope or related pattern| O[6. Source]
-    O -->|original not live| W[7. Web search]
+    O -->|no intact original or same-publisher forward| W[7. Web search]
     S -->|measured move| D[Deterministic verdict]
     RR -->|low interest, no pattern, partial copy holds at least 50% or qualifying rewrite| LM[LIKELY_MOVED]
     RR -->|low interest, no pattern, no qualifying copy| LI[LIKELY_LOW_PUBLIC_INTEREST]
-    O -->|original live| D
+    O -->|original intact or same-publisher forward| D
     W --> D
 ```
 
@@ -120,7 +120,7 @@ flowchart LR
 | 3 | Archive search | [`archive_search.py`](../backend/audit/workflow/archive_search.py) | archive | No: evidence only |
 | 4 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
 | 5 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
-| 6 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
+| 6 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: text at the original address gives `NOT_REMOVED`; a same-publisher forward with at least 50% of the text gives `MOVED` at 99%, otherwise `LIKELY_MOVED` |
 | 7 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
 
 Step 4 closes scope only when measured P(out) reaches the configured cutoff;
@@ -243,7 +243,7 @@ results are demo output, not audits. How to start each mode is in
 
 | Verdict | Meaning |
 | --- | --- |
-| `NOT_REMOVED` | At audit time the original URL answered with the article text measurably intact. It may have been restored or the removal may be intermittent; never exculpatory. |
+| `NOT_REMOVED` | At audit time the original URL supplied the article text measurably intact, without a confirmed same-publisher move. It may have been restored or the removal may be intermittent; never exculpatory. |
 | `MOVED` | A live page at the same publisher contains at least 99% of the original text. Says nothing about why the original URL went away. |
 | `LIKELY_MOVED` | A live same-publisher page with a partial measured fit, a qualifying dated headline-and-word rewrite, or a fit that could not be measured. At a low-interest exit with no related-removal pattern, a measured partial copy holding at least 50% of the removed text wins first, then a qualifying rewrite; key facts have not been compared by a model. A person should compare the pages and check whether the differences matter. |
 | `FOUND_ONLINE` | Independent copies of the article exist elsewhere. Says nothing about why it disappeared. |

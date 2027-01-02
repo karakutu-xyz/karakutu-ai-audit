@@ -117,6 +117,8 @@ class WebSearchEvidence(BaseModel):
     live_at_original_url: bool = False
     original_url: Optional[str] = None                 # the URL probed; set only with the flag
     original_url_containment: Optional[float] = None   # measured old_in_new vs the live page
+    # The source step found that the original URL forwards to `relocated_to`.
+    original_forwards: bool = False
     # A live copy at the SAME publisher under a different URL — i.e. a relocation.
     relocated_to: Optional[SearchResult] = None
     relocation_covers_key_facts: bool = True

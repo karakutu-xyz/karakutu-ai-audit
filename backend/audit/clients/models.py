@@ -63,6 +63,7 @@ class ArticleRecord(BaseModel):
     title: str = ""
     description: str = ""
     news_text: str = ""
+    availability: Optional[str] = None
     status: Optional[int] = None
     publish_date: Optional[str] = None
     language_code: Optional[str] = None
@@ -70,6 +71,11 @@ class ArticleRecord(BaseModel):
     authors: List[Author] = Field(default_factory=list)
     versions: List[VersionEntry] = Field(default_factory=list)
     checks: dict = Field(default_factory=dict)
+
+    @field_validator("availability", mode="before")
+    @classmethod
+    def readable_availability(cls, value):
+        return value if isinstance(value, str) else None
 
 
 class SimilarArticle(BaseModel):
@@ -87,6 +93,7 @@ class SimilarArticle(BaseModel):
     publish_date: Optional[str] = None
     newspaper: Optional[str] = None
     status: Optional[int] = None
+    known_move: bool = False
     similarity_score: float = 0.0
     url_similarity: float = 0.0
     title_similarity: float = 0.0
@@ -112,7 +119,13 @@ class FoundArticle(BaseModel):
     description: str | None = None
     publish_date: str | None = None
     newspaper: str = ""
+    availability: Optional[str] = None
     status: int | None = None
+
+    @field_validator("availability", mode="before")
+    @classmethod
+    def readable_availability(cls, value):
+        return value if isinstance(value, str) else None
 
     @field_validator("link")
     @classmethod

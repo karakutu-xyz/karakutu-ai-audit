@@ -272,8 +272,13 @@ A run of N unreadable texts can leave a cycle with nothing queued; later cycles
 continue with the least recently tried candidates. Polling and refresh checks
 read only current article identity and text; historical run payloads remain on
 the API detail path.
+Automatic audits wait while a fresh archive read says `removal_pending`. Text is stored,
+but no run, retry attempt or cooldown is created, even for a due retry. The article
+spends its read turn and is read again in a later cycle. Manual audits are unaffected.
+The in-memory `waiting` count resets each cycle and appears only in the cycle log;
+saved cycles and the API are unchanged.
 The API log has one line per cycle with fixed labels and counts only: `outcome`,
-`reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `window_days`,
+`reason`, `found`, `new`, `updated`, `queued`, `unreadable`, `waiting`, `window_days`,
 `decisions_checked`, `decisions_changed` and `queue_stop`, which says why queueing
 ended: `batch_queued` (the budget was
 filled), `batch_running` (earlier poll runs are still queued or running),

@@ -50,6 +50,7 @@ class SimilarCandidate(BaseModel):
     url: str
     title: str = ""
     score: float = 0.0                  # the archive's similarity_score
+    known_move: bool = False
     same_publisher: bool = False
     status: str = "unfetched"           # live | dead | unreadable | excluded_self | excluded_variant | excluded_redirect_self
     final_url: Optional[str] = None
@@ -128,6 +129,7 @@ async def run(removed: Article, *, client: Optional[KarakutuClient] = None) -> S
     for s, hit in pairs:
         key = normalize_url(hit.url)
         cand = SimilarCandidate(url=hit.url, title=hit.title, score=s.similarity_score,
+                                known_move=s.known_move,
                                 same_publisher=same_publisher(hit.url, removed.url))
         if key in live:
             page = live[key]

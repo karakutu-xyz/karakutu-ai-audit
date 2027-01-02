@@ -1045,6 +1045,8 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                         read_attempt["attempted"] = True
                     record = await client.get_article(result["archive_id"] or ref[3:])
                     if record is not None:
+                        if read_attempt is not None and record.availability == "removal_pending":
+                            read_attempt["removal_pending"] = True
                         stored = app.state.store.fill_article(
                             ref, record, expected_url=result["url"],
                             expected_archive_id=result["archive_id"], refresh=refresh)
@@ -1057,7 +1059,7 @@ def create_app(settings: Settings | None = None, engine=None) -> FastAPI:
                     pass
                 finally:
                     # Cancellation is retryable too, rather than poisoning this identity.
-                    if readable:
+                    if readable or (read_attempt or {}).get("removal_pending"):
                         attempts[identity] = None
                         app.state.article_fill_failures.pop(identity, None)
                     else:
