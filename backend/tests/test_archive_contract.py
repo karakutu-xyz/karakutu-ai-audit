@@ -1177,6 +1177,35 @@ async def test_a_move_keeps_what_the_similar_list_says_about_it(archive_client):
     assert (other.id, other.known_move) == (8, False)
 
 
+@pytest.mark.parametrize('similar', [[], [8]])
+@pytest.mark.parametrize('status,redirect,unread', [
+    (429, None, True), (503, None, True), (200, {'id': 9}, True), (200, None, False)])
+async def test_a_recorded_move_that_cannot_be_read_is_said(
+    archive_client, monkeypatch, status, redirect, unread, similar,
+):
+    from audit.domain import Article
+    from audit.search.fetch import FetchOutcome
+    from audit.workflow import sentences, similarity
+
+    def handle(request):
+        if request.url.path == '/articles':
+            return httpx.Response(200, json=current_read(
+                article=current_article(availability='redirected')))
+        if request.url.path == '/articles/7':
+            return httpx.Response(status, json={'redirect': redirect})
+        return httpx.Response(200, json={'items': [{'article': current_article(i)} for i in similar]})
+
+    async def fetch(*args, **kwargs):
+        return FetchOutcome()
+
+    monkeypatch.setattr(similarity, 'fetch_candidates', fetch)
+    article = Article(url='https://news.example/invented-7', title='Invented', content='Invented')
+    ev = await similarity.run(article, client=await archive_client(handle))
+    assert ev.move_unread is unread and ev.available is bool(similar)
+    said = 'recorded a move to another address, but that address could not be read.'
+    assert (said in sentences.similarity(ev)) is unread
+
+
 @pytest.mark.parametrize('content_status', ['soft_404', 'replaced', 'unchanged', None])
 def test_content_removal_date(content_status):
     from audit.clients.karakutu import first_dead_check_date

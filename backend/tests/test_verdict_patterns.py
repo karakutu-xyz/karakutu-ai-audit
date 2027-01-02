@@ -16,7 +16,9 @@ from audit.search.base import BaseSearchProvider, SearchResult
 from audit.search.boilerplate import build_boilerplate, measure as measure_cleaned
 from audit.search.fetch import FetchOutcome, LivePage, html_to_text, normalize_url
 from audit.search.rewrite import distinctive_words, word_overlap
-from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN, SIBLING_MAX, directional_containments
+from audit.search.textmatch import (
+    MOVED_THRESHOLD, PARTIAL_MIN, SIBLING_MAX, directional_containments, percent_down,
+)
 from audit.search.urls import is_public_web_url
 from relevance_helpers import AnswerAgent, answer
 from audit.workflow import classification, pipeline, relevance, similarity, source, web_search
@@ -184,7 +186,7 @@ class FakeArchive:
     def __init__(self, similar):
         self.similar = similar
 
-    async def find_similar_by_url(self, url, limit=5):
+    async def find_similar_by_url(self, url, limit=5, outcome=None):
         return self.similar[:limit]
 
     async def get_article_by_url(self, url):
@@ -323,7 +325,7 @@ async def test_low_interest_copy_below_floor_gets_relocation_note(
     assert "Relocation note:" in findings
     assert NEW_URL in findings
     assert f"holds {int(measured['old_in_new'] * 100)}% of" in findings
-    assert f"{measured['new_in_old']:.0%}" in findings
+    assert f"and {percent_down(measured['new_in_old'])} of that page" in findings
     assert f"below the {pipeline.LOW_INTEREST_RELOCATION_FLOOR:.0%} floor" in findings
 
 

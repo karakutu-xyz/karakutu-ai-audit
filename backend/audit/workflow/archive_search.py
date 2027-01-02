@@ -71,8 +71,11 @@ class ArchiveSearchEvidence(BaseModel):
         return bool(self.notice or self.reports)
 
 
-async def run(removed: Article, *, client) -> ArchiveSearchEvidence:
-    """Collect notices, other-outlet copies and block reports that quote the headline."""
+async def run(removed: Article, *, client, moved_to=()) -> ArchiveSearchEvidence:
+    """Collect notices, other-outlet copies and block reports that quote the headline.
+
+    `moved_to` holds the new addresses that the archive recorded for the article.
+    """
     ev = ArchiveSearchEvidence()
     if client is None or not client.enabled:
         ev.reason = 'archive_off'
@@ -91,10 +94,10 @@ async def run(removed: Article, *, client) -> ArchiveSearchEvidence:
     await find_copies(removed, saved, client, ev, cache, [
         rules.same_story_by_first_sentence(removed.content, published, language),
         rules.same_story_by_headline(removed.title, published, language),
-    ], newspaper)
+    ], newspaper, moved_to)
     await find_reports(removed, saved, client, ev, cache,
                        rules.block_reports(removed.title, removed.content,
-                                           newspaper, published, language))
+                                           newspaper, published, language), moved_to)
     return ev
 
 
@@ -141,11 +144,11 @@ def item_fields(hit):
                 publish_date=hit.publish_date)
 
 
-def own_article(hit, article, saved):
-    """Exclude the original and its article variants."""
+def own_article(hit, article, saved, moved_to):
+    """Exclude the original, its recorded new address and their article variants."""
     return ((saved is not None and hit.id == saved.id)
-            or normalize_url(hit.link) == normalize_url(article.url)
-            or same_article_variant(article.url, hit.link))
+            or any(normalize_url(hit.link) == normalize_url(url)
+                   or same_article_variant(url, hit.link) for url in [article.url, *moved_to]))
 
 
 def host(url):
@@ -181,7 +184,7 @@ async def candidate(hit, client, cache, ev, part):
     return cache[hit.id][:2]
 
 
-async def find_copies(article, saved, client, ev, cache, bodies, newspaper):
+async def find_copies(article, saved, client, ev, cache, bodies, newspaper, moved_to):
     """Measure other-outlet copies against the original vocabulary."""
     own = distinctive_words(prose_of(article.content or '') or article.content or '')
     bodies = [body for body in bodies if body]
@@ -191,7 +194,7 @@ async def find_copies(article, saved, client, ev, cache, bodies, newspaper):
     for body in bodies:
         rows = await search(client, body, ev)
         failed |= rows is None
-        picked = [h for h in rows or [] if not own_article(h, article, saved)
+        picked = [h for h in rows or [] if not own_article(h, article, saved, moved_to)
                   and host(h.link) != host(article.url)
                   and not (newspaper and rules.normalize(h.newspaper) == rules.normalize(newspaper))]
         for hit in picked[:3]:
@@ -207,22 +210,24 @@ async def find_copies(article, saved, client, ev, cache, bodies, newspaper):
     ev.copies_search = 'failed' if failed else 'done'
 
 
-async def find_reports(article, saved, client, ev, cache, body):
+async def find_reports(article, saved, client, ev, cache, body, moved_to):
     """Keep the block reports that quote one of the article's headlines."""
     if body is None:
         return
     rows = await search(client, body, ev)
     ev.reports_search = 'failed' if rows is None else 'done'
     headlines = [article.title, *([saved.title, *(v.title for v in saved.versions)] if saved else [])]
-    # A republication is no report: it carries the article's own headline or is listed as a copy.
+    # A republication is no report: it carries the article's own headline, a longer form of a
+    # headline that is itself about a block, or is listed as a copy.
     own_titles = {rules.normalize(title) for title in headlines} - {''}
 
     def republished(row, title):
         return (rules.normalize(title) in own_titles
+                or rules.repeats_block_headline(headlines, title)
                 or any(same_article_variant(copy.url, row.link) for copy in ev.copies))
 
     seen = set()
-    for hit in [h for h in rows or [] if not own_article(h, article, saved)
+    for hit in [h for h in rows or [] if not own_article(h, article, saved, moved_to)
                 and not republished(h, h.title)][:5]:
         if hit.id in seen:
             continue

@@ -91,7 +91,12 @@ export function shortWorkflow(id: string) {
   return id.length > 15 ? `${id.slice(0, 15)}…` : id;
 }
 
+/** Whole percent rounded down, as the service's sentences do. */
+export function percentDown(share: number) {
+  return `${Math.floor(share * 100 + 1e-9)}%`;
+}
+
 export function containment(value: unknown) {
   return typeof value === "number" && Number.isFinite(value) &&
-    value >= 0 && value <= 1 ? `holds ${Math.floor(value * 100)}% of the text` : "";
+    value >= 0 && value <= 1 ? `holds ${percentDown(value)} of the text` : "";
 }

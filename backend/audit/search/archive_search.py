@@ -139,6 +139,22 @@ def block_notice(versions):
     return None
 
 
+def repeats_block_headline(headlines, title):
+    """Whether a title is only a longer form of a headline that is itself about a block.
+
+    That is the same news again. A title that adds a block of its own is a report.
+    """
+    words = ' ' + normalize(title) + ' '
+    for headline in headlines:
+        head = ' ' + normalize(headline) + ' '
+        if (len(head.split()) >= 5 and head in words
+                and ' erisim' in head and ' engel' in head):
+            rest = words.replace(head, ' ', 1)
+            if ' erisim' not in rest and ' engel' not in rest:
+                return True
+    return False
+
+
 def quotes_headline(headlines, report_parts):
     """Check for a whole headline within one report part."""
     reports = [' ' + normalize(part) + ' ' for part in report_parts]

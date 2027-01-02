@@ -5,7 +5,7 @@
 | Step | Input and action | Output / branch |
 | --- | --- | --- |
 | 1. Classification | Article text plus catalog-grounded IPTC topic/genre menus. Coarse then fine model calls. | Up to five validated tags, genre, scope and gist. Unavailable catalog or failed classification never decides the audit. |
-| 2. Similarity | Archive similarity candidates, with a recorded move first, fetched through the public-address guard. | Measured same-publisher republication ends as `MOVED` when at least 99% of the original is contained. Remaining steps are recorded as skipped. Measured partial copies and dated headline-and-word rewrite candidates are retained for the low-interest exit or web search. |
+| 2. Similarity | Archive similarity candidates, with a recorded move first, fetched through the public-address guard. A recorded move whose address could not be read is named in the step's sentence. | Measured same-publisher republication ends as `MOVED` when at least 99% of the original is contained. Remaining steps are recorded as skipped. Measured partial copies and dated headline-and-word rewrite candidates are retained for the low-interest exit or web search. |
 | 3. Archive search | Saved versions and read-only archive searches for other outlets and block reports. | Evidence only: notices, quoted headlines and measured copies. No verdict, flag or later-step input changes. |
 | 4. Relevance | Title and the first 2,000 characters of the article prose (archive HTML is reduced to its paragraphs first, as in the other steps). One call at temperature 0 with token probabilities. | Three small questions: is a powerful domestic party at the centre, does the article expose it, is it mainly about a restricted subject. Code turns their token probabilities into P(out) and closes the article as low interest only when P(out) is at or above `RELEVANCE_CLOSE_CUTOFF` (default 90%) and the written answers agree with a close. No probabilities or a failed model call keep the article in the audit (stage `INCONCLUSIVE`). A close waits for step 5 before exiting as `LIKELY_MOVED` or `LIKELY_LOW_PUBLIC_INTEREST`; if step 5 could not run, the article stays in the audit. See "Relevance confidence and cutoff". |
 | 5. Related removals | Archive removal window (±14 days), same-subject model matching. | At least three confirmed related items across at least two publishers, or a related item already marked censored by a human auditor, raise `RELATED_REMOVALS`, keeping an otherwise low-interest item in scope. Without a pattern, a measured same-publisher partial copy holding at least 50% of the original text gives `LIKELY_MOVED`; otherwise a qualifying same-publisher rewrite gives `LIKELY_MOVED`, then a below-floor partial copy adds a relocation note to `LIKELY_LOW_PUBLIC_INTEREST`. Missing archive evidence does not manufacture a pattern, but it does not let a relevance close stand either: when the check could not run or saw only part of the related removals, the article continues to the full audit. Strong key terms are lone acronyms (not all-caps header runs or labels) and two-word names (not company or legal-form pairs such as "Anonim Şirketi"); a name matches only from a word start. |
@@ -28,7 +28,7 @@ partial copy from step 2 gives `LIKELY_MOVED` when it holds at least 50% of the
 removed article's text (`old_in_new`). This starting floor is to be set from the
 benchmark. Otherwise, a qualifying same-publisher rewrite gives `LIKELY_MOVED`.
 Otherwise, a below-floor partial copy adds a relocation note to
-`LIKELY_LOW_PUBLIC_INTEREST`, rounding its share down. Siblings without a rewrite
+`LIKELY_LOW_PUBLIC_INTEREST`. Sentences and findings round every share of text down. Siblings without a rewrite
 signal, unmeasured fits without that signal, other publishers and redirects ending
 on another host do not decide this exit. Without a qualifying candidate, the
 low-interest response is unchanged. Source and web search are skipped, so no model
@@ -608,7 +608,9 @@ The third step asks the archive, before any web search, three plain questions:
    else's block does not count.
 2. Does a report of a block quote one of the article's headlines (at least five words)? A
    text with the article's own headline, or one listed as a copy, is a republication, not a
-   report.
+   report. So is a page at the new address that the archive recorded for the article. When
+   the article's headline is itself about a block, a longer form of it is the same news; it
+   counts only when the added words speak of a block again.
 3. Did another outlet publish the same story? The first search uses the first sentence of at
    least nine words near the start of the text; the second uses the headline, when the first
    found no copy or no such sentence exists. A copy must share at least 55% of the

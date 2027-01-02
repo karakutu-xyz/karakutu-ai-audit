@@ -4153,7 +4153,7 @@ test("archive signs and copies stay in linked evidence lines", () => {
     reports: [{ url: "https://report.example.invalid/story", title: "Invented report",
       newspaper: "Lantern", publish_date: "2024-05-03" }],
     copies: [{ url: "https://copy.example.invalid/story", title: "Invented copy",
-      newspaper: "Beacon", publish_date: "2024-05-03", shared_words: 0.63,
+      newspaper: "Beacon", publish_date: "2024-05-03", shared_words: 0.638,
       online_at_last_check: true }],
     searches_failed: 1, copies_unread: 2,
   } } });

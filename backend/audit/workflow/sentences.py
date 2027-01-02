@@ -47,11 +47,14 @@ def similarity(ev) -> str:
     if move and ev.relocated_to and move.url == ev.relocated_to.url:
         return ("The archive knows that this article moved to another address "
                 "of the same publisher. "
-                f"That page holds {ev.relocation_old_in_new:.0%} of its text.")
-    text = _similarity(ev)
-    if move:
+                f"That page holds {percent_down(ev.relocation_old_in_new)} of its text.")
+    text = _similarity(ev, move)
+    if ev.move_unread and not ev.relocated_to:
+        return ("The archive recorded a move to another address, but that address could not be "
+                f"read. {text}")
+    if move and not _is_closest(move, ev):
         if move.old_in_new is not None:
-            state = f"holds {move.old_in_new:.0%} of the text"
+            state = f"holds {percent_down(move.old_in_new)} of the text"
         else:
             state = {"dead": "is gone", "unreadable": "could not be read"}.get(
                 move.status, "could not be compared")
@@ -59,10 +62,16 @@ def similarity(ev) -> str:
     return text
 
 
-def _similarity(ev) -> str:
+def _is_closest(move, ev) -> bool:
+    """Whether the recorded move is also the page named as the closest one."""
+    return not ev.relocated_to and move.old_in_new is not None and move.old_in_new == max(
+        c.old_in_new for c in ev.candidates if c.old_in_new is not None)
+
+
+def _similarity(ev, move) -> str:
     if ev.relocated_to:
         return ("The same publisher has this article at another address. "
-                f"That page holds {ev.relocation_old_in_new:.0%} of its text.")
+                f"That page holds {percent_down(ev.relocation_old_in_new)} of its text.")
     if not ev.available:
         if ev.reason == similarity_step.ARCHIVE_OFF:
             return "Not checked for a moved copy: access to the archive is switched off."
@@ -77,13 +86,19 @@ def _similarity(ev) -> str:
     unread = sum(c.status == "unreadable" for c in ev.candidates)
     if measured:
         closest = max(measured)
-        text = ("No moved copy found. " if closest < SIBLING_MAX else "No complete copy found. ")
-        text += f"The closest page of the same publisher holds {closest:.0%} of the text"
+        lead = "No moved copy found. " if closest < SIBLING_MAX else "No complete copy found. "
+        text = "The closest page of the same publisher"
+        if move and _is_closest(move, ev):
+            text += ", the new address that the archive recorded,"
+        text += f" holds {percent_down(closest)} of the text"
     elif same:
-        text = ("No moved copy could be confirmed. The text of the publisher's similar page "
-                "could not be compared")
+        lead = "No moved copy could be confirmed. "
+        text = "The text of the publisher's similar page could not be compared"
     else:
-        text = "No moved copy found. No similar page that was read is from the same publisher"
+        lead = "No moved copy found. "
+        text = "No similar page that was read is from the same publisher"
+    if not ev.move_unread:
+        text = lead + text
     if unread:
         text += f"; {_count(unread, 'similar page', 'similar pages')} could not be read"
     if ev.rewrite:
@@ -159,7 +174,7 @@ def source(ev) -> str:
         "forwarded": "The original address forwards to a new address of the same newspaper, "
                      f"which holds {percent_down(ev.self_containment or 0)} of the article's text.",
         "live_intact": "The original page is still online with "
-                       f"{(ev.self_containment or 0):.0%} of the article's text.",
+                       f"{percent_down(ev.self_containment or 0)} of the article's text.",
         "live_other": "The original address still opens a page, but the article's text was not "
                       "recognized there.",
         "dead_or_unreachable": "The original page could not be read.",
@@ -205,9 +220,9 @@ def web_search(ev) -> str:
         if share is None:
             text += "; how much of the text is the same could not be measured"
         elif ev.relocation_rewrite and share < SIBLING_MAX:
-            text += f", worded differently: that page holds {share:.0%} of the original text"
+            text += f", worded differently: that page holds {percent_down(share)} of the original text"
         else:
-            text += f"; that page holds {share:.0%} of the original text"
+            text += f"; that page holds {percent_down(share)} of the original text"
         # A page that holds the whole text cannot lack its facts, whatever the model reports.
         if not ev.relocation_covers_key_facts and (share is None or share < MOVED_THRESHOLD):
             text += ", and important facts may be missing"

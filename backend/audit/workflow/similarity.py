@@ -36,7 +36,7 @@ from audit.search.fetch import (
 from audit.search.rewrite import (
     STUB_MAX_WORDS, date_gap_days, headline_words, is_rewrite, title_overlap, word_overlap,
 )
-from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX, tokens
+from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX, percent_down, tokens
 
 
 ARCHIVE_CANDIDATES = 5
@@ -79,6 +79,7 @@ class SimilarCandidate(BaseModel):
 class SimilarityEvidence(BaseModel):
     available: bool = False
     reason: str = ""
+    move_unread: bool = False           # the archive recorded a move; its address was not readable
     candidates: List[SimilarCandidate] = Field(default_factory=list)
     relocated_to: Optional[SearchResult] = None
     relocation_old_in_new: Optional[float] = None
@@ -93,9 +94,12 @@ async def run(removed: Article, *, client: Optional[KarakutuClient] = None) -> S
     client = client if client is not None else get_karakutu_client()
     if not client.enabled:
         return SimilarityEvidence(reason=ARCHIVE_OFF)
-    similar = await client.find_similar_by_url(removed.url, limit=ARCHIVE_CANDIDATES)
+    outcome = {}
+    similar = await client.find_similar_by_url(
+        removed.url, limit=ARCHIVE_CANDIDATES, outcome=outcome)
+    move_unread = outcome.get('move_unread', False)
     if not similar:
-        return SimilarityEvidence(reason=NOTHING_RETURNED)
+        return SimilarityEvidence(reason=NOTHING_RETURNED, move_unread=move_unread)
 
     pairs = [
         (s, SearchResult(url=s.link, title=s.title or "", snippet=s.description or "",
@@ -174,13 +178,14 @@ async def run(removed: Article, *, client: Optional[KarakutuClient] = None) -> S
             cand.status = excluded[key]
         candidates.append(cand)
 
-    evidence = SimilarityEvidence(available=True, candidates=candidates, hits=hits, fetched=fetched)
+    evidence = SimilarityEvidence(available=True, move_unread=move_unread, candidates=candidates,
+                                  hits=hits, fetched=fetched)
     if best is not None:
         page, o, n = best
         evidence.relocated_to = SearchResult(url=page.url, title=page.title,
                                              snippet=page.text[:200], source="archive")
         evidence.relocation_old_in_new, evidence.relocation_new_in_old = o, n
-        evidence.reason = (f"measured republication at {page.url}: {o:.0%} of the removed "
+        evidence.reason = (f"measured republication at {page.url}: {percent_down(o)} of the removed "
                            f"article's text is contained in it")
     else:
         evidence.rewrite = max(

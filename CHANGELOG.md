@@ -6,10 +6,12 @@
   newspaper and that page holds at least half of the article's text, the result is `MOVED`
   (from 99% of the text) or `LIKELY_MOVED`. Before, it was `NOT_REMOVED`, as if the article
   were still at its original address. The source step names the new address.
-  Its share of the text is rounded down, so 98.8% does not read as 99%.
+  Every share of text is rounded down in all steps and results, so 98.8% does not read as
+  99%.
 - **Verdict change:** a move that the archive has recorded is the first page to compare in
   the step "Find a moved copy", in addition to the five similar pages. How much text a moved
-  article needs is unchanged.
+  article needs is unchanged. When the archive recorded a move but its address could not be
+  read, the step says so.
 - **Verdict change:** an archive check that got a normal answer but was marked as a missing or
   replaced article now counts as the removal. Before, it counted as online, so the
   related-removals check searched back from today instead of around the removal. A copy at
@@ -20,7 +22,8 @@
 - Add a third step, "Search karakutu's archive": a block notice in a saved copy, reports
   of a block that quote the article's headline, and likely copies at other outlets (at
   least 55% of the article's distinctive words). It is evidence for the reviewer only and
-  never changes a result, a later step or a web search. A clear sign is one line at the
+  never changes a result, a later step or a web search. The article at its recorded new
+  address, or the same news about a block under a longer headline, is no sign. A clear sign is one line at the
   top of the result and leads the written result with its link; quotes and headlines stay
   in the step's private details. Its archive reads wait and ask once more when the
   archive's limit is reached.

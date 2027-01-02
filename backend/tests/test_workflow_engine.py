@@ -734,10 +734,15 @@ async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch
     assert result['steps'][-2]['output']['details']['relocated_to'] == 'https://paper.example/new'
 
 
-def test_other_moved_copies_keep_their_rounding():
+def test_every_moved_copy_says_its_share_rounded_down():
     from audit.search.base import SearchResult
     from audit.workflow import pipeline, web_search
     copy = SearchResult(url='https://paper.example/new', title='New', snippet='')
     _, findings = pipeline._decide(web_search.WebSearchEvidence(
         relocated_to=copy, relocation_old_in_new=.6375, relocation_new_in_old=.6375))
-    assert "64% of the original's text" in findings and 'forwards' not in findings
+    assert "63% of the original's text" in findings and 'forwards' not in findings
+
+
+def test_rounding_down_keeps_a_whole_percent():
+    from audit.search.textmatch import percent_down
+    assert [percent_down(share) for share in (.29, .57, .988, 1.0)] == ['29%', '57%', '98%', '100%']

@@ -66,7 +66,8 @@ _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
 def percent_down(share: float) -> str:
     """Whole percent rounded down, so a share below a floor never reads as the floor."""
-    return f"{math.floor(share * 100)}%"
+    # The small addition keeps 0.29 at 29%: as a float, 0.29 * 100 is a hair below 29.
+    return f"{math.floor(share * 100 + 1e-9)}%"
 
 
 def tokens(text: str) -> List[str]:
