@@ -150,7 +150,7 @@ def repeats_block_headline(headlines, title):
         if (len(head.split()) >= 5 and head in words
                 and ' erisim' in head and ' engel' in head):
             rest = words.replace(head, ' ', 1)
-            if not any(word in rest for word in (' erisim', ' engel', ' yasak')):
+            if not any(word in rest for word in (' erisim', ' engel', ' yasak', ' sansur')):
                 return True
     return False
 
