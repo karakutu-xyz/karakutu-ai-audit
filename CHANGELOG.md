@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Verdict change:** when the original address forwards to another address of the same
+  newspaper and that page holds at least half of the article's text, the result is `MOVED`
+  (from 99% of the text) or `LIKELY_MOVED`. Before, it was `NOT_REMOVED`, as if the article
+  were still at its original address. The source step names the new address.
+  Its share of the text is rounded down, so 98.8% does not read as 99%.
+- **Verdict change:** a move that the archive has recorded is the first page to compare in
+  the step "Find a moved copy", in addition to the five similar pages. How much text a moved
+  article needs is unchanged.
+- **Verdict change:** an archive check that got a normal answer but was marked as a missing or
+  replaced article now counts as the removal. Before, it counted as online, so the
+  related-removals check searched back from today instead of around the removal. A copy at
+  another outlet is called online only when the archive also says it is available.
+- Automatic audits wait while the archive says that a removal is not confirmed yet. A person
+  can still start one.
+- An archive that does not send these fields is read as before.
 - Add a third step, "Search karakutu's archive": a block notice in a saved copy, reports
   of a block that quote the article's headline, and likely copies at other outlets (at
   least 55% of the article's distinctive words). It is evidence for the reviewer only and

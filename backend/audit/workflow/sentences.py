@@ -12,7 +12,7 @@ from datetime import date
 from urllib.parse import urlsplit
 
 from audit.domain import Classification, GeographicScope
-from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX
+from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX, percent_down
 from audit.workflow import related_removals as related_step, similarity as similarity_step
 
 NO_ANSWER = "The AI model gave no usable answer"
@@ -43,6 +43,23 @@ def classification(cls: Classification, *, broad_only: bool = False) -> str:
 
 
 def similarity(ev) -> str:
+    move = next((c for c in ev.candidates if c.known_move), None)
+    if move and ev.relocated_to and move.url == ev.relocated_to.url:
+        return ("The archive knows that this article moved to another address "
+                "of the same publisher. "
+                f"That page holds {ev.relocation_old_in_new:.0%} of its text.")
+    text = _similarity(ev)
+    if move:
+        if move.old_in_new is not None:
+            state = f"holds {move.old_in_new:.0%} of the text"
+        else:
+            state = {"dead": "is gone", "unreadable": "could not be read"}.get(
+                move.status, "could not be compared")
+        text += f" The archive recorded a move to another address; that page {state}."
+    return text
+
+
+def _similarity(ev) -> str:
     if ev.relocated_to:
         return ("The same publisher has this article at another address. "
                 f"That page holds {ev.relocation_old_in_new:.0%} of its text.")
@@ -139,6 +156,8 @@ def _outlet_search(ev) -> str:
 
 def source(ev) -> str:
     itself = {
+        "forwarded": "The original address forwards to a new address of the same newspaper, "
+                     f"which holds {percent_down(ev.self_containment or 0)} of the article's text.",
         "live_intact": "The original page is still online with "
                        f"{(ev.self_containment or 0):.0%} of the article's text.",
         "live_other": "The original address still opens a page, but the article's text was not "

@@ -19,7 +19,6 @@
 
 `_decide` chooses evidence verdicts in plain code, including measured low-interest relocations.
 """
-import math
 from typing import List, Optional
 
 from audit.domain import (
@@ -27,7 +26,7 @@ from audit.domain import (
     Verdict,
 )
 from audit.search.rewrite import STUB_MAX_WORDS, RewriteSignal
-from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN
+from audit.search.textmatch import MOVED_THRESHOLD, PARTIAL_MIN, percent_down
 from audit.search.base import SearchResult
 from audit.search.urls import same_publisher
 from audit.workflow import related_removals, web_search
@@ -55,11 +54,6 @@ def _best_partial_relocation(sim: SimilarityEvidence) -> Optional[SimilarCandida
         key=lambda c: c.old_in_new,
         default=None,
     )
-
-
-def _percent_down(share: float) -> str:
-    """Whole percent rounded down, so a share below the floor never reads as the floor."""
-    return f"{math.floor(share * 100)}%"
 
 
 def _low_interest_response(
@@ -104,7 +98,7 @@ def _low_interest_response(
         o, n = candidate.old_in_new, candidate.new_in_old
         findings += (
             f"Relocation note: a same-publisher page at {candidate.url} holds "
-            f"{_percent_down(o)} of the original's text (and {n:.0%} of that page comes from "
+            f"{percent_down(o)} of the original's text (and {n:.0%} of that page comes from "
             f"the original), below the {LOW_INTEREST_RELOCATION_FLOOR:.0%} floor "
             "for a likely move; a person may want to compare the two. "
         )
@@ -200,7 +194,10 @@ def _related_details(rr) -> dict:
 
 
 def _source_details(src) -> dict:
-    d = src.model_dump(exclude={"live_source", "dead_source", "extra_hits"})
+    d = src.model_dump(exclude={"live_source", "dead_source", "extra_hits", "forwards_to"})
+    d["relocated_to"] = src.forwards_to.url if src.forwards_to else None
+    d["old_in_new"] = src.self_containment if src.forwards_to else None
+    d["new_in_old"] = src.self_new_in_old if src.forwards_to else None
     d["live_source"] = src.live_source.url if src.live_source else None
     d["dead_source"] = src.dead_source.model_dump() if src.dead_source else None
     d["extra_hits"] = [h.url for h in src.extra_hits]
@@ -245,6 +242,11 @@ def _decide(web) -> tuple[Verdict, str]:
     demoted (`related_same_publisher`) are surfaced as reviewer context on every verdict.
     """
     verdict, findings = _decide_verdict(web)
+    if web.original_forwards:
+        findings = ("The original address forwards to a new address of the same newspaper. "
+                    + findings)
+        if verdict == Verdict.LIKELY_MOVED:
+            findings += " Nobody has compared the key facts of the two pages yet."
     if web.related_same_publisher:
         urls = ", ".join(r.url for r in web.related_same_publisher)
         findings += (
@@ -293,12 +295,14 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
     #    our own excerpt truncation, from writing the verdict.
     if web.relocated_to is not None:
         o, n = web.relocation_old_in_new, web.relocation_new_in_old
+        # The source step's sentence rounds a forwarded page's share down; say the same here.
+        percent = percent_down if web.original_forwards else "{:.0%}".format
         if o is not None and o >= MOVED_THRESHOLD:
             # MEASURED republication. A copy that arithmetically CONTAINS the original's
             # text cannot have been gutted, whatever the model claims — the
             # truncation-is-not-omission lesson, enforced by arithmetic.
             findings = (
-                f"Measured republication: {o:.0%} of the original's text is contained in "
+                f"Measured republication: {percent(o)} of the original's text is contained in "
                 f"the same-publisher copy at {web.relocated_to.url}; added or reworded "
                 f"details in the copy do not change this."
             )
@@ -317,20 +321,20 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             )
             findings = (
                 f"Same-publisher rewrite at {web.relocated_to.url}: its headline shares "
-                f"{_percent_down(signal.title_overlap)} of the original's headline words"
+                f"{percent_down(signal.title_overlap)} of the original's headline words"
             )
             if signal.own_words < STUB_MAX_WORDS:
                 findings += "; the original's text was too short to compare"
             else:
                 findings += (
-                    f", and {_percent_down(signal.word_overlap)} of the original's "
+                    f", and {percent_down(signal.word_overlap)} of the original's "
                     "distinctive words appear in it"
                 )
             findings += f". The two pages were published {published}. "
             if signal.own_words >= STUB_MAX_WORDS and o is not None and n is not None:
                 findings += (
-                    f"The wording differs: {_percent_down(o)} of the original's text "
-                    f"appears in the copy, and {_percent_down(n)} of the copy's text "
+                    f"The wording differs: {percent_down(o)} of the original's text "
+                    f"appears in the copy, and {percent_down(n)} of the copy's text "
                     "comes from the original. "
                 )
             return (Verdict.LIKELY_MOVED,
@@ -358,8 +362,8 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         # stays available in this band ONLY — with a measured-contained copy it is
         # arithmetically impossible, and a measured sibling never reaches here.
         pcts = (
-            f"{o:.0%} of the original's text appears in the copy, and {n:.0%} of the "
-            f"copy's text comes from the original"
+            f"{percent(o)} of the original's text appears in the copy, and "
+            f"{percent(n)} of the copy's text comes from the original"
         )
         if not web.relocation_covers_key_facts:
             missing = "; ".join(web.omissions) or "key facts of the original"

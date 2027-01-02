@@ -349,6 +349,15 @@ async def test_evidence_uses_output_details_and_defaults_old_rows(finished_run, 
     by_stage["web_search"].pop("details")
     assert build_result(run)["evidence"]["relocated_to"] == "https://news.example/sim"
     assert build_result(run)["evidence"]["old_in_new"] == .7
+    by_stage["source"]["details"] = {
+        "self_status": "forwarded", "relocated_to": "https://news.example/forwarded",
+        "old_in_new": .98, "new_in_old": 1.0}
+    evidence = build_result(run)["evidence"]
+    assert evidence["relocated_to"] == "https://news.example/forwarded"
+    assert evidence["old_in_new"] == .98 and evidence["new_in_old"] == 1.0
+    assert evidence["original_url_status"] == "forwarded"
+    by_stage["web_search"]["details"] = web
+    assert build_result(run)["evidence"]["relocated_to"] == web["relocated_to"]
     for stage in by_stage.values():
         stage["details"] = None
     evidence = build_result(run)["evidence"]

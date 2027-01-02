@@ -101,7 +101,7 @@ def normalize_article(body) -> dict | None:
         })
     return {
         **{key: article.get(key) for key in (
-            'id', 'status', 'publish_date', 'language_code', 'newspaper',
+            'id', 'status', 'availability', 'publish_date', 'language_code', 'newspaper',
         )},
         'url': article.get('link'),
         'title': article.get('title') or latest.get('title') or '',
@@ -293,14 +293,15 @@ class KarakutuClient:
         article = await self.get_article_by_url(url)
         if not article:
             return []
+        move = await self.known_move(article)
         body = await self._get(f'/articles/{article.id}/similar', {'limit': limit, 'date_range_days': 30})
         if not isinstance(body, dict):
-            return []
+            return [move] if move else []
         current = 'items' in body
         items = body.get('items' if current else 'articles')
         if not isinstance(items, list):
-            return []
-        articles = []
+            return [move] if move else []
+        articles = [move] if move else []
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -312,10 +313,31 @@ class KarakutuClient:
                 }}
                 item['newspaper'] = newspaper_name(item.get('newspaper'))
             try:
-                articles.append(SimilarArticle.model_validate(item))
+                hit = SimilarArticle.model_validate(item)
+                if move is not None and hit.id == move.id:
+                    # The list also holds the day gap and the scores: keep them.
+                    articles[0] = hit.model_copy(update={'known_move': True})
+                else:
+                    articles.append(hit)
             except ValueError:
                 continue
         return articles
+
+    async def known_move(self, article):
+        """Read the destination only when the archive records a redirect."""
+        if article.availability != 'redirected':
+            return None
+        body = await self._get(f'/articles/{article.id}', {'expand': ['redirect']})
+        redirect = body.get('redirect') if isinstance(body, dict) else None
+        if not isinstance(redirect, dict):
+            return None
+        try:
+            return SimilarArticle.model_validate({
+                **redirect, 'newspaper': newspaper_name(redirect.get('newspaper')),
+                'known_move': True,
+            })
+        except ValueError:
+            return None
 
     async def list_concepts(self, scheme, locale='en-GB'):
         body = await self._get('/concepts', {'scheme': scheme, 'locale': locale}) or {}
@@ -649,9 +671,12 @@ def first_dead_check_date(checks):
                      key=lambda e: e['check_date'])
     first = None
     for entry in entries:
-        if entry.get('status') == 200:
+        gone = (entry.get('status') in (404, 410, 451)
+                or (entry.get('status') == 200
+                    and entry.get('content_status') in ('soft_404', 'replaced')))
+        if entry.get('status') == 200 and not gone:
             first = None
-        elif entry.get('status') in (404, 410, 451) and first is None:
+        elif gone and first is None:
             first = entry['check_date']
     return first
 

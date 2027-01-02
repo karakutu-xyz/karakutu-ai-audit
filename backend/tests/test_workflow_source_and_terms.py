@@ -191,3 +191,67 @@ def test_a_named_pair_is_still_a_strong_bigram():
 ])
 def test_bigrams_match_on_word_boundaries(ctext, expected):
     assert rr.term_matches("selin karaduman", ctext) is expected
+
+
+@pytest.mark.parametrize('original,final', [
+    ('https://news.example/ölçüm-raporu', 'https://news.example/%C3%B6l%C3%A7%C3%BCm-raporu'),
+    ('https://news.example/%c3%b6l%c3%a7', 'https://news.example/%C3%B6l%C3%A7/'),
+])
+async def test_an_encoded_address_is_not_forwarding(monkeypatch, original, final):
+    text = ' '.join(f'invented{i}' for i in range(100))
+
+    async def probe(*args):
+        return LivePage(url=original, final_url=final, status=200, title='', text=text)
+
+    async def reply(*args, **kwargs):
+        return SimpleNamespace(data=source.SourceResult(source_kind='self'))
+
+    monkeypatch.setattr(source, 'probe_removed_url', probe)
+    ev = await source.run(Article(url=original, title='Invented', content=text),
+                          SimpleNamespace(run=reply), None)
+    assert ev.live_at_original_url and ev.forwards_to is None
+
+
+@pytest.mark.parametrize('destination,share,status', [
+    ('https://news.example/new-story', 1.0, 'forwarded'),
+    ('https://news.example/new-story', 0.8, 'forwarded'),
+    ('https://news.example/new-story', 0.98, 'forwarded'),
+    ('https://news.example/new-story', 0.55, 'forwarded'),
+    ('https://news.example/new-story', 0.45, 'live_other'),
+    ('https://news.example/', 0.1, 'live_other'),
+    ('https://other.example/new-story', 1.0, 'live_intact'),
+    ('http://www.news.example/old-story/', 1.0, 'live_intact'),
+])
+async def test_original_forwarding_requires_same_publisher_and_text(
+    monkeypatch, destination, share, status,
+):
+    from audit.workflow import pipeline, sentences
+    text = ' '.join(f'invented{i}' for i in range(100))
+    article = Article(url='https://news.example/old-story', title='Invented report', content=text)
+
+    async def probe(*args):
+        return LivePage(url=article.url, final_url=destination, status=200,
+                        title='New report', text=' '.join(text.split()[:int(100 * share)]))
+
+    class Agent:
+        async def run(self, *args, **kwargs):
+            return SimpleNamespace(data=source.SourceResult(source_kind='self'))
+
+    monkeypatch.setattr(source, 'probe_removed_url', probe)
+    ev = await source.run(article, Agent(), None)
+    assert ev.self_status == status
+    assert ev.live_at_original_url == (status == 'live_intact')
+    details = pipeline._source_details(ev)
+    assert 'forwards_to' not in details
+    if status == 'forwarded':
+        assert details['relocated_to'] == destination
+        assert details['old_in_new'] == ev.self_containment
+        assert details['new_in_old'] == ev.self_new_in_old == 1.0
+        assert ev.forwards_to.snippet == ' '.join(text.split()[:int(100 * share)])[:200]
+        assert f'forwards to {destination}' in source.describe(ev)
+        assert sentences.source(ev) == (
+            'The original address forwards to a new address of the same newspaper, '
+            f"which holds {int(ev.self_containment * 100)}% of the article's text. "
+            'The article credits no other outlet or agency.')
+    else:
+        assert details['relocated_to'] is details['old_in_new'] is details['new_in_old'] is None

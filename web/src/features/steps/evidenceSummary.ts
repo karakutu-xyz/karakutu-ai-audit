@@ -119,7 +119,10 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
       lines.push({ text: "Attribution quote", quote: details.attribution_quote });
     }
     const measured = containment(details.self_containment);
-    if (measured) lines.push({ text: `Original article · ${measured}` });
+    // After forwarding, the measured page is the new address, not the original.
+    const forwarded = externalUrl(details.relocated_to);
+    if (measured) lines.push(forwarded ? { text: `New address · ${measured}`, url: forwarded }
+      : { text: `Original article · ${measured}` });
     const sourceMeasured = containment(details.source_containment);
     if (sourceMeasured) lines.push({ text: `Cited source · ${sourceMeasured}` });
     page(details.dead_source, "Cited source · ");
