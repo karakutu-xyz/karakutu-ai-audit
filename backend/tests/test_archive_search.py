@@ -290,6 +290,7 @@ BLOCK_TITLE = 'Invented harbour story erişim engeli getirildi'
 @pytest.mark.parametrize('title,counts', [
     (f'Son dakika: {BLOCK_TITLE}', False),
     (f'“{BLOCK_TITLE}” haberine erişim engeli', True),
+    (f'“{BLOCK_TITLE}” haberine yasak getirildi', True),
 ])
 async def test_the_same_news_about_a_block_is_no_report(title, counts):
     article = ARTICLE.model_copy(update={'title': BLOCK_TITLE})

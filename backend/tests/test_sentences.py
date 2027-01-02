@@ -105,6 +105,10 @@ CASES = [
      "The archive recorded a move to another address, but that address could not be read. "
      "The closest page of the same publisher holds 12% of the text."),
     (sentences.similarity,
+     similar(relocated_to=HIT, relocation_old_in_new=1.0, move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "The same publisher has this article at another address, which holds 100% of its text."),
+    (sentences.similarity,
      similarity.SimilarityEvidence(reason=similarity.NOTHING_RETURNED, move_unread=True),
      "The archive recorded a move to another address, but that address could not be read. "
      "No similar pages could be obtained from the archive, so there was nothing to compare."),

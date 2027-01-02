@@ -1179,7 +1179,8 @@ async def test_a_move_keeps_what_the_similar_list_says_about_it(archive_client):
 
 @pytest.mark.parametrize('similar', [[], [8]])
 @pytest.mark.parametrize('status,redirect,unread', [
-    (429, None, True), (503, None, True), (200, {'id': 9}, True), (200, None, False)])
+    (429, None, True), (503, None, True), (200, {'id': 9}, True),
+    (200, {'id': 9, 'link': ' '}, True), (200, None, False)])
 async def test_a_recorded_move_that_cannot_be_read_is_said(
     archive_client, monkeypatch, status, redirect, unread, similar,
 ):

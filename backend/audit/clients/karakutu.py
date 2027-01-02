@@ -334,10 +334,12 @@ class KarakutuClient:
             return None  # The archive answered, and knows no new address.
         if isinstance(redirect, dict):
             try:
-                return SimilarArticle.model_validate({
+                move = SimilarArticle.model_validate({
                     **redirect, 'newspaper': newspaper_name(redirect.get('newspaper')),
                     'known_move': True,
                 })
+                if move.link.strip():
+                    return move
             except ValueError:
                 pass
         if outcome is not None:

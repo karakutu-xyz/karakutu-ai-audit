@@ -49,7 +49,7 @@ def similarity(ev) -> str:
                 "of the same publisher. "
                 f"That page holds {percent_down(ev.relocation_old_in_new)} of its text.")
     text = _similarity(ev, move)
-    if ev.move_unread and not ev.relocated_to:
+    if ev.move_unread:
         return ("The archive recorded a move to another address, but that address could not be "
                 f"read. {text}")
     if move and not _is_closest(move, ev):
@@ -70,6 +70,9 @@ def _is_closest(move, ev) -> bool:
 
 def _similarity(ev, move) -> str:
     if ev.relocated_to:
+        if ev.move_unread:
+            return ("The same publisher has this article at another address, which holds "
+                    f"{percent_down(ev.relocation_old_in_new)} of its text.")
         return ("The same publisher has this article at another address. "
                 f"That page holds {percent_down(ev.relocation_old_in_new)} of its text.")
     if not ev.available:
