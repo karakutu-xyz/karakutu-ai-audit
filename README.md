@@ -1,7 +1,7 @@
 # karakutu-ai-audit
 
 A workbench for auditing removed news articles. You give it an article that disappeared from a
-news site; a six-step workflow looks for where it went (moved, copied elsewhere, still live, or
+news site; a seven-step workflow looks for where it went (moved, copied elsewhere, still live, or
 gone) and records every piece of evidence, search and model call behind its answer. A person
 then reviews that evidence and decides.
 
@@ -11,11 +11,15 @@ article was removed.
 
 ![The review UI in test mode: the Runs ledger with fictional demo runs](docs/images/test-mode.png)
 
+Archive search adds reviewer evidence only: saved block notices, reports
+of a block that quote the headline, and copies at other outlets. A copy never counts against censorship. No sign
+never means not blocked, and a failed search is never “nothing found”.
+
 ## What it is
 
 - A **review UI** (React, TypeScript) to audit saved articles and benchmark cases,
   watch each step and record whether you agree with the result.
-- An **API and workflow** (FastAPI, LangGraph) that runs six ordered steps, uses a language
+- An **API and workflow** (FastAPI, LangGraph) that runs seven ordered steps, uses a language
   model to find and describe evidence, and picks the verdict with deterministic rules.
 - A **durable record** (SQLite by default, optional PostgreSQL) of every run: input, each step's evidence, exact model requests
   and responses, and a fingerprint of the code, settings and prompts that produced it.
@@ -72,7 +76,7 @@ Manual archive import and Run audit remain available.
 | [Getting started](docs/getting-started.md) | Test mode, live mode, Docker and Tilt, settings, common problems |
 | [Configuration](docs/configuration.md) | Every environment variable, secrets and how commands load settings |
 | [Architecture](docs/architecture.md) | How the parts fit, with links to the code, and a glossary |
-| [Workflow](docs/workflow.md) | The six steps, the verdict rules, and how to change a prompt or rule |
+| [Workflow](docs/workflow.md) | The seven steps, the verdict rules, and how to change a prompt or rule |
 | [Data and API](docs/data-and-api.md) | Storage, every API route, access control and data hygiene |
 | [Audit record schema](docs/audit-record-schema.md) | Lean v3 results, what each verdict means, record limits and explicit private review details |
 | [Contributing](docs/contributing.md) | Dev setup, the six checks, tests, and the rules for changes |

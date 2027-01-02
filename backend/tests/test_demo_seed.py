@@ -92,47 +92,48 @@ def test_scenario_evidence_and_failure_shapes(seeded):
     _, store, _ = seeded
     censored = store.run("run_demo_reservoir_v3")
     assert set(censored["output"]["flags"]) == {"RELATED_REMOVALS", "SOURCE_DEAD"}
-    assert [s["status"] for s in censored["steps"]] == ["completed"] * 6
-    related = censored["steps"][3]["output"]["details"]
+    assert [s["status"] for s in censored["steps"]] == ["completed"] * 7
+    related = censored["steps"][4]["output"]["details"]
     assert len(related["members"]) >= 3 and len(related["publishers"]) >= 2
-    assert censored["steps"][4]["output"]["details"]["dead_source"]["status"] == 404
+    assert censored["steps"][5]["output"]["details"]["dead_source"]["status"] == 404
     assert censored["steps"][1]["model_calls"] == []  # Similarity never uses a model.
     moved = store.run("run_demo_library_v3")
     assert moved["steps"][1]["output"]["details"]["old_in_new"] == 1.0
     assert moved["output"]["short_circuited_at"] == "similarity"
-    assert [s["status"] for s in moved["steps"]][2:] == ["skipped"] * 4
+    assert [s["status"] for s in moved["steps"]][2:] == ["skipped"] * 5
     low = store.run("run_demo_ribbons_v2")
     assert low["verdict"] == "LIKELY_LOW_PUBLIC_INTEREST"
-    assert [s["output"]["explanation"] for s in low["steps"][4:]] == [
+    assert [s["output"]["explanation"] for s in low["steps"][5:]] == [
         "Skipped: the article was judged of low public interest."] * 2
     kept = store.run("run_demo_kept")
     assert kept["verdict"] == "INCONCLUSIVE"
-    assert kept["steps"][3]["output"]["details"]["kept_in_scope"] is True
+    assert kept["steps"][4]["output"]["details"]["kept_in_scope"] is True
     assert "kept it in the audit" in kept["output"]["findings"]
     assert store.run("run_demo_live_webhook")["output"]["flags"] == [AuditFlag.SOURCE_DEAD.value]
     assert [(store.run(i)["category"], store.run(i)["origin"]) for i in ("run_demo_live_api", "run_demo_live_webhook")] == [("live", "api"), ("live", "webhook")]
     failure = store.run("run_demo_relevance_failure")
-    assert [s["status"] for s in failure["steps"]] == ["skipped", "completed", "completed", "completed", "completed", "completed"]
+    assert [s["status"] for s in failure["steps"]] == ["skipped"] + ["completed"] * 6
     assert failure["verdict"] != "AUDIT_FAILED"
-    assert failure["steps"][2]["output"]["details"]["decision"] == "kept_model_failed"
-    call = failure["steps"][2]["model_calls"][0]
+    assert failure["steps"][3]["output"]["details"]["decision"] == "kept_model_failed"
+    call = failure["steps"][3]["model_calls"][0]
     assert call["error_type"] == "ValidationError" and call["parsed_output"] is None
     assert call["raw_completion"]["choices"][0]["message"]["content"] == "{invalid demo JSON"
-    reference = failure["steps"][2]["input"]["reference"]
-    assert failure["steps"][2]["output"]["details"]["reference"] == reference
+    reference = failure["steps"][3]["input"]["reference"]
+    assert failure["steps"][3]["output"]["details"]["reference"] == reference
     assert call["request"]["messages"][0]["content"] == (
         f"Reference: {reference}\n\n" + store.prompt_version("relevance", 3)["text"])
-    low_relevance = low["steps"][2]
+    low_relevance = low["steps"][3]
     assert low_relevance["output"]["details"]["reference"] == low_relevance["input"]["reference"]
     assert low_relevance["model_calls"][0]["request"]["messages"][0]["content"].startswith(
         f"Reference: {low_relevance['input']['reference']}\n\n")
     web_calls = store.run("run_demo_web_failure")["steps"][-1]["model_calls"]
     assert len(web_calls) == 3 and all(c["error_type"] for c in web_calls)
     assert len({c["request"]["messages"][1]["content"] for c in web_calls}) == 3
-    assert [s["status"] for s in store.run("run_demo_disabled")["steps"]] == ["failed"] + ["skipped"] * 5
+    disabled = store.run("run_demo_disabled")
+    assert [s["status"] for s in disabled["steps"]] == ["failed"] + ["skipped"] * 6
     for slug in ("running", "stopped", "cancelled"):
         row = store.run(f"run_demo_{slug}")
-        assert len(row["steps"]) == 3 and all(s["status"] == "completed" for s in row["steps"])
+        assert len(row["steps"]) == 4 and all(s["status"] == "completed" for s in row["steps"])
         assert row["output"] is None
     cancelled = store.run("run_demo_cancelled")
     assert cancelled["status"] == "cancelled" and cancelled["verdict"] is None
@@ -243,7 +244,7 @@ def test_seeded_workflows_and_prompt_history_through_api(tmp_path):
                 run = client.get(f"/api/runs/run_demo_reservoir_v{version}/details")
                 assert run.status_code == 200
                 assert run.json()["workflow_id"] == workflow.json()["id"]
-                assert run.json()["steps"][2]["model"] == "demo-model-small"
+                assert run.json()["steps"][3]["model"] == "demo-model-small"
                 article = client.get(f"/api/articles/{run.json()['article_ref']}")
                 assert article.status_code == 200
                 history = {row["id"]: row for row in article.json()["runs"]}
@@ -333,7 +334,7 @@ def test_upgrades_pre_card_demo_rows_without_touching_non_demo_records(seeded):
         expected = DEFAULTS["relevance"] if version == 1 else store.prompt_version("relevance", version + 3)["text"]
         assert bool(definition["prompts"]["relevance"] == expected)
     assert {key: row["input"] for key, row in _details(store).items()} == inputs_before
-    assert store.run("run_demo_reservoir_v3")["steps"][2]["model"] == "demo-model-small"
+    assert store.run("run_demo_reservoir_v3")["steps"][3]["model"] == "demo-model-small"
     after = _prompt_rows(store)
     assert seed(url) == counts
     assert _prompt_rows(store) == after

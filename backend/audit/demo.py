@@ -29,11 +29,15 @@ from audit.domain import (
 )
 from audit.engine import NAMES, dump
 from audit.provenance import build_base, with_prompts
+from audit.demo_engine import archive_evidence
 from audit.schemas import RunDetail
 from audit.search.base import SearchResult
 from audit.search.fetch import DeadCandidate, FetchOutcome, LivePage
 from audit.search.textmatch import directional_containments
-from audit.workflow import classification, pipeline, related_removals, sentences, source, web_search
+from audit.workflow import (
+    archive_search, classification, pipeline, related_removals,
+    sentences, source, web_search,
+)
 from audit.workflow.prompt_registry import DEFAULTS, validation_codes
 from audit.workflow import relevance
 from audit.workflow.similarity import SimilarCandidate, SimilarityEvidence
@@ -445,6 +449,8 @@ def _response(t: _Trace, web, *, short=None) -> AuditResponse:
             findings += (" On its own the public-interest screen judged this article out of scope "
                          f"({t.state['relevance'].reasoning}); the pattern of related removals kept it in the audit.")
     cls = t.state.get("classification")
+    if note := t.state.get("archive_note"):
+        findings = note + " " + findings
     return AuditResponse(verdict=verdict, findings=pipeline._with_classification(findings, cls),
                          stages=t.stages, classification=cls, flags=flags, short_circuited_at=short)
 
@@ -467,6 +473,12 @@ def _execute(article: Article, mode: str, prompt_texts: dict[str, str]):
             hits_searched=len(sim.hits), archive_candidates=len(sim.hits),
             live_pages_read=len(sim.fetched.live), reasoning=sim.reason)
         return t, _response(t, web, short=StageName.SIMILARITY)
+    archive = archive_evidence(signs=mode == 'censorship', published=t.article.published_at)
+    t.add(StageResult(stage=StageName.ARCHIVE_SEARCH,
+                      outcome=(StageOutcome.PASS if archive.clear_signs
+                               else StageOutcome.INCONCLUSIVE),
+                      explanation=sentences.archive_search(archive), details=archive.model_dump()))
+    t.state["archive_note"] = archive_search.findings(archive, t.article)
     relevant = mode not in ("low_interest", "kept_in_scope")
     rel = _relevance(t, relevant, failed=mode == "relevance_failure")
     if mode in ("running", "interrupted", "cancelled"):

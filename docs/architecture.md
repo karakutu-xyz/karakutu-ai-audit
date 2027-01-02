@@ -9,7 +9,7 @@ this page links to them instead of repeating them.
 ```mermaid
 flowchart LR
     UI["Review UI<br/>React + Vite<br/>web/src"] -->|"/api (same origin)"| API["API<br/>FastAPI<br/>backend/audit/api.py"]
-    API -->|"queued run"| WF["Audit workflow<br/>LangGraph, six steps<br/>backend/audit/engine.py"]
+    API -->|"queued run"| WF["Audit workflow<br/>LangGraph, seven steps<br/>backend/audit/engine.py"]
     API <--> DB[("SQLite / PostgreSQL<br/>runs, workflows,<br/>reactions, prompts")]
     WF -->|"each finished step"| DB
     WF -->|"chat completions"| M["Model endpoint<br/>OpenAI-compatible"]
@@ -19,7 +19,7 @@ flowchart LR
 ```
 
 One process runs the API and the workflow. A submitted article becomes a queued run in the configured database;
-an in-process task then runs the six steps and saves each step as it finishes. The UI
+an in-process task then runs the seven steps and saves each step as it finishes. The UI
 reads runs, appends reviewer reactions and controls local execution (stop audits or
 pause the queue). Nothing writes back to the archive.
 
@@ -60,7 +60,7 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    The wrapper stores the step's input, output, model calls, evidence and duration as soon as
    the step ends, so a reviewer can watch a run progress.
 4. When a step stops the audit early, the remaining steps are still recorded as skipped. Every
-   run completed by the current engine, including `AUDIT_FAILED`, records all six steps.
+   run completed by the current engine, including `AUDIT_FAILED`, records all seven steps.
    Saved runs display their own workflow's names, titles and order, followed by any
    additional recorded steps. An interrupted or operator-cancelled run keeps the
    steps saved so far.
@@ -93,7 +93,7 @@ web and archive boxes are not used at all (see [Test and live mode](#test-and-li
    retry on later failures. Enable requests reset the count under the same lock.
    See [Archive polling](data-and-api.md#archive-polling).
 
-## The six steps
+## The seven steps
 
 The graph is built in `AuditEngine.__init__` in [`engine.py`](../backend/audit/engine.py#L158).
 The order is fixed by `NAMES`:
@@ -101,10 +101,11 @@ The order is fixed by `NAMES`:
 ```mermaid
 flowchart LR
     C[1. Classification] --> S[2. Similarity]
-    S -->|no measured move| R[3. Relevance]
-    R --> RR[4. Related removals]
-    RR -->|in scope or related pattern| O[5. Source]
-    O -->|original not live| W[6. Web search]
+    S -->|no measured move| A[3. Archive search]
+    A --> R[4. Relevance]
+    R --> RR[5. Related removals]
+    RR -->|in scope or related pattern| O[6. Source]
+    O -->|original not live| W[7. Web search]
     S -->|measured move| D[Deterministic verdict]
     RR -->|low interest, no pattern, partial copy holds at least 50% or qualifying rewrite| LM[LIKELY_MOVED]
     RR -->|low interest, no pattern, no qualifying copy| LI[LIKELY_LOW_PUBLIC_INTEREST]
@@ -116,15 +117,16 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | 1 | Classification | [`classification.py`](../backend/audit/workflow/classification.py) | model, topic catalog | Only when the model is disabled (`AUDIT_FAILED`); other failures are recorded and the audit goes on |
 | 2 | Similarity | [`similarity.py`](../backend/audit/workflow/similarity.py) | archive, page fetch, text matching | Yes: a measured move to the same publisher gives `MOVED`; partial fits and dated headline-and-word rewrites are retained for later decisions |
-| 3 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
-| 4 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
-| 5 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
-| 6 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
+| 3 | Archive search | [`archive_search.py`](../backend/audit/workflow/archive_search.py) | archive | No: evidence only |
+| 4 | Relevance | [`relevance.py`](../backend/audit/workflow/relevance.py) | model probabilities, code rule | No: missing confidence or model failure keeps the article in the audit |
+| 5 | Related removals | [`related_removals.py`](../backend/audit/workflow/related_removals.py) | archive, model | Yes: low public interest and no related pattern gives `LIKELY_MOVED` if a measured same-publisher partial copy holds at least 50% of the removed text, or otherwise a qualifying rewrite exists; otherwise `LIKELY_LOW_PUBLIC_INTEREST`, with a relocation note for a partial copy below the floor |
+| 6 | Source | [`source.py`](../backend/audit/workflow/source.py) | page fetch, model, search | Yes: the original page is live with its text gives `NOT_REMOVED` |
+| 7 | Web search | [`web_search.py`](../backend/audit/workflow/web_search.py) | search, page fetch, model | Ends the graph; model failure gives `AUDIT_FAILED`, and so does an inconclusive result without a flag when the model gave no usable answer in the whole run |
 
-Step 3 closes scope only when measured P(out) reaches the configured cutoff;
+Step 4 closes scope only when measured P(out) reaches the configured cutoff;
 the model's own relevance answer can prevent a close but never cause one. Closing scope does not stop the audit
-by itself. Step 4 runs first: a pattern of related removals keeps the article in scope, and so
-does a step 4 that could not run. What each step reads and writes, and
+by itself. Step 5 runs first: a pattern of related removals keeps the article in scope, and so
+does a step 5 that could not run. What each step reads and writes, and
 the thresholds, are in [the workflow guide](workflow.md).
 
 ### The deterministic decision
@@ -281,3 +283,6 @@ its fingerprint (`wf_…`). See [Provenance](#provenance-and-the-workflow-finger
 
 **Reaction:** a reviewer's `agree`, `disagree` or `needs_review`, with an optional note and
 expected verdict. It is appended to the run and never changes the machine result.
+
+Archive search is evidence only: no verdict, flag or later step reads it. See
+[the workflow guide](workflow.md#search-karakutus-archive).

@@ -62,7 +62,7 @@ async def test_query_failure_counts_and_explanations(monkeypatch, failures):
     verdict, findings = pipeline._decide(evidence)
     assert verdict == Verdict.INCONCLUSIVE
     assert pipeline._decide(evidence.model_copy(update={'search_queries_failed': 0}))[0] == verdict
-    counts = (f'Read {evidence.live_pages_read} live page(s) from 1 archive candidate(s), '
+    counts = (f'Read {evidence.live_pages_read} live page(s) from 1 similar-article lead(s), '
               f'1 cited-source lead(s) and {evidence.web_hits} search hit(s)')
     assert counts in evidence.reasoning
     assert counts in findings
@@ -70,7 +70,7 @@ async def test_query_failure_counts_and_explanations(monkeypatch, failures):
     assert evidence.reasoning.startswith(note) and findings.startswith(note)
     if failures == 3:
         assert note == ('Web search failed: all 3 search queries failed, so the web was not '
-                        'searched. Only archive candidates (1) and cited-source leads (1) '
+                        'searched. Only similar-article leads (1) and cited-source leads (1) '
                         'were available. ')
     elif failures:
         assert note == ('Web search was degraded: 1 of 3 search queries failed, so part '
@@ -192,7 +192,7 @@ async def test_disabled_search_note_and_inconclusive_findings(monkeypatch, with_
     assert pipeline._web_details(evidence)['search_disabled'] is True
     count = int(with_leads)
     note = ('Web search is disabled, so the web was not searched. '
-            f'Only archive candidates ({count}) and cited-source leads ({count}) '
+            f'Only similar-article leads ({count}) and cited-source leads ({count}) '
             'were available. ')
     assert web_search.search_failure_note(evidence) == note
     assert web_search.search_failure_note(evidence.model_copy(update={

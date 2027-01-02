@@ -552,7 +552,7 @@ async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
         "AUDIT_FAILED" if mode in {"model_error", "invalid_json"} else "INCONCLUSIVE")
     assert reached == ["source", "web_search"]
     assert all(step["status"] == "completed" for step in result["steps"])
-    step = result["steps"][2]
+    step = result["steps"][3]
     details = step["output"]["details"]
     assert set(details) == DETAIL_KEYS
     assert details["prompt_sha256"] == relevance.prompt_sha256(prompt)
@@ -577,13 +577,13 @@ async def test_real_adapter_and_graph_contract(monkeypatch, tmp_path, mode):
     if mode == "success":
         assert details["p_out"] == pytest.approx(0.8)
         assert details["decision"] == "closed"  # Configured .75, rather than default .90.
-        assert result["steps"][3]["output"]["details"]["kept_in_scope"] is True
+        assert result["steps"][4]["output"]["details"]["kept_in_scope"] is True
         assert step["output"]["outcome"] == "fail"
     else:
         assert step["output"]["outcome"] == "inconclusive"
         assert step["output"]["confidence"] is None
         assert details["p_out"] is None
-        assert result["steps"][3]["output"]["details"]["kept_in_scope"] is False
+        assert result["steps"][4]["output"]["details"]["kept_in_scope"] is False
         assert details["decision"] == ("kept_no_confidence" if mode == "no_logprobs" else "kept_model_failed")
     if mode in {"success", "invalid_json"}:
         assert step["model_calls"][0]["raw_completion"]["choices"][0]["logprobs"] == "omitted"

@@ -747,7 +747,8 @@ dropped, and the next detail read fetches again.
 
 Both run detail/export and article run history compute `summary` on read, never
 persist it. `RunStory` contains verdict, fixed verdict label/headline, up to three
-short factual flag sentences, step lines, failed/skipped titles and a human-review
+short factual sentences (first a clear sign of a block from the archive search, then the
+flags), step lines, failed/skipped titles and a human-review
 note. Step names, titles and order come from the workflow saved with the run; a
 recorded step it does not name follows with a readable name, and a workflow without a
 step list leaves just the recorded steps. Long findings are available separately and
@@ -759,7 +760,7 @@ the audit-failed story. Every substantive verdict says: "This is not a finding o
 censorship; a person decides." Failed/in-progress stories have no review note.
 Cancelled runs have verdict label "Stopped by a person" and headline "A person
 stopped this audit before it finished. This is not a result." Their verdict and
-human-review note are null, with no flag sentences. Reached steps retain their
+human-review note are null, with no such sentences. Reached steps retain their
 recorded status, except a failed step with `output.details.error_type` equal to
 `CancelledError`: its story status is `stopped`, with neutral UI label "Stopped",
 and it is omitted from `failed_steps`. Exact stored step records remain unchanged.
@@ -779,11 +780,14 @@ Skipped inputs carry the reason. See [the step contract](workflow.md#exact-revie
 By default archive outputs are byte/hash summaries plus item counts or article
 identity and text length/hash. Fetch events retain requested URLs and page metadata,
 text lengths/hashes and dead/unreadable reasons. Search events remain unchanged.
-`RECORD_FULL_EVIDENCE=true` restores full private archive/fetch evidence bodies;
+An archive search keeps its query (the headline, the article's first long sentence or a few
+names from its text) and only the count and ids of its answer, in both recording modes.
+`RECORD_FULL_EVIDENCE=true` restores the other private archive/fetch evidence bodies;
 inputs stay lean. Exact model requests/messages, parsed output and usage are always
 retained. The review panel shows Step input beside exact system/user messages.
 Article text stays in the run request and exact model prompts, without extra copies
-in default step inputs, evidence or details. No database migration or response
+in default step inputs, evidence or details, apart from those queries and the
+first 300 characters of a saved copy that starts with a block notice. No database migration or response
 schema change is needed; historical runs keep their saved shape. The portable audit
 record and computed run story continue reading output fields, not step input state.
 
@@ -810,9 +814,9 @@ stay unchanged; absent new counts are not inferred as web hits in the UI.
 Demo counts describe simulated queries, never real network calls.
 
 When web search is disabled and the web-search step runs (it is skipped when the
-removed URL is live or the article is of low interest), the verdict's findings and the step's
-`details.reasoning` start with
-"Web search is disabled, so the web was not searched. Only archive candidates (2)
+removed URL is live or the article is of low interest), the verdict's findings (after any
+clear sign from the archive search) and the step's `details.reasoning` start with
+"Web search is disabled, so the web was not searched. Only similar-article leads (2)
 and cited-source leads (0) were available." The counts reflect the available leads.
 This takes precedence over failure notes. An INCONCLUSIVE verdict then adds
 "With web search disabled, only archive and cited-source leads could be checked, so
@@ -823,12 +827,12 @@ search quality failed. The step's own sentence says in plain words that the web 
 searched, that the search failed, or that part of it failed.
 
 The same two texts prefix total failure with "Web search failed: all
-3 search queries failed, so the web was not searched. Only archive candidates (2)
+3 search queries failed, so the web was not searched. Only similar-article leads (2)
 and cited-source leads (0) were available." Partial failure says "Web search was
 degraded: 1 of 3 search queries failed, so part of the web was not searched." When
 any query failed, an INCONCLUSIVE verdict adds "With search degraded, this
 inconclusive result may only mean the story could not be fully checked, not that it
-is absent." The verdict itself does not change. Page counts distinguish archive candidates, cited-source leads
+is absent." The verdict itself does not change. Page counts distinguish similar-article leads, cited-source leads
 and search hits. When the web-search model then fails as well, the step stays failed
 and the audit `AUDIT_FAILED`, but the step keeps these counts, its sentence says the
 search failed and the findings still carry the search note. A search answer without a `results` list counts as a
@@ -841,7 +845,7 @@ change verdicts, thresholds or prompts.
 
 ### Read-only archive import and detail enrichment
 
-The GET-only client supports Karakutu Server 0.2.81-beta (legacy, production)
+The read-only client supports Karakutu Server 0.2.81-beta (legacy, production)
 and 0.2.92-beta (current). Each client starts with an unknown listing contract.
 It first requests `/audits` with legacy `view=public` and an integer `status`,
 the date window, page, page size 100 and descending `created_at` order. Legacy
@@ -979,8 +983,11 @@ check logic. The archive's timestamp representation is retained as a string for
 error text. Concurrent detail reads share a lock and the attempt cache. Manual Run
 audit keeps its missing-text behavior with the same retry cooldown; only automatic
 audits explicitly refresh already-cached text. A service restart clears the cache.
-All archive calls are GET-only;
-local import/enrichment never mutates the archive.
+Archive reads use GET plus the read-only POST `/search`; neither searches nor
+local import/enrichment mutate the archive. Search accepts legacy `hits` with
+`_source` rows and current `items` with `article` rows. Empty answers are distinct
+from refused, unreadable or malformed answers. Search events retain bounded
+request bodies, response size/hash, answer count and article IDs.
 
 Audit runs are asynchronous and persisted. Start live runs from saved articles or
 submit fabricated cases through the benchmark route. Push intake and article publishing

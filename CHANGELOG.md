@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add a third step, "Search karakutu's archive": a block notice in a saved copy, reports
+  of a block that quote the article's headline, and likely copies at other outlets (at
+  least 55% of the article's distinctive words). It is evidence for the reviewer only and
+  never changes a result, a later step or a web search. A clear sign is one line at the
+  top of the result and leads the written result with its link; quotes and headlines stay
+  in the step's private details. Its archive reads wait and ask once more when the
+  archive's limit is reached.
+- Sentences about missing copies or results now say that they speak for the web check only,
+  because the archive search can have found something. No result changes.
+
 - **Verdict change:** the related-removals check counts a removal with the same headline at
   another newspaper. Before, it took such a removal for a duplicate, so an article that
   several newspapers had removed under one headline could be closed as low public interest,

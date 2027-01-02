@@ -1,4 +1,4 @@
-"""Step 4 — find the source of the article, and check whether it is live.
+"""Find the source of the article, and check whether it is live.
 
 Two halves, always both:
 
@@ -18,14 +18,14 @@ Two halves, always both:
     is `unknown`. A wrong source sends a human to the wrong page; no source is better.
 
 Liveness of a cited URL goes through the same fetch gate as every lead: live => containment
-measured; the page counts as the same story, and is handed to step 5 as prefetched evidence,
+measured; the page counts as the same story, and is handed to the web search as prefetched evidence,
 only when at least `CITED_SAME_STORY_MIN` of the archived text is on it. A cited page that
 answers with less (a section front, a different story, an unmeasurable page) is reported as
 `live_other` and is not a lead: an outlet being cited does not make its page this story; dead (404/410, article-shaped)
 => `dead_source` (the flag) — the article's own attribution establishes same-story, so the
 pipeline files it under `dead_same_story`; unreadable (403, JS shell, PDF) => NOT a flag, the
 existing rule. A cited outlet NAMED without a URL becomes ONE site-scoped search whose hits are
-passed to step 5 as leads (`source="cited"`), within the audit's shared three-query budget;
+passed to the web search as leads (`source="cited"`), within the audit's shared three-query budget;
 nothing is fetched here for those.
 """
 import html as html_lib

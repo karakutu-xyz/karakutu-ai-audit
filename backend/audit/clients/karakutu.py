@@ -1,4 +1,5 @@
-"""Optional, GET-only archive integration; never writes to the archive."""
+"""Optional, read-only archive integration; never writes to the archive."""
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from audit.clients.models import ArticleRecord, SimilarArticle
+from audit.clients.models import ArticleRecord, FoundArticle, SimilarArticle
 from audit.clients.concepts import Concept
 from audit.model import trace
 from audit.evidence import archive_output, bounded, record_full_evidence
@@ -112,6 +113,29 @@ def normalize_article(body) -> dict | None:
     }
 
 
+def found_articles(body):
+    """Answers of `/search`: `items` on the current archive, `hits` on the older one."""
+    if not isinstance(body, dict):
+        return None
+    current = 'items' in body
+    rows = body.get('items' if current else 'hits')
+    if not isinstance(rows, list):
+        return None
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        item = row.get('article' if current else '_source')
+        if not isinstance(item, dict):
+            continue
+        item = {**item, 'newspaper': newspaper_name(item.get('newspaper'))}
+        try:
+            found.append(FoundArticle.model_validate(item))
+        except ValueError:
+            continue
+    return found if found or not rows else None
+
+
 class KarakutuClient:
     reports_read_state = True
 
@@ -163,13 +187,26 @@ class KarakutuClient:
     async def close(self):
         await self.http.aclose()
 
-    async def _get(self, path, params=None, outcome=None):
-        """`outcome`, when given, receives this request's final status and state."""
+    async def _get(self, path, params=None, outcome=None, *, evidence_only=False):
+        return await self._request('GET', path, params, outcome, evidence_only=evidence_only)
+
+    async def _request(self, method, path, params=None, outcome=None, *,
+                       evidence_only=False):
+        """`outcome`, when given, receives this request's final status and state.
+
+        An `evidence_only` request waits once when the archive's limit is reached. It never
+        renews the shared sign-in, so a refusal cannot cost a later step its own reads.
+        """
         if not self.enabled:
             return None
         # A recorded copy only: the request itself always sends the real parameters.
-        recorded = params if record_full_evidence.get() else bounded(params)
-        event = {'type':'archive_get', 'path':path, 'params':recorded, 'output':None, 'status':None, 'error_type':None}
+        recorded = (params if record_full_evidence.get() and path != '/search'
+                    else bounded(params))
+        event = {
+            'type': 'archive_search' if path == '/search' else 'archive_get',
+            'path': path, 'params': recorded, 'output': None,
+            'status': None, 'error_type': None,
+        }
         events = trace.get()
         if events is not None:
             events.append(event)
@@ -182,11 +219,13 @@ class KarakutuClient:
         completed = True
         try:
             headers = {'Authorization': f'Bearer {token}'} if token else {}
-            result = await self.http.get(self.base_url + path, params=params, headers=headers)
+            send = self.http.post if method == 'POST' else self.http.get
+            arguments = {'json': params} if method == 'POST' else {'params': params}
+            result = await send(self.base_url + path, headers=headers, **arguments)
             event['status'] = result.status_code
             if outcome is not None:
                 outcome['status'] = result.status_code
-            if result.status_code in (401, 403) and self.auth:
+            if result.status_code in (401, 403) and self.auth and not evidence_only:
                 token = await self.auth.get_token(force=True, rejected_token=token)
                 if not token:
                     event['error_type'] = (
@@ -194,7 +233,22 @@ class KarakutuClient:
                         else 'AuthenticationUnavailable'
                     )
                     return None
-                result = await self.http.get(self.base_url + path, params=params, headers={'Authorization': f'Bearer {token}'})
+                headers = {'Authorization': f'Bearer {token}'}
+                result = await send(
+                    self.base_url + path, headers=headers,
+                    **arguments)
+                event['retry_status'] = result.status_code
+                if outcome is not None:
+                    outcome['status'] = result.status_code
+            if result.status_code == 429 and evidence_only:
+                try:
+                    delay = float(result.headers.get('Retry-After', '60'))
+                    if not math.isfinite(delay) or delay < 0:
+                        delay = 60
+                except ValueError:
+                    delay = 60
+                await asyncio.sleep(min(delay, 60))
+                result = await send(self.base_url + path, headers=headers, **arguments)
                 event['retry_status'] = result.status_code
                 if outcome is not None:
                     outcome['status'] = result.status_code
@@ -204,6 +258,8 @@ class KarakutuClient:
                 event['output'] = archive_output(path, body)
             except Exception as exc:  # noqa: BLE001 — recording never changes the read
                 event['output'] = {'summary': {'record_error': type(exc).__name__}}
+            if path == '/search' and found_articles(body) is None:
+                raise ValueError('Malformed archive search response')
             return body
         except (httpx.HTTPError, ValueError) as exc:
             event['error_type'] = type(exc).__name__
@@ -216,8 +272,18 @@ class KarakutuClient:
             if completed:
                 self._record_state(event, outcome)
 
-    async def get_article_by_url(self, url):
-        body = await self._get('/articles', {'url': url})
+    async def search_articles(
+        self, body: dict, *, evidence_only=False,
+    ) -> list[FoundArticle] | None:
+        """Search the archive. None: the search failed or was refused; []: nothing found."""
+        try:
+            body = await self._request('POST', '/search', body, evidence_only=evidence_only)
+        except Exception:
+            return None
+        return found_articles(body)
+
+    async def get_article_by_url(self, url, *, evidence_only=False):
+        body = await self._get('/articles', {'url': url}, evidence_only=evidence_only)
         try:
             return ArticleRecord.model_validate(normalize_article(body))
         except Exception:
@@ -282,8 +348,9 @@ class KarakutuClient:
                     and (total is None or (type(total) is int and total <= len(entries))))
         return first, len(readable) == len(entries) and complete
 
-    async def get_article(self, article_id):
-        body = await self._get(f'/articles/{article_id}', {'expand': ['checks', 'versions']})
+    async def get_article(self, article_id, *, evidence_only=False):
+        body = await self._get(f'/articles/{article_id}',
+                               {'expand': ['checks', 'versions']}, evidence_only=evidence_only)
         try:
             return ArticleRecord.model_validate(normalize_article(body))
         except Exception:

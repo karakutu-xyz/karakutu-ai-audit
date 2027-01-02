@@ -49,10 +49,18 @@ def bounded(value):
 
 
 def archive_output(path, body):
-    if record_full_evidence.get():
+    if record_full_evidence.get() and path != '/search':
         return body
     result = summary(body)
-    if path == '/audits' and isinstance(body, dict):
+    if path == '/search' and isinstance(body, dict):
+        rows = body.get('items', body.get('hits', []))
+        rows = rows if isinstance(rows, list) else []
+        result['answers'] = len(rows)
+        result['ids'] = bounded([
+            item.get('id') for row in rows if isinstance(row, dict)
+            if isinstance(item := row.get('article', row.get('_source')), dict)
+        ])
+    elif path == '/audits' and isinstance(body, dict):
         result['items'] = len(body.get('items') or [])
     elif (path == '/articles' or path.startswith('/articles/')) and isinstance(body, dict):
         article, text = body, body.get('news_text')

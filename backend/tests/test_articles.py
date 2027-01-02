@@ -143,12 +143,12 @@ def test_summary_step_lines_failure_skips_and_running():
     assert story["human_review_note"] is None
     assert len(story["steps"][0]["line"]) == 500 and story["steps"][0]["line"].endswith("…")
     assert story["failed_steps"] == [STEPS[1]["title"]]
-    assert story["skipped_steps"] == [STEPS[2]["title"]]
-    assert story["steps"][2]["line"] == "Skipped: earlier step failed"
+    assert story["skipped_steps"] == [STEPS[3]["title"]]
+    assert story["steps"][3]["line"] == "Skipped: earlier step failed"
     record.update(status="running", steps=record["steps"][:1])
     story = summarize_run(record, STEPS)
     assert story["verdict_label"] == "Audit in progress"
-    assert [s["status"] for s in story["steps"]] == ["completed", "running", "pending", "pending", "pending", "pending"]
+    assert [s["status"] for s in story["steps"]] == ["completed", "running"] + ["pending"] * 5
     assert story["steps"][1]["line"] is None
     record.update(status="queued", steps=[])
     assert all(s["status"] == "pending" for s in summarize_run(record, STEPS)["steps"])
@@ -1234,7 +1234,8 @@ def test_model_failures_keep_their_wording():
     failed = {"name": "relevance", "status": "failed", "output": {
         "explanation": "Stage did not complete: the analysis model failed.", "outcome": "inconclusive",
         "details": {}}}
-    step = summarize_run({"status": "failed", "verdict": None, "steps": [failed]}, STEPS)["steps"][2]
+    story = summarize_run({"status": "failed", "verdict": None, "steps": [failed]}, STEPS)
+    step = story["steps"][3]
     assert step["line"] == "Stage did not complete: the analysis model failed."
     assert step["outcome"] == "inconclusive"
 

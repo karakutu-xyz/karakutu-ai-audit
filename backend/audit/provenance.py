@@ -15,6 +15,9 @@ from audit.workflow.prompt_registry import DEFAULTS
 STEPS = [
     {"name": "classification", "title": "Classify", "description": "Assign catalog-validated IPTC topics, genre, scope and a short gist. Metadata only."},
     {"name": "similarity", "title": "Find a moved copy", "description": "Fetch archive similarity candidates and measure text containment. A measured relocation ends the audit."},
+    {"name": "archive_search", "title": "Search karakutu's archive",
+     "description": "Read saved copies and reports for signs of a block. Evidence only; "
+                    "copies and signs never change the result or later steps."},
     {"name": "relevance", "title": "Screen public interest", "description": "Close only at the measured relevance cutoff; missing confidence or model failure keeps the article in scope."},
     {"name": "related_removals", "title": "Check related removals", "description": "Look for same-subject removals within the time window. A pattern can keep an otherwise low-interest article in scope."},
     {"name": "source", "title": "Verify the source", "description": "Probe the original article and any cited source using guarded fetching and measured text matching."},

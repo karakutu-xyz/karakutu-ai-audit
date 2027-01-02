@@ -8,6 +8,9 @@ Say only what the step knows: a page that did not load "could not be read" (only
 404 or 410 is "gone"), and a search that did not run found nothing out. No internal names,
 cutoffs or addresses.
 """
+from datetime import date
+from urllib.parse import urlsplit
+
 from audit.domain import Classification, GeographicScope
 from audit.search.textmatch import MOVED_THRESHOLD, SIBLING_MAX
 from audit.workflow import related_removals as related_step, similarity as similarity_step
@@ -193,17 +196,92 @@ def web_search(ev) -> str:
         text = ("The same story is still online on "
                 + ("another page" if len(ev.matches) == 1 else f"{len(ev.matches)} other pages"))
     elif ev.dead_same_story:
-        text = "" if note else "No readable copy of the story found"
+        text = "" if note else "The web search confirmed no live copy of the story"
     elif ev.live_pages_read:
-        text = "" if note else "No copy of the story found. "
+        text = "" if note else "The web search found no copy of the story. "
         text += ("1 page was read; it was not" if ev.live_pages_read == 1
                  else f"{ev.live_pages_read} pages were read; none was")
         text += " confirmed as the same story"
     else:
-        text = "There was no readable page, so it is not known whether the story is still online"
+        text = "No web page could be read, so it is not known whether the story is still online"
     if ev.dead_same_story:
         gone = len(ev.dead_same_story)
         text += ("; " if text else "") + (
             f"{_count(gone, 'page', 'pages')} that may have told the same story "
             f"{'is' if gone == 1 else 'are'} gone")
     return f"{note} {text}.".strip()
+
+
+def readable_date(value) -> str:
+    """A stored day as "3 May 2024"."""
+    try:
+        day = date.fromisoformat(value)
+        return f'{day.day} {day:%B %Y}'
+    except (TypeError, ValueError):
+        return 'date unknown'
+
+
+def archive_search(ev) -> str:
+    """At most two sentences: signs of a block, then copies at other outlets."""
+    line = _archive_search(ev, name_report=True)
+    # The audit record cuts a longer line, and the end says what could not be read.
+    # The written result names the report in any case.
+    return line if len(line.encode()) <= 300 else _archive_search(ev, name_report=False)
+
+
+def _archive_search(ev, *, name_report) -> str:
+    if ev.reason == 'archive_off':
+        return 'Not searched: access to the archive is switched off.'
+    signs = []
+    if ev.notice:
+        signs.append('a saved copy carries a block notice')
+    if len(ev.reports) == 1:
+        report = ev.reports[0]
+        signs.append("a block report quotes the headline" + (
+            f' ({report.newspaper}, {readable_date(report.publish_date)})' if name_report else ''))
+    elif ev.reports:
+        signs.append(f"{len(ev.reports)} block reports quote the headline")
+    unread = [] if ev.saved_copy_read else ['the saved copy']
+    if ev.reports_unread:
+        unread.append('1 report' if ev.reports_unread == 1 else f'{ev.reports_unread} reports')
+    gaps = [' and '.join(unread) + ' could not be read'] if unread else []
+    if ev.reports_search == 'failed':
+        gaps.append('the search for block reports failed')
+    elif ev.reports_search == 'not_possible':
+        gaps.append('block reports could not be looked for')
+    if signs:
+        lead = 'Clear sign of a block: ' if len(signs) == 1 else 'Clear signs of a block: '
+        first = lead + ', and '.join(signs)
+        if gaps:
+            first += '; ' + ' and '.join(gaps)
+    elif gaps:
+        first = 'It is not known whether there are signs of a block: ' + ' and '.join(gaps)
+    else:
+        first = ('No sign of a block was found, which does not mean '
+                 'that the article was not blocked')
+    if ev.copies:
+        def outlet(copy):
+            return copy.newspaper or (urlsplit(copy.url).hostname or '').removeprefix('www.')
+        outlets = {outlet(c) for c in ev.copies}
+        online = {outlet(c) for c in ev.copies if c.online_at_last_check}
+        n = len(outlets)
+        second = f'The same story is likely at {n} other {"outlet" if n == 1 else "outlets"}'
+        if online:
+            who = '' if n == 1 else f'{len(online)} of them '
+            second += f", {who}online at the archive's last check"
+        if ev.copies_search == 'failed':
+            second += '; one search for copies failed'
+        elif ev.copies_unread:
+            n = ev.copies_unread
+            second += f'; {n} {"text could" if n == 1 else "texts could"} not be read'
+    elif ev.copies_search == 'failed':
+        second = 'The search for copies at other outlets failed'
+    elif ev.copies_search == 'not_possible':
+        second = 'Copies at other outlets could not be looked for or compared'
+    elif ev.copies_unread:
+        n = ev.copies_unread
+        second = ('Copies at other outlets could not all be compared, because '
+                  f'{n} {"text could" if n == 1 else "texts could"} not be read')
+    else:
+        second = 'No copy at another outlet was found in the archive'
+    return f'{first}. {second}.'

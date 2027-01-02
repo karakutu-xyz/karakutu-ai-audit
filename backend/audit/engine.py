@@ -1,4 +1,4 @@
-"""Six-node LangGraph audit, with explicit evidence and model-call provenance."""
+"""Seven-node LangGraph audit, with explicit evidence and model-call provenance."""
 import time
 import asyncio
 import json
@@ -25,11 +25,17 @@ from audit.search.searxng import Search  # noqa: F401 — compatibility export
 from audit.search.factory import create_search
 from audit.search.pacing import run_failures, run_search_budget
 from audit import network_logging  # noqa: F401 — install safe client diagnostics
-from audit.workflow import classification, similarity, relevance, related_removals, sentences, source, web_search, pipeline
+from audit.workflow import (
+    archive_search, classification, similarity, relevance,
+    related_removals, sentences, source, web_search, pipeline,
+)
 from audit.workflow.agents import build_stage_agents
 from audit.search.fetch import normalize_url
 
-NAMES = ['classification', 'similarity', 'relevance', 'related_removals', 'source', 'web_search']
+NAMES = [
+    'classification', 'similarity', 'archive_search', 'relevance',
+    'related_removals', 'source', 'web_search',
+]
 
 class State(TypedDict, total=False):
     request: Any
@@ -39,6 +45,7 @@ class State(TypedDict, total=False):
     stage_results: list
     flags: list
     classification: Any
+    archive_note: str
     similarity: Any
     relevance: Any
     related: Any
@@ -318,6 +325,19 @@ class AuditEngine:
                     'short_circuit': stage,
                 })
             return result, updates
+        if name == 'archive_search':
+            # Evidence only: nothing in this step may stop the audit.
+            try:
+                out = await archive_search.run(article, client=self.archive)
+                line = sentences.archive_search(out)
+                note = archive_search.findings(out, article)
+                outcome = StageOutcome.PASS if out.clear_signs else StageOutcome.INCONCLUSIVE
+                details = out.model_dump(mode='json')
+            except Exception:
+                outcome, line, note = StageOutcome.INCONCLUSIVE, 'The archive search failed.', ''
+                details = {'available': True, 'copies_search': 'failed', 'reports_search': 'failed'}
+            return StageResult(stage=stage, outcome=outcome, explanation=line,
+                               details=details), {'archive_note': note}
         if name == 'relevance':
             cutoff = self.public_config['relevance_close_cutoff']
             agent = s['agents'].relevance
@@ -455,9 +475,12 @@ class AuditEngine:
                     and (not related.available or related.model_failed)):
                 findings += f" Related removals: not checked ({related.reason})."
             response = AuditResponse(verdict=verdict, stages=stages, short_circuited_at=state.get('short_circuit'), findings=pipeline._with_classification(findings, cls), classification=cls, flags=flags)
+        note = state.get('archive_note')
         if failure:
             response = pipeline._audit_failed(failure, stages=stages, classification=cls)
             confirmed = flag_sentences(state)
+            if note:
+                confirmed = ' ' + note + confirmed
             if confirmed:
                 response.findings += (
                     " Steps that finished before the failure found the following." + confirmed)
@@ -466,4 +489,6 @@ class AuditEngine:
                     " The public-interest screen had judged this article out of scope, but the "
                     f"related-removals check could not run ({state['related'].reason}), so the "
                     "article had stayed in the audit.")
+        elif note:
+            response.findings = note + ' ' + response.findings
         return {'response':dump(response), 'steps':state['steps'], 'model':{'name':self.public_config['model_name'], 'enabled':not self.synthetic}, 'synthetic':self.synthetic}

@@ -113,7 +113,18 @@ def test_search_returned_nothing_at_all_is_inconclusive():
     verdict, findings = _decide(evidence)
 
     assert verdict is Verdict.INCONCLUSIVE
-    assert "no usable results" in findings.lower()
+    assert "no usable results for the web check" in findings.lower()
+
+
+def test_a_dead_copy_never_claims_what_a_search_that_did_not_run_found():
+    gone = dead("https://daily.example.net/y")
+    for evidence in (WebSearchEvidence(search_disabled=True, dead_same_story=[gone]),
+                     WebSearchEvidence(search_queries=3, search_queries_failed=3,
+                                       dead_same_story=[gone])):
+        verdict, findings = _decide(evidence)
+        assert verdict is Verdict.POSSIBLE_CENSORSHIP
+        assert "was not searched" in findings and "web search found" not in findings.lower()
+        assert "The web search step confirmed no live copy" in findings
 
 
 def test_pages_read_but_none_matched_is_inconclusive_not_a_flag():

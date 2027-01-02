@@ -4140,3 +4140,23 @@ test("a failed read stays marked while the next read runs", async () => {
   assert.equal(state.failed, false);
   harness.unmount();
 });
+
+test("archive signs and copies stay in linked evidence lines", () => {
+  const { evidenceSummary } = load(path.join(root, "features/steps/evidenceSummary.ts"));
+  const lines = evidenceSummary({ name: "archive_search", output: { details: {
+    notice: { quote: "Invented court notice", check_date: "2024-05-03" },
+    reports: [{ url: "https://report.example.invalid/story", title: "Invented report",
+      newspaper: "Lantern", publish_date: "2024-05-03" }],
+    copies: [{ url: "https://copy.example.invalid/story", title: "Invented copy",
+      newspaper: "Beacon", publish_date: "2024-05-03", shared_words: 0.63,
+      online_at_last_check: true }],
+    searches_failed: 1, copies_unread: 2,
+  } } });
+  assert.equal(lines[0].quote, "Invented court notice");
+  assert.match(lines[1].text, /^Quotes the headline/);
+  assert.equal(lines[1].url, "https://report.example.invalid/story");
+  assert.match(lines[2].text, /63% of the article's distinctive words/);
+  assert.match(lines[2].text, /online at the archive's last check/);
+  assert.match(lines[3].text, /Failed searches: 1/);
+  assert.match(lines[4].text, /Copy texts could not be read: 2/);
+});

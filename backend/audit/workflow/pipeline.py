@@ -3,17 +3,19 @@
     1. classification     IPTC media topics (≤5, ranked) + genre + geographic scope — metadata,
                           never fails the audit
     2. similarity         find similar link: the archive's similarity index, fetched and measured —
-                          a measured republication ends the audit as MOVED (steps 3–6 skipped)
-    3. relevance          out of scope? — may exit as LIKELY_LOW_PUBLIC_INTEREST or,
+                          a measured republication ends the audit as MOVED (steps 3–7 skipped)
+    3. archive_search     a block notice, block reports and copies elsewhere, from the archive's own
+                          search — shown to the reviewer only, never used for the verdict
+    4. relevance          out of scope? — may exit as LIKELY_LOW_PUBLIC_INTEREST or,
                           with a measured same-publisher partial copy holding ≥50% or a
                           qualifying rewrite, LIKELY_MOVED; uncertainty or model failure keeps scope …
-    4. related_removals   … unless other articles on the SAME subject vanished from the archive
+    5. related_removals   … unless other articles on the SAME subject vanished from the archive
                           within ±14 days: the RELATED_REMOVALS flag keeps the audit in scope
                           (operator's rule). Never fails the audit.
-    5. source             the article itself (premise probe) + the outlet/agency it credits; a
+    6. source             the article itself (premise probe) + the outlet/agency it credits; a
                           dead cited source is the SOURCE_DEAD red flag
-    6. web_search         is the story reachable elsewhere or on the publisher's site? Skipped
-                          when step 5 found the article live at its own URL.
+    7. web_search         is the story reachable elsewhere or on the publisher's site? Skipped
+                          when step 6 found the article live at its own URL.
 
 `_decide` chooses evidence verdicts in plain code, including measured low-interest relocations.
 """
@@ -403,8 +405,8 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         )
         return (
             Verdict.POSSIBLE_CENSORSHIP,
-            f"FLAGGED FOR HUMAN REVIEW (not a finding of censorship). No live copy of this "
-            f"story could be found, and {len(web.dead_same_story)} copy/copies that appear to "
+            f"FLAGGED FOR HUMAN REVIEW (not a finding of censorship). The web search step "
+            f"confirmed no live copy of this story, and {len(web.dead_same_story)} copy/copies that appear to "
             f"be the same story are unreachable: {dead}. A dead link is not proof of anything "
             f"on its own — a human auditor must establish what happened.",
         )
@@ -445,12 +447,12 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
             Verdict.INCONCLUSIVE,
             f"The candidate list contained {candidate_counts(web)}, but all {web.unreadable_count} "
             "were non-article files (PDFs, sitemaps), bot-blocked, or unreachable — no readable "
-            "news page came back, so the story was never actually searched for. This is a "
+            "news page came back, so the web search could not check the story. This is a "
             "SEARCH-QUALITY failure, not evidence about the removed article. "
             "No inference of censorship.",
         )
     return (
         Verdict.INCONCLUSIVE,
-        f"There were no usable results at all ({candidate_counts(web)}), so the "
+        f"There were no usable results for the web check ({candidate_counts(web)}), so the "
         "story could not be checked against readable pages. No inference of censorship.",
     )
