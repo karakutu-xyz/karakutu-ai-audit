@@ -33,6 +33,7 @@ import html as html_lib
 import re
 import unicodedata
 from typing import List, Optional, Tuple
+from urllib.parse import unquote
 
 from pydantic import BaseModel, Field
 from audit.model import Agent
@@ -163,7 +164,9 @@ async def run(removed: Article, agent, search_provider: BaseSearchProvider) -> S
         o, n = directional_containments(prose, page.text)
         ev.self_containment = o
         if o is not None and o >= LIVE_SELF_MIN_CONTAINMENT:
-            if (page.final_url and not is_same_url(page.final_url, removed.url)
+            # The fetch encodes letters such as ö in an address: that alone is no forwarding.
+            if (page.final_url
+                    and not is_same_url(unquote(page.final_url), unquote(removed.url))
                     and same_publisher(page.final_url, removed.url)):
                 ev.self_status = "forwarded"
                 ev.self_new_in_old = n

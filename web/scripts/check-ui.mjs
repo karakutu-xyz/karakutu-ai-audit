@@ -2585,6 +2585,11 @@ test("story evidence uses stored measurements and never treats a failed probe as
   let lines = evidenceSummary(step);
   assert.ok(lines.some((line) => line.text === "Original article · holds 99% of the text"));
   assert.ok(lines.some((line) => line.text === "Cited source · source.invalid · gone (HTTP 404)"));
+  // A forwarded original: the share belongs to the new address.
+  const moved = evidenceSummary({ name: "source", output: { details: {
+    self_containment: 0.5, relocated_to: "https://paper.invalid/new" } } });
+  assert.deepEqual([...moved].map(({ text, url }) => [text, url]),
+    [["New address · holds 50% of the text", "https://paper.invalid/new"]]);
   assert.ok(lines.some((line) => line.quote === "Fictional credited passage."));
   for (const status of [403, 404, 410, 500]) {
     step.evidence[0].output = { url: original, status };

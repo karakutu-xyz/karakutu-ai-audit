@@ -193,6 +193,25 @@ def test_bigrams_match_on_word_boundaries(ctext, expected):
     assert rr.term_matches("selin karaduman", ctext) is expected
 
 
+@pytest.mark.parametrize('original,final', [
+    ('https://news.example/ölçüm-raporu', 'https://news.example/%C3%B6l%C3%A7%C3%BCm-raporu'),
+    ('https://news.example/%c3%b6l%c3%a7', 'https://news.example/%C3%B6l%C3%A7/'),
+])
+async def test_an_encoded_address_is_not_forwarding(monkeypatch, original, final):
+    text = ' '.join(f'invented{i}' for i in range(100))
+
+    async def probe(*args):
+        return LivePage(url=original, final_url=final, status=200, title='', text=text)
+
+    async def reply(*args, **kwargs):
+        return SimpleNamespace(data=source.SourceResult(source_kind='self'))
+
+    monkeypatch.setattr(source, 'probe_removed_url', probe)
+    ev = await source.run(Article(url=original, title='Invented', content=text),
+                          SimpleNamespace(run=reply), None)
+    assert ev.live_at_original_url and ev.forwards_to is None
+
+
 @pytest.mark.parametrize('destination,share,status', [
     ('https://news.example/new-story', 1.0, 'forwarded'),
     ('https://news.example/new-story', 0.8, 'forwarded'),

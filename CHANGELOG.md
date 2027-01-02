@@ -6,7 +6,7 @@
   newspaper and that page holds at least half of the article's text, the result is `MOVED`
   (from 99% of the text) or `LIKELY_MOVED`. Before, it was `NOT_REMOVED`, as if the article
   were still at its original address. The source step names the new address.
-  Shares of the text in a partial match are now rounded down, so 98.8% no longer reads as 99%.
+  Its share of the text is rounded down, so 98.8% does not read as 99%.
 - **Verdict change:** a move that the archive has recorded is the first page to compare in
   the step "Find a moved copy", in addition to the five similar pages. How much text a moved
   article needs is unchanged.

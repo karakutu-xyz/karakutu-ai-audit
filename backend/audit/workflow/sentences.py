@@ -51,7 +51,7 @@ def similarity(ev) -> str:
     text = _similarity(ev)
     if move:
         if move.old_in_new is not None:
-            state = f"holds {percent_down(move.old_in_new)} of the text"
+            state = f"holds {move.old_in_new:.0%} of the text"
         else:
             state = {"dead": "is gone", "unreadable": "could not be read"}.get(
                 move.status, "could not be compared")

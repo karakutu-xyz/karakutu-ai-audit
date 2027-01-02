@@ -675,7 +675,7 @@ async def test_overlapping_runs_keep_private_agents_and_startup_defaults(monkeyp
         await engine.close()
 
 
-@pytest.mark.parametrize('share,verdict', [(1.0, 'MOVED'), (.99, 'MOVED'),
+@pytest.mark.parametrize('share,verdict', [(1.0, 'MOVED'), (.996, 'MOVED'), (.99, 'MOVED'),
                                          (.9875, 'LIKELY_MOVED'), (.5, 'LIKELY_MOVED')])
 async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch, share, verdict):
     from types import SimpleNamespace
@@ -725,9 +725,19 @@ async def test_forwarded_original_stops_at_source_with_dead_citation(monkeypatch
         'The original address forwards to a new address of the same newspaper. ')
     partial = verdict == 'LIKELY_MOVED'
     assert ('Nobody has compared the key facts' in response['findings']) == partial
-    if share == .9875:
-        line = result['steps'][-2]['output']['explanation']
-        assert '98% of' in line and "98% of the original's text" in response['findings']
+    # The step and the result name the same share, rounded down.
+    shown = f'{int(share * 100)}% of the '
+    assert shown in result['steps'][-2]['output']['explanation']
+    assert shown + "original's text" in response['findings']
     assert result['steps'][-1]['status'] == 'skipped'
     assert result['steps'][-2]['output']['outcome'] == 'pass'
     assert result['steps'][-2]['output']['details']['relocated_to'] == 'https://paper.example/new'
+
+
+def test_other_moved_copies_keep_their_rounding():
+    from audit.search.base import SearchResult
+    from audit.workflow import pipeline, web_search
+    copy = SearchResult(url='https://paper.example/new', title='New', snippet='')
+    _, findings = pipeline._decide(web_search.WebSearchEvidence(
+        relocated_to=copy, relocation_old_in_new=.6375, relocation_new_in_old=.6375))
+    assert "64% of the original's text" in findings and 'forwards' not in findings
