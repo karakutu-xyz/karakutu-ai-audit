@@ -338,7 +338,8 @@ class KarakutuClient:
                     **redirect, 'newspaper': newspaper_name(redirect.get('newspaper')),
                     'known_move': True,
                 })
-                if move.link.strip():
+                address = urlsplit(move.link)
+                if address.scheme in ('http', 'https') and address.hostname:
                     return move
             except ValueError:
                 pass
