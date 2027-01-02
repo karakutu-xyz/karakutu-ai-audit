@@ -289,11 +289,12 @@ class KarakutuClient:
         except Exception:
             return None
 
-    async def find_similar_by_url(self, url, limit=5):
+    async def find_similar_by_url(self, url, limit=5, outcome=None):
+        """`outcome` receives `move_unread` when a recorded move has no readable address."""
         article = await self.get_article_by_url(url)
         if not article:
             return []
-        move = await self.known_move(article)
+        move = await self.known_move(article, outcome)
         body = await self._get(f'/articles/{article.id}/similar', {'limit': limit, 'date_range_days': 30})
         if not isinstance(body, dict):
             return [move] if move else []
@@ -323,21 +324,28 @@ class KarakutuClient:
                 continue
         return articles
 
-    async def known_move(self, article):
+    async def known_move(self, article, outcome=None):
         """Read the destination only when the archive records a redirect."""
         if article.availability != 'redirected':
             return None
         body = await self._get(f'/articles/{article.id}', {'expand': ['redirect']})
         redirect = body.get('redirect') if isinstance(body, dict) else None
-        if not isinstance(redirect, dict):
-            return None
-        try:
-            return SimilarArticle.model_validate({
-                **redirect, 'newspaper': newspaper_name(redirect.get('newspaper')),
-                'known_move': True,
-            })
-        except ValueError:
-            return None
+        if isinstance(body, dict) and redirect is None:
+            return None  # The archive answered, and knows no new address.
+        if isinstance(redirect, dict):
+            try:
+                move = SimilarArticle.model_validate({
+                    **redirect, 'newspaper': newspaper_name(redirect.get('newspaper')),
+                    'known_move': True,
+                })
+                address = urlsplit(move.link)
+                if address.scheme in ('http', 'https') and address.hostname:
+                    return move
+            except ValueError:
+                pass
+        if outcome is not None:
+            outcome['move_unread'] = True
+        return None
 
     async def list_concepts(self, scheme, locale='en-GB'):
         body = await self._get('/concepts', {'scheme': scheme, 'locale': locale}) or {}

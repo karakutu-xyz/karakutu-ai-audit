@@ -364,7 +364,7 @@ def describe(ev: SourceEvidence) -> str:
                      f"{ev.forwards_to.url if ev.forwards_to else ''}, "
                      f"which carries {percent_down(ev.self_containment or 0)} of the archived text.",
         "live_intact": f"The article itself is LIVE at its original URL with "
-                       f"{(ev.self_containment or 0):.0%} of the archived text present.",
+                       f"{percent_down(ev.self_containment or 0)} of the archived text present.",
         "live_other": "The original URL answers 200 but does not carry the archived text "
                       "(a soft-404, a replacement page, or unmeasurable).",
         "dead_or_unreachable": "The original URL does not answer with a readable page.",
@@ -379,10 +379,10 @@ def describe(ev: SourceEvidence) -> str:
         who = f"{ev.source_kind.replace('_', ' ')} {ev.source_name}".strip()
         status = {
             "live": f"its copy at {ev.source_url} is LIVE and the same story "
-                    f"({(ev.source_containment or 0):.0%} of the archived text present)",
+                    f"({percent_down(ev.source_containment or 0)} of the archived text present)",
             "live_other": f"the cited page {ev.source_url} answers but is not shown to be the same "
                           f"story ("
-                          + (f"{ev.source_containment:.0%} of the archived text present"
+                          + (f"{percent_down(ev.source_containment)} of the archived text present"
                              if ev.source_containment is not None else "the overlap could not be measured")
                           + f", below the {CITED_SAME_STORY_MIN:.0%} same-story bar), so it is not "
                           "used as evidence",

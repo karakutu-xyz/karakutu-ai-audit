@@ -98,7 +98,7 @@ def _low_interest_response(
         o, n = candidate.old_in_new, candidate.new_in_old
         findings += (
             f"Relocation note: a same-publisher page at {candidate.url} holds "
-            f"{percent_down(o)} of the original's text (and {n:.0%} of that page comes from "
+            f"{percent_down(o)} of the original's text (and {percent_down(n)} of that page comes from "
             f"the original), below the {LOW_INTEREST_RELOCATION_FLOOR:.0%} floor "
             "for a likely move; a person may want to compare the two. "
         )
@@ -178,7 +178,7 @@ def _with_classification(findings: str, classification: Optional[Classification]
 
 def _similarity_details(sim) -> dict:
     return {
-        "available": sim.available, "reason": sim.reason,
+        "available": sim.available, "reason": sim.reason, "move_unread": sim.move_unread,
         "candidates": [c.model_dump() for c in sim.candidates],
         "rewrite": sim.rewrite.model_dump() if sim.rewrite else None,
         "relocated_to": sim.relocated_to.url if sim.relocated_to else None,
@@ -274,7 +274,7 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
     if web.live_at_original_url:
         at = f" ({web.original_url})" if web.original_url else ""
         measured = (
-            f" (measured: {web.original_url_containment:.0%} of the archived text "
+            f" (measured: {percent_down(web.original_url_containment)} of the archived text "
             f"appears on the live page)"
             if web.original_url_containment is not None else ""
         )
@@ -295,14 +295,12 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
     #    our own excerpt truncation, from writing the verdict.
     if web.relocated_to is not None:
         o, n = web.relocation_old_in_new, web.relocation_new_in_old
-        # The source step's sentence rounds a forwarded page's share down; say the same here.
-        percent = percent_down if web.original_forwards else "{:.0%}".format
         if o is not None and o >= MOVED_THRESHOLD:
             # MEASURED republication. A copy that arithmetically CONTAINS the original's
             # text cannot have been gutted, whatever the model claims — the
             # truncation-is-not-omission lesson, enforced by arithmetic.
             findings = (
-                f"Measured republication: {percent(o)} of the original's text is contained in "
+                f"Measured republication: {percent_down(o)} of the original's text is contained in "
                 f"the same-publisher copy at {web.relocated_to.url}; added or reworded "
                 f"details in the copy do not change this."
             )
@@ -362,8 +360,8 @@ def _decide_verdict(web) -> tuple[Verdict, str]:
         # stays available in this band ONLY — with a measured-contained copy it is
         # arithmetically impossible, and a measured sibling never reaches here.
         pcts = (
-            f"{percent(o)} of the original's text appears in the copy, and "
-            f"{percent(n)} of the copy's text comes from the original"
+            f"{percent_down(o)} of the original's text appears in the copy, and "
+            f"{percent_down(n)} of the copy's text comes from the original"
         )
         if not web.relocation_covers_key_facts:
             missing = "; ".join(web.omissions) or "key facts of the original"

@@ -284,6 +284,50 @@ async def test_quoted_old_headline_same_outlet_and_own_skipped():
     assert 'does not change the result' in step.findings(ev, ARTICLE)
 
 
+BLOCK_TITLE = 'Invented harbour story erişim engeli getirildi'
+
+
+@pytest.mark.parametrize('title,counts', [
+    (f'Son dakika: {BLOCK_TITLE}', False),
+    (f'“{BLOCK_TITLE}” haberine erişim engeli', True),
+    (f'“{BLOCK_TITLE}” haberine yasak getirildi', True),
+    (f'“{BLOCK_TITLE}” haberine sansür', True),
+])
+async def test_the_same_news_about_a_block_is_no_report(title, counts):
+    article = ARTICLE.model_copy(update={'title': BLOCK_TITLE})
+    ev = await step.run(article, client=Archive([[], [], [hit(title=title)]], {2: title}))
+    assert bool(ev.reports) is counts and bool(step.findings(ev, article)) is counts
+
+
+async def test_a_short_block_headline_never_hides_a_report():
+    assert not rules.repeats_block_headline(['Erişim engeli'], f'“{TITLE}”: erişim engeli')
+    assert not rules.repeats_block_headline([TITLE], f'Son dakika: {TITLE}')
+
+
+@pytest.mark.parametrize('recorded', [False, True])
+async def test_the_recorded_new_address_is_the_articles_own(monkeypatch, recorded):
+    """The engine hands the address from the step before to the archive search."""
+    from audit.domain import AuditRequest
+    from audit.engine import AuditEngine
+    from audit.workflow import similarity
+    moved = hit(title='Invented new headline')
+
+    async def sim(*args, **kwargs):
+        return similarity.SimilarityEvidence(available=True, candidates=[
+            similarity.SimilarCandidate(url=moved.link + '?utm_source=feed', known_move=recorded)])
+    monkeypatch.setattr(similarity, 'run', sim)
+    engine = AuditEngine({'model_enabled': True})
+    await engine.archive.close()
+    engine.archive = Archive([[], [], [moved]], {2: f'{TITLE}. An invented text.'})
+    engine.archive.close = lambda: answer(None)
+    try:
+        result = await engine.run(AuditRequest(removed_article=ARTICLE))
+    finally:
+        await engine.close()
+    details = next(s for s in result['steps'] if s['name'] == 'archive_search')['output']['details']
+    assert bool(details['reports']) is not recorded
+
+
 async def test_a_report_without_its_own_title_still_counts():
     ev = await step.run(ARTICLE, client=Archive(
         [[], [], [hit(title='')]], {2: f'Access to "{TITLE}" was blocked.'}))

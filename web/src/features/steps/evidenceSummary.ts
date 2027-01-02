@@ -1,5 +1,5 @@
 import type { Step } from "../../types";
-import { containment, humanize } from "../../format";
+import { containment, humanize, percentDown } from "../../format";
 
 function pageState(status: number) {
   return status === 200 ? "opens" : [404, 410].includes(status)
@@ -99,7 +99,7 @@ export function evidenceSummary(step: Step): EvidenceLine[] {
         const item = record(value);
         const parts = [label, item.title, item.newspaper, item.publish_date];
         if (kind === "copies" && typeof item.shared_words === "number") {
-          parts.push(`${Math.round(item.shared_words * 100)}% of the article's distinctive words`);
+          parts.push(`${percentDown(item.shared_words)} of the article's distinctive words`);
         }
         if (kind === "copies" && item.online_at_last_check === true) {
           parts.push("online at the archive's last check");

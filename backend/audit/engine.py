@@ -328,7 +328,8 @@ class AuditEngine:
         if name == 'archive_search':
             # Evidence only: nothing in this step may stop the audit.
             try:
-                out = await archive_search.run(article, client=self.archive)
+                out = await archive_search.run(article, client=self.archive, moved_to=[
+                    c.url for c in s['similarity'].candidates if c.known_move])
                 line = sentences.archive_search(out)
                 note = archive_search.findings(out, article)
                 outcome = StageOutcome.PASS if out.clear_signs else StageOutcome.INCONCLUSIVE

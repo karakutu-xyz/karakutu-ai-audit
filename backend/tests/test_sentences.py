@@ -95,6 +95,23 @@ CASES = [
      similar(dict(status="live", same_publisher=True, old_in_new=0.6), rewrite=REWRITE),
      "No complete copy found. The closest page of the same publisher holds 60% of the text; "
      "one page of the same publisher may be a rewritten version."),
+    (sentences.similarity,
+     similar(dict(status="live", same_publisher=True, old_in_new=0.988, known_move=True),
+             dict(status="unreadable")),
+     "No complete copy found. The closest page of the same publisher, the new address that the "
+     "archive recorded, holds 98% of the text; 1 similar page could not be read."),
+    (sentences.similarity,
+     similar(dict(status="live", same_publisher=True, old_in_new=0.12), move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "The closest page of the same publisher holds 12% of the text."),
+    (sentences.similarity,
+     similar(relocated_to=HIT, relocation_old_in_new=1.0, move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "The same publisher has this article at another address, which holds 100% of its text."),
+    (sentences.similarity,
+     similarity.SimilarityEvidence(reason=similarity.NOTHING_RETURNED, move_unread=True),
+     "The archive recorded a move to another address, but that address could not be read. "
+     "No similar pages could be obtained from the archive, so there was nothing to compare."),
     (sentences.similarity, similar(dict(status="live", same_publisher=True)),
      "No moved copy could be confirmed. The text of the publisher's similar page could not be "
      "compared."),
